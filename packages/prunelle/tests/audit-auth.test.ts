@@ -84,7 +84,8 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
         expect(storedAlice?.emailVerified).toBe(false)
         // No session cookie was set
         expect(app.cookies.has('pru_session')).toBe(false)
-        expect(signupRes.headers.getSetCookie()).toEqual([])
+        // Only the cookie that ties the mailed link to this browser.
+        expect(signupRes.headers.getSetCookie().map(cookie => cookie.split('=')[0])).toEqual(['pru_session_link'])
 
         // Session endpoint reports unauthenticated
         const sessBefore = await (await app.get('/auth/session')).json() as { user: unknown }
@@ -203,7 +204,8 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
         expect(app.cookies.has('pru_session')).toBe(true)
         expect((await auth.store.getUserByEmail('carol@example.com'))?.emailVerified).toBe(true)
 
-        app.clearCookies()
+        // The same browser, signed out: the link is spent.
+        app.cookies.delete('pru_session')
         const replay = await submitConfirmForm(app, mailed[0]!, form)
         expect(replay.status).toBe(400)
         expect(app.cookies.has('pru_session')).toBe(false)

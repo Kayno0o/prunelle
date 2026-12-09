@@ -57,12 +57,13 @@ export function escapeHtml(value: string): string {
   return Bun.escapeHTML(value)
 }
 
-/** The page a mailed link opens: one button posting the token back, so a mail scanner's GET leaves the link unused. No script or style, so any CSP lets it through. */
-export function linkConfirmPage(copy: { title: string, button: string }, fields: Record<string, string>): Response {
-  let inputs = ''
+/** The page a mailed link opens: one button posting the token back, so a mail scanner's GET leaves the link unused. No script or style, so any CSP lets it through. For a link asked for in another browser it names the address and posts `confirm` too. */
+export function linkConfirmPage(copy: { title: string, button: string }, fields: Record<string, string>, otherBrowserOf?: string): Response {
+  const warning = otherBrowserOf === undefined ? '' : `<p>This link was asked for in another browser or on another device, and it opens <strong>${escapeHtml(otherBrowserOf)}</strong>. Continue only if you asked for it with that address.</p>`
+  let inputs = otherBrowserOf === undefined ? '' : '<input type="hidden" name="confirm" value="other-browser">'
   for (const [name, value] of Object.entries(fields))
     inputs += `<input type="hidden" name="${name}" value="${escapeHtml(value)}">`
-  const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><title>${copy.title}</title></head><body><main><h1>${copy.title}</h1><form method="post">${inputs}<button type="submit">${copy.button}</button></form></main></body></html>`
+  const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><title>${copy.title}</title></head><body><main><h1>${copy.title}</h1>${warning}<form method="post">${inputs}<button type="submit">${copy.button}</button></form></main></body></html>`
   return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } })
 }
 

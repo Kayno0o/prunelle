@@ -3,6 +3,7 @@
 import type { RequestContext } from 'prunelle/server'
 import type { AuthFormMessage, AuthFormMessages } from './form-messages'
 import type { InsertUser } from './hooks'
+import type { LinkBinder } from './link-binder'
 import type { AuthLimits, AuthRouteRegistrar } from './http'
 import type { CreateUserInput } from './index'
 import type { MailInBackground } from './links'
@@ -59,6 +60,7 @@ async function reRegisterUnverified<TUser extends AuthUser>(
   password: string,
   linkOrigin: string | undefined,
   redirectTarget: string,
+  binder: string,
 ): Promise<boolean> {
   const { store, sessions, issueLink } = deps
   // Same Argon2id cost as a first sign-up, so timing does not reveal a pending account.
@@ -78,7 +80,7 @@ async function reRegisterUnverified<TUser extends AuthUser>(
       await updateIfUnverified(deps, existing.id, cleared.updatedAt, { passwordHash: prevHash, name: prevName, username: prevUsername } as UnverifiedPatch<TUser>)
   }
   try {
-    await issueLink('verify-email', existing.id, existing.email, linkOrigin, redirectTarget, { onFailure: restore })
+    await issueLink('verify-email', existing.id, existing.email, linkOrigin, redirectTarget, { onFailure: restore }, binder)
     return true
   }
   catch {
@@ -109,9 +111,10 @@ export interface AuthRoutesDeps<TUser extends AuthUser = AuthUser> {
   createUser: (input: CreateUserInput<TUser>) => Promise<PublicUser<TUser>>
   insertUser: InsertUser<TUser>
   claimUnverified: (user: TUser) => Promise<TUser>
-  issueLink: (kind: 'magic-link' | 'verify-email', userId: string | undefined, email: string, origin: string | undefined, redirectTo: string | undefined, background?: MailInBackground) => Promise<string>
+  linkBinder: LinkBinder
+  issueLink: (kind: 'magic-link' | 'verify-email', userId: string | undefined, email: string, origin: string | undefined, redirectTo: string | undefined, background?: MailInBackground, binder?: string) => Promise<string>
   consumeLink: (kind: 'magic-link' | 'verify-email', rawToken: string) => Promise<{ email: string, user: TUser | undefined } | undefined>
-  sendMagicLink: (email: string, origin: string, redirectTo?: string) => Promise<string>
+  sendMagicLink: (email: string, origin: string, redirectTo?: string, binder?: string) => Promise<string>
   requireUsername: boolean
 }
 
@@ -158,6 +161,7 @@ async function signUpPendingVerification<TUser extends AuthUser>(
   input: { email: string, password: string, name: string | undefined, username: string | undefined, redirectTarget: string },
 ): Promise<Response> {
   const { limits, store, sessions, messages, hasMailTransport, mailedLinkOrigin, createUser, issueLink } = deps
+  const binder = deps.linkBinder.bindingFor(ctx)
   const { email, password, name, username, redirectTarget } = input
   const linkOrigin = mailedLinkOrigin(ctx.url)
   if (hasMailTransport && linkOrigin === undefined) {
@@ -171,7 +175,7 @@ async function signUpPendingVerification<TUser extends AuthUser>(
   const existing = await sessions.observeAsync(store.getUserByEmail(email))
   if (existing) {
     if (!existing.emailVerified) {
-      const sent = await reRegisterUnverified(deps, existing, password, linkOrigin, redirectTarget)
+      const sent = await reRegisterUnverified(deps, existing, password, linkOrigin, redirectTarget, binder)
       if (!sent)
         return fail(ctx, 500, 'Unable to send verification email')
     }
@@ -195,7 +199,7 @@ async function signUpPendingVerification<TUser extends AuthUser>(
   const deleteIfUnchanged = (): Promise<void> => deleteIfUnverified(deps, user.id, user.updatedAt)
   try {
     // A mail outage deletes the account once the send fails, so it does not lock the address out.
-    await issueLink('verify-email', user.id, user.email, linkOrigin, redirectTarget, { onFailure: deleteIfUnchanged })
+    await issueLink('verify-email', user.id, user.email, linkOrigin, redirectTarget, { onFailure: deleteIfUnchanged }, binder)
   }
   catch {
     try {
@@ -297,7 +301,7 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
       const token = ctx.url.searchParams.get('token') ?? ''
       if (!token)
         return fail(ctx, 400, 'Missing token')
-      return linkConfirmPage(LINK_PAGES[kind], { token, redirect: ctx.url.searchParams.get('redirect') ?? '' })
+      return linkConfirmPage(LINK_PAGES[kind], { token, redirect: ctx.url.searchParams.get('redirect') ?? '' }, deps.linkBinder.otherBrowserOf(ctx, token))
     })
   }
 
@@ -308,6 +312,13 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
       const redirectTarget = safeRedirect(body.redirect ?? body.next ?? ctx.url.searchParams.get('redirect'), defaultRedirect)
       if (!rawToken)
         return fail(ctx, 400, 'Missing token')
+      // A link asked for in another browser signs nobody in until its owner has seen which account it opens; the token stays unused meanwhile.
+      const otherBrowser = deps.linkBinder.otherBrowserOf(ctx, rawToken)
+      if (otherBrowser !== undefined && body.confirm !== 'other-browser') {
+        return wantsJson(ctx.request)
+          ? ctx.json({ ok: false, error: `This link was asked for in another browser and opens ${otherBrowser}: send confirm=other-browser to use it`, code: 'link.other-browser', email: otherBrowser }, { status: 409 })
+          : linkConfirmPage(LINK_PAGES[kind], { token: rawToken, redirect: body.redirect ?? ctx.url.searchParams.get('redirect') ?? '' }, otherBrowser)
+      }
 
       const consumed = await consumeLink(kind, rawToken)
       const userRecord = consumed && await signIn(consumed)
@@ -396,7 +407,7 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
     const limited = await limits.limitMail(ctx, email, 'magic-link')
     if (limited)
       return limited
-    await sendMagicLink(email, linkOrigin, body.redirect ?? body.next)
+    await sendMagicLink(email, linkOrigin, body.redirect ?? body.next, deps.linkBinder.bindingFor(ctx))
     return ctx.json({ ok: true, message: 'If that address can sign in, a link has been sent.' })
   })
 

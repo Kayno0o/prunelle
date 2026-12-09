@@ -14,6 +14,7 @@ import type { AuthUser } from './store'
 import type { TotpManager } from './totp'
 import { registerAccountRoutes } from './account'
 import { createStepUp } from './step-up'
+import { createLinkBinder } from './link-binder'
 import { authLimits, createAuthLimiters, createAuthRouteRegistrar } from './http'
 import { registerOAuthRoutes } from './oauth-routes'
 import { registerOrgRoutes } from './org-routes'
@@ -43,6 +44,8 @@ export interface AuthWiring<TUser extends AuthUser> {
   secrets: OAuthRouteDeps<TUser>['secrets']
   site: string | undefined
   oauthCookieName: string
+  linkCookieName: string
+  tokenTtlMs: number
   twoFactorRedirect: string
   defaultRedirect: string
   minPasswordLength: number
@@ -67,6 +70,7 @@ export function registerServerRoutes<TUser extends AuthUser>(api: ServerPluginAP
   const stepUp = createStepUp({ sessions, store, limits, totp, messages, maxPasswordLength: w.maxPasswordLength, enabled: options.stepUp === true })
 
   registerAuthRoutes({
+    linkBinder: createLinkBinder(w.linkCookieName, w.tokenTtlMs, isSecureCookie),
     authRoute,
     limits,
     store,

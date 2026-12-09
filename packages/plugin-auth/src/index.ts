@@ -351,12 +351,12 @@ function unverifiedPruneOptions(ttlSeconds: number | false | undefined, requireE
 }
 
 // What `<CookieTable>` and `prunelle rgpd --draft` say auth sets and stores.
-function authDeclarations(options: Parameters<typeof sessionConfig>[0] & Pick<AuthOptions, 'site' | 'unverifiedTtlSeconds' | 'storeOAuthProfile'>, scope: { cookieName: string, basePath: string, providers: string[], sendsMail: boolean, requireEmailVerification: boolean, inactivity: InactivityPeriod | undefined, hasTotp: boolean, hasPasskeys: boolean }): Pick<PrunellePlugin, 'cookies' | 'processing'> {
+function authDeclarations(options: Parameters<typeof sessionConfig>[0] & Pick<AuthOptions, 'site' | 'unverifiedTtlSeconds' | 'storeOAuthProfile'>, scope: { cookieName: string, basePath: string, providers: string[], sendsMail: boolean, linkTtlSeconds: number, requireEmailVerification: boolean, inactivity: InactivityPeriod | undefined, hasTotp: boolean, hasPasskeys: boolean }): Pick<PrunellePlugin, 'cookies' | 'processing'> {
   const session = sessionConfig(options)
   const sessionTtlSeconds = session.sessionTtlMs / 1000
   const unverifiedTtlSeconds = scope.requireEmailVerification && options.unverifiedTtlSeconds !== false ? options.unverifiedTtlSeconds ?? DEFAULT_UNVERIFIED_TTL_SECONDS : undefined
   return {
-    cookies: app => authCookieList({ cookieName: scope.cookieName, sessionTtlSeconds, hasOAuth: scope.providers.length > 0, hasTotp: scope.hasTotp, hasPasskeys: scope.hasPasskeys, https: (options.site ?? app.site)?.startsWith('https:') === true }),
+    cookies: app => authCookieList({ cookieName: scope.cookieName, sessionTtlSeconds, hasOAuth: scope.providers.length > 0, hasTotp: scope.hasTotp, hasPasskeys: scope.hasPasskeys, linkTtlSeconds: scope.sendsMail ? scope.linkTtlSeconds : undefined, https: (options.site ?? app.site)?.startsWith('https:') === true }),
     processing: authProcessingList({ ...scope, sessionTtlSeconds, absoluteTtlSeconds: session.absoluteTtlMs === undefined ? undefined : session.absoluteTtlMs / 1000, unverifiedTtlSeconds, storeIp: session.storeIp, storeUserAgent: session.storeUserAgent, storeOAuthProfile: options.storeOAuthProfile === true }),
   }
 }
@@ -604,7 +604,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     providesLocals: orgsEnabled ? ['user', 'session', 'org', 'orgMembership'] : ['user', 'session'],
     requires: ctx => [storeProblem(options.store, ctx), requireEmailVerification && deliverMail === undefined ? NO_MAILER : undefined, secretProblem(configuredSecrets(options.secret)), ...inactivityProblems(period, options.store, deliverMail !== undefined, site ?? ctx.site)].filter(line => line !== undefined),
     check: authChecks(store, options.inactivity),
-    ...authDeclarations(options, { cookieName, basePath, providers: [...providers.keys()], sendsMail: deliverMail !== undefined, requireEmailVerification, inactivity: period, hasTotp: totpEnabled, hasPasskeys: passkeysEnabled }),
+    ...authDeclarations(options, { cookieName, basePath, providers: [...providers.keys()], sendsMail: deliverMail !== undefined, requireEmailVerification, inactivity: period, hasTotp: totpEnabled, hasPasskeys: passkeysEnabled, linkTtlSeconds: tokenTtlMs / 1000 }),
     build: ctx => ctx.provide(SPA_SKIP_PATHS_SERVICE, spaSkipPaths(basePath)),
     async server(api) {
       const boundStore = deferred !== undefined ? await sharedStore<TUser>(api) : undefined
@@ -644,7 +644,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
       registerServerRoutes(api, {
         options, basePath, authRouteOpts, getTrustProxy: () => trustProxy, hasMailTransport: deliverMail !== undefined,
         store, sessions, totp, passkeys, orgs, password, totpEnabled, passkeysEnabled, orgsEnabled, account, providers, secrets, site, oauthCookieName,
-        twoFactorRedirect, defaultRedirect, minPasswordLength, maxPasswordLength, messages, requireEmailVerification, isSecureCookie,
+        twoFactorRedirect, defaultRedirect, minPasswordLength, maxPasswordLength, messages, requireEmailVerification, isSecureCookie, linkCookieName: `${cookieName}_link`, tokenTtlMs,
         mailedLinkOrigin, createUser, insertUser, claimUnverified, issueLink, consumeLink, sendMagicLink,
       })
     },

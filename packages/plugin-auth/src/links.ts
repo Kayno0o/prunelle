@@ -6,6 +6,7 @@ import type { AuthStore, AuthUser } from './store'
 import { safeEqual, safeRedirect } from 'prunelle/server'
 import { randomToken, sha256Hex } from './crypto'
 import { escapeHtml } from './http'
+import { bindToken, tokenTag } from './link-binder'
 import { normalizeEmail } from './store'
 
 export type LinkKind = 'magic-link' | 'verify-email' | 'reset-password'
@@ -69,12 +70,14 @@ export function createLinkService<TUser extends AuthUser = AuthUser>(deps: LinkS
     origin: string | undefined,
     redirectTo: string | undefined,
     background?: MailInBackground,
+    binder?: string,
   ): Promise<string> {
     const normalized = normalizeEmail(email)
     const boundUser = userId !== undefined ? await sessions.observeAsync(store.getUserById(userId)) : undefined
-    const rawToken = boundUser || kind === 'magic-link'
+    const tagged = boundUser || kind === 'magic-link'
       ? `${randomToken(32)}.${passwordTag(kind, boundUser)}`
       : randomToken(32)
+    const rawToken = binder !== undefined && tagged.includes('.') ? bindToken(tagged, binder, normalized) : tagged
     const tokenHash = sha256Hex(rawToken)
     // Strictly later than the last one issued here, so "expires before" tells an older link from a newer one even within a millisecond.
     const expiresAt = lastExpiry = Math.max(Date.now() + tokenTtlMs, lastExpiry + 1)
@@ -158,10 +161,10 @@ export function createLinkService<TUser extends AuthUser = AuthUser>(deps: LinkS
     return issueLink('verify-email', existing?.id, normalized, origin, redirectTo)
   }
 
-  async function sendMagicLink(email: string, origin: string, redirectTo?: string): Promise<string> {
+  async function sendMagicLink(email: string, origin: string, redirectTo?: string, binder?: string): Promise<string> {
     const normalized = normalizeEmail(email)
     const existing = await sessions.observeAsync(store.getUserByEmail(normalized))
-    return issueLink('magic-link', existing?.id, normalized, origin, redirectTo)
+    return issueLink('magic-link', existing?.id, normalized, origin, redirectTo, undefined, binder)
   }
 
   async function sendPasswordResetEmail(email: string, origin: string, redirectTo?: string, background?: MailInBackground): Promise<string | undefined> {
@@ -179,8 +182,8 @@ export function createLinkService<TUser extends AuthUser = AuthUser>(deps: LinkS
     const user = consumed.userId
       ? await sessions.observeAsync(store.getUserById(consumed.userId))
       : await sessions.observeAsync(store.getUserByEmail(consumed.email))
-    const dot = rawToken.lastIndexOf('.')
-    if ((kind !== 'magic-link' && !user) || dot <= 0 || !safeEqual(rawToken.slice(dot + 1), passwordTag(kind, user)))
+    const tag = tokenTag(rawToken)
+    if ((kind !== 'magic-link' && !user) || tag === undefined || !safeEqual(tag, passwordTag(kind, user)))
       return undefined
     return { email: consumed.email, user }
   }
