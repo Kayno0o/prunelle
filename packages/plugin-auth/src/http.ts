@@ -165,7 +165,7 @@ export interface AuthLimits {
   limitIp: (ctx: RequestContext, scope: string) => Promise<Response | undefined>
   /** The 429 to answer when this normalized email is past its mail budget for `purpose` (a reset's is per client address) or past the total of its group, the resets or all the other purposes; nothing is counted without an email. */
   limitMail: (ctx: RequestContext, email: string | undefined, purpose: MailPurpose) => Promise<Response | undefined>
-  /** The 429 to answer, before the password is checked, when this client is past its own wrong passwords on the account, or the account is past its ceiling across clients and this attempt is not the one its slow throttle lets through. */
+  /** The 429 to answer, before the password is checked, when this client is past its own wrong passwords on the account, or the account is past its ceiling across clients and this client's slow throttle slot, or the slots of all clients together, are taken. */
   refuseLockedAccount: (ctx: RequestContext, key: string) => Promise<Response | undefined>
   /** Counts a wrong password against the account and against this client's share of it. */
   countFailedSignin: (ctx: RequestContext, key: string) => Promise<void>
@@ -182,6 +182,7 @@ export interface AuthLimiters {
   failures: RateLimiter
   clientFailures: RateLimiter
   signinThrottle: RateLimiter
+  signinThrottleTotal: RateLimiter
   secondFactors: RateLimiter
 }
 
@@ -190,8 +191,10 @@ const MAIL_TOTAL_FACTOR = 2
 
 // Wrong passwords one client may send on one account per hour before that client alone is refused, so a guesser locks out only its own address.
 const CLIENT_FAILURES = 10
-// Past the account's ceiling across clients, one password attempt per this long is let through for the whole account: guessing stays slow whoever sends it, and the owner is never refused for good.
+// Past the account's ceiling across clients, each client address is let through one password attempt per this long, and the addresses together at most SLOTS_PER_ACCOUNT of them: guessing stays slow whoever sends it. An attacker holding that many addresses can still use up the account's slots, so the owner is refused for good only against such an attacker.
 const THROTTLE_MS = 30_000
+const SLOTS_PER_ACCOUNT = 10
+const FORWARDING_HEADERS = ['x-forwarded-for', 'x-forwarded-proto', 'x-real-ip', 'forwarded']
 
 export function createAuthLimiters(api: ServerPluginAPI, rateLimit: RateLimitOptions | false | undefined): AuthLimiters | undefined {
   if (rateLimit === false)
@@ -204,6 +207,7 @@ export function createAuthLimiters(api: ServerPluginAPI, rateLimit: RateLimitOpt
     failures: api.rateLimiter({ max: rateLimit?.failuresPerAccount ?? 100, windowMs: 3_600_000 }, 'failures'),
     clientFailures: api.rateLimiter({ max: CLIENT_FAILURES, windowMs: 3_600_000 }, 'client-failures'),
     signinThrottle: api.rateLimiter({ max: 1, windowMs: THROTTLE_MS }, 'signin-throttle'),
+    signinThrottleTotal: api.rateLimiter({ max: SLOTS_PER_ACCOUNT, windowMs: THROTTLE_MS }, 'signin-throttle-total'),
     secondFactors: api.rateLimiter({ max: rateLimit?.twoFactorFailuresPerAccount ?? 10, windowMs: 3_600_000 }, 'second-factors'),
   }
 }
@@ -218,6 +222,11 @@ function tooMany(ctx: RequestContext, retryAfter: number): Response | undefined 
 
 export function authLimits(limiters: AuthLimiters | undefined, getTrustProxy: () => TrustProxy): AuthLimits {
   const clientKey = (ctx: RequestContext, key: string): string => `signin:${key}:${rateLimitAddress(resolveClientIp(ctx, getTrustProxy()))}`
+  // Behind a proxy the server does not trust, `ctx.ip` is the proxy and shared by every user, so a per-client count would lock them all out together: those requests count per account only.
+  const tellsClients = (ctx: RequestContext): boolean => {
+    const trust = getTrustProxy()
+    return (trust !== false && trust !== 0) || !FORWARDING_HEADERS.some(name => ctx.request.headers.has(name))
+  }
   return {
     limitIp: async (ctx, scope) => tooMany(ctx, await limiters?.attempts.hit(`${scope}:ip:${rateLimitAddress(resolveClientIp(ctx, getTrustProxy()))}`) ?? 0),
     async limitMail(ctx, email, purpose) {
@@ -240,16 +249,26 @@ export function authLimits(limiters: AuthLimiters | undefined, getTrustProxy: ()
     async refuseLockedAccount(ctx, key) {
       if (!key || limiters === undefined)
         return undefined
-      const ownLock = tooMany(ctx, await limiters.clientFailures.peek(clientKey(ctx, key)))
-      if (ownLock)
-        return ownLock
-      return await limiters.failures.peek(`signin:${key}`) > 0 ? tooMany(ctx, await limiters.signinThrottle.hit(key)) : undefined
+      const perClient = tellsClients(ctx)
+      if (perClient) {
+        const ownLock = tooMany(ctx, await limiters.clientFailures.peek(clientKey(ctx, key)))
+        if (ownLock)
+          return ownLock
+      }
+      if (await limiters.failures.peek(`signin:${key}`) === 0)
+        return undefined
+      // Each client address has its own slot, so one polling it never takes another's, and the slots of all addresses together stay under a ceiling.
+      const slot = tooMany(ctx, await limiters.signinThrottle.hit(perClient ? clientKey(ctx, key) : key))
+      if (slot || !perClient)
+        return slot
+      return tooMany(ctx, await limiters.signinThrottleTotal.hit(key))
     },
     async countFailedSignin(ctx, key) {
       if (!key || limiters === undefined)
         return
       await limiters.failures.hit(`signin:${key}`)
-      await limiters.clientFailures.hit(clientKey(ctx, key))
+      if (tellsClients(ctx))
+        await limiters.clientFailures.hit(clientKey(ctx, key))
     },
     refuseLockedSecondFactor: async (ctx, userId) => tooMany(ctx, await limiters?.secondFactors.peek(userId) ?? 0),
     async countFailedSecondFactor(ctx, userId) {

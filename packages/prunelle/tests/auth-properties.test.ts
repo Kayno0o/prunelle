@@ -1735,6 +1735,7 @@ describe('fresh sign-in gate, session invalidation on factor change, and per-acc
             failures: rlStore.limiter({ max: 100, windowMs: 60_000 }),
             clientFailures: rlStore.limiter({ max: 10, windowMs: 60_000 }),
             signinThrottle: rlStore.limiter({ max: 1, windowMs: 30_000 }),
+            signinThrottleTotal: rlStore.limiter({ max: 10, windowMs: 30_000 }),
             secondFactors: rlStore.limiter({ max: twoFactorMax, windowMs: 60_000 }),
           }, () => false)
 

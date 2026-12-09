@@ -39,7 +39,7 @@ function fakeLimiter(max: number, windowMs: number, clock: { now: number }): Rat
   }
 }
 
-function fakeLimits(clock: { now: number }) {
+function fakeLimits(clock: { now: number }, trustProxy = false) {
   return authLimits({
     attempts: fakeLimiter(99, 60_000, clock),
     mails: fakeLimiter(3, 600_000, clock),
@@ -47,12 +47,13 @@ function fakeLimits(clock: { now: number }) {
     failures: fakeLimiter(99, 3_600_000, clock),
     clientFailures: fakeLimiter(10, 3_600_000, clock),
     signinThrottle: fakeLimiter(1, 30_000, clock),
+    signinThrottleTotal: fakeLimiter(10, 30_000, clock),
     secondFactors: fakeLimiter(99, 3_600_000, clock),
-  }, () => false)
+  }, () => trustProxy)
 }
 
-function ctxAt(ip: string): RequestContext {
-  return { json: (body: unknown, init?: ResponseInit) => Response.json(body, init), ip, request: new Request('http://localhost/') } as unknown as RequestContext
+function ctxAt(ip: string, headers?: Record<string, string>): RequestContext {
+  return { json: (body: unknown, init?: ResponseInit) => Response.json(body, init), ip, request: new Request('http://localhost/', headers === undefined ? {} : { headers }) } as unknown as RequestContext
 }
 
 const stubCtx = ctxAt('203.0.113.7')
@@ -161,12 +162,99 @@ describe('M2: wrong passwords do not lock the owner out', () => {
     for (let i = 0; i < 5; i++)
       expect((await signin('wrong-wrong-wrong', `198.51.100.${i + 1}`)).status).toBe(401)
     expect((await signin('wrong-wrong-wrong', '198.51.100.20')).status).toBe(401)
-    const throttled = await signin('wrong-wrong-wrong', '198.51.100.21')
+    const throttled = await signin('wrong-wrong-wrong', '198.51.100.20')
     expect(throttled.status).toBe(429)
     expect(Number(throttled.headers.get('retry-after'))).toBeLessThanOrEqual(60)
+    expect((await signin('very-strong-password-123', '203.0.113.50')).status).toBe(200)
     const url = await auth.requestPasswordReset('owner@example.com', 'http://localhost')
     expect((await app.post('/auth/reset-password', { token: tokenOf(url!), password: 'brand-new-password-123' }, json)).status).toBe(200)
     expect((await signin('brand-new-password-123', '198.51.100.22')).status).toBe(200)
+  })
+})
+
+describe('M2 follow-up: the throttle slot is per address, and bounded across them', () => {
+  // The account is past its ceiling of 99 wrong passwords in the hour.
+  async function pastCeiling(limits: ReturnType<typeof fakeLimits>, key: string) {
+    for (let i = 0; i < 99; i++)
+      await limits.countFailedSignin(ctxAt(`198.51.100.${(i % 200) + 1}`), key)
+  }
+
+  test('an attacker polling the slot from one address leaves the owner\'s own address its slot', async () => {
+    const clock = { now: 1_000_000 }
+    const limits = fakeLimits(clock)
+    await pastCeiling(limits, 'owner@example.com')
+    expect(await limits.refuseLockedAccount(ctxAt('192.0.2.1'), 'owner@example.com')).toBeUndefined()
+    expect((await limits.refuseLockedAccount(ctxAt('192.0.2.1'), 'owner@example.com'))?.status).toBe(429)
+    expect(await limits.refuseLockedAccount(ctxAt('203.0.113.50'), 'owner@example.com')).toBeUndefined()
+  })
+
+  test('the owner\'s own address is let through again once its slot frees', async () => {
+    const clock = { now: 1_000_000 }
+    const limits = fakeLimits(clock)
+    await pastCeiling(limits, 'owner@example.com')
+    const owner = ctxAt('203.0.113.50')
+    expect(await limits.refuseLockedAccount(owner, 'owner@example.com')).toBeUndefined()
+    const refused = await limits.refuseLockedAccount(owner, 'owner@example.com')
+    expect(refused?.status).toBe(429)
+    expect(Number(refused?.headers.get('retry-after'))).toBeLessThanOrEqual(30)
+    clock.now += 30_000
+    expect(await limits.refuseLockedAccount(owner, 'owner@example.com')).toBeUndefined()
+  })
+
+  test('across addresses, at most 10 attempts per 30 seconds reach the password', async () => {
+    const clock = { now: 1_000_000 }
+    const limits = fakeLimits(clock)
+    await pastCeiling(limits, 'owner@example.com')
+    let through = 0
+    for (let i = 0; i < 50; i++) {
+      if (!await limits.refuseLockedAccount(ctxAt(`192.0.2.${i + 1}`), 'owner@example.com'))
+        through++
+    }
+    expect(through).toBe(10)
+  })
+})
+
+describe('M2 behind a TLS proxy the server does not trust', () => {
+  const viaProxy = (ip = '10.0.0.1') => ctxAt(ip, { 'x-forwarded-for': '203.0.113.9' })
+
+  test('wrong passwords from one proxy do not lock everyone behind it out of an account', async () => {
+    const clock = { now: 1_000_000 }
+    const limits = fakeLimits(clock)
+    for (let i = 0; i < 10; i++)
+      await limits.countFailedSignin(viaProxy(), 'owner@example.com')
+    expect(await limits.refuseLockedAccount(viaProxy(), 'owner@example.com')).toBeUndefined()
+  })
+
+  test('past the ceiling the whole account shares one slot, as the proxy hides who asks', async () => {
+    const clock = { now: 1_000_000 }
+    const limits = fakeLimits(clock)
+    for (let i = 0; i < 99; i++)
+      await limits.countFailedSignin(viaProxy(), 'owner@example.com')
+    expect(await limits.refuseLockedAccount(viaProxy(), 'owner@example.com')).toBeUndefined()
+    expect((await limits.refuseLockedAccount(viaProxy('10.0.0.2'), 'owner@example.com'))?.status).toBe(429)
+  })
+
+  test('through a sign-in route, 10 wrong passwords carrying forwarding headers do not lock the right one out', async () => {
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const auth = createAuth({ store: memoryAuthStore(), secret: SECRET, site: 'https://app.example.com', rateLimit: { max: 100_000 } })
+      const app = await testApp({ root: minimalApp(), plugins: [auth] })
+      await auth.createUser({ email: 'owner@example.com', password: 'very-strong-password-123', emailVerified: true })
+      const headers = { ...json, 'x-forwarded-for': '198.51.100.1', 'x-forwarded-proto': 'https' }
+      for (let i = 0; i < 10; i++)
+        expect((await app.post('/auth/signin', { email: 'owner@example.com', password: 'wrong-wrong-wrong' }, headers)).status).toBe(401)
+      expect((await app.post('/auth/signin', { email: 'owner@example.com', password: 'very-strong-password-123' }, { ...headers, 'x-forwarded-for': '203.0.113.50' })).status).toBe(200)
+    }
+    finally {
+      warn.mockRestore()
+    }
+  })
+
+  test('a trusted proxy keeps the per-client lock', async () => {
+    const limits = fakeLimits({ now: 1_000_000 }, true)
+    for (let i = 0; i < 10; i++)
+      await limits.countFailedSignin(viaProxy(), 'owner@example.com')
+    expect((await limits.refuseLockedAccount(viaProxy(), 'owner@example.com'))?.status).toBe(429)
   })
 })
 
