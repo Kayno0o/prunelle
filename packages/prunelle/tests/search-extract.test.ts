@@ -31,4 +31,9 @@ describe('search extraction of markup the regexes misread (#443)', () => {
     const headless = '<html lang="en"><body><svg><title>Icon</title></svg><main><h1>Real</h1></main></body></html>'
     expect(extractHtmlDocument(headless, '/p')?.title).toBe('Real')
   })
+
+  it('keeps the lang of an html tag with a > in an earlier attribute', () => {
+    const html = '<!DOCTYPE html><html data-x="a>b" lang="fr"><head><title>Page</title></head><body><main><p>x</p></main></body></html>'
+    expect(extractHtmlDocument(html, '/p', { fallbackLocale: 'de' })?.locale).toBe('fr')
+  })
 })

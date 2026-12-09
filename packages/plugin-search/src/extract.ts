@@ -55,7 +55,7 @@ const BLOCK_TAGS = new Set([
 const ATTRS = String.raw`(?:[^<>"']|"[^"<]*"|'[^'<]*')*`
 const TAG_RE = new RegExp(String.raw`<(\/?)([a-z][a-z0-9:-]*)([\s/]${ATTRS})?>`, 'gi')
 const HTML_OPEN_RE = new RegExp(String.raw`<html\b${ATTRS}>`, 'i')
-const HTML_LANG_RE = /<html\b[^<>]*\blang\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i
+const HTML_LANG_RE = new RegExp(String.raw`<html\b${ATTRS}\blang\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))`, 'i')
 const TITLE_OPEN_RE = new RegExp(String.raw`<title\b${ATTRS}>`, 'i')
 const TITLE_CLOSE_RE = /<\/title>/gi
 const META_TAG_RE = new RegExp(String.raw`<meta\b${ATTRS}>`, 'gi')
