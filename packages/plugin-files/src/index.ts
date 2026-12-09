@@ -225,6 +225,9 @@ async function buildServeResponse(
   if (etagMatches(ctx.request.headers.get('if-none-match'), quotedEtag))
     return new Response(null, { status: 304, headers })
 
+  if (opened.redirect !== undefined && !ACTIVE_CONTENT_TYPES.has(opened.meta.contentType.toLowerCase()))
+    return new Response(null, { status: 302, headers: { 'location': opened.redirect, 'cache-control': 'private, no-store' } })
+
   // A validator that is not this file's means the client holds another version, which gets the whole file.
   const ifRange = ctx.request.headers.get('if-range')
   const range = ifRange === null || etagMatches(ifRange, quotedEtag) ? parseByteRange(ctx.request.headers.get('range'), opened.meta.size) : undefined

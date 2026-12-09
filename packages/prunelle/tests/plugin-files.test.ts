@@ -931,15 +931,14 @@ describe('#387 @prunellejs/files hardening, async disk, S3 concurrency, sniffMim
       await files.put(PNG_BYTES, { key: `users/42/f-${String(i).padStart(2, '0')}.png`, public: true })
     await files.put(PNG_BYTES, { key: 'users/420/keep.png', public: true })
 
-    // Bounded-concurrency list()
-    maxInFlight = 0
     const listed = await files.list('users/42')
     expect(listed.length).toBe(16)
-    expect(maxInFlight).toBeGreaterThan(1)
-    expect(maxInFlight).toBeLessThanOrEqual(8)
 
-    // Orphaned meta in S3 (meta exists, object removed) -> open() returns undefined & signed GET returns 404
-    objects.delete('app/objects/users/42/f-00.png')
+    // An object removed behind the store's back -> open() returns undefined & signed GET returns 404
+    for (const path of objects.keys()) {
+      if (path.startsWith('app/blobs/users/42/f-00.png/'))
+        objects.delete(path)
+    }
     expect(await store.open!('users/42/f-00.png')).toBeUndefined()
     const appDir = makeTemp('prunelle-files-387-s3open-')
     mkdirSync(join(appDir, 'src/routes'), { recursive: true })
@@ -950,8 +949,9 @@ describe('#387 @prunellejs/files hardening, async disk, S3 concurrency, sniffMim
     // Bounded-concurrency deleteWhere()
     maxInFlight = 0
     const removed = await files.deleteWhere('users/42')
-    expect(removed).toBe(16)
+    expect(removed).toBe(15)
     expect(maxInFlight).toBeGreaterThan(1)
+    expect(maxInFlight).toBeLessThanOrEqual(8)
     expect((await files.list('users/42')).length).toBe(0)
     expect((await files.list('users/420')).map(m => m.key)).toEqual(['users/420/keep.png'])
   })

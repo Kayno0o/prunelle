@@ -32,13 +32,16 @@ function makeRoot(): string {
   return dir
 }
 
-function createMockS3Client(failWrite?: (path: string) => boolean): S3ClientLike & { objects: Map<string, Uint8Array> } {
+function createMockS3Client(failWrite?: (path: string) => boolean): S3ClientLike & { objects: Map<string, Uint8Array>, requests: string[] } {
   const objects = new Map<string, Uint8Array>()
+  const requests: string[] = []
   const makeFile = (path: string): S3FileLike => ({
     async exists() {
+      requests.push('exists')
       return objects.has(path)
     },
     async arrayBuffer() {
+      requests.push('read')
       const data = objects.get(path)
       if (data === undefined) {
         const err = new Error(`NoSuchKey: ${path}`) as Error & { code: string }
@@ -58,23 +61,118 @@ function createMockS3Client(failWrite?: (path: string) => boolean): S3ClientLike
       return bytes.byteLength
     },
     async delete() {
+      requests.push('delete')
       objects.delete(path)
     },
   })
   return {
     objects,
+    requests,
     file: makeFile,
     async list(input) {
+      requests.push('list')
       const prefix = input?.prefix ?? ''
-      const keys = [...objects.keys()].filter(k => k.startsWith(prefix)).sort()
+      const keys = [...objects.keys()].filter(k => k.startsWith(prefix)).sort().slice(0, input?.maxKeys)
       const result: S3ListResultLike = { contents: keys.map(key => ({ key })), isTruncated: false }
       return result
     },
     async delete(path: string) {
+      requests.push('delete')
       objects.delete(path)
     },
+    presign: (path, options) => `https://s3.test/${path}?expires=${options?.expiresIn}`,
   }
 }
+
+const sidecar = (key: string, bytes: Uint8Array, contentType: string, extra: Record<string, unknown> = {}): string => JSON.stringify({ key, contentType, size: bytes.byteLength, etag: 'abc', public: true, updatedAt: 1, ...extra })
+
+describe('files: the S3 layout keeps bytes and metadata in one object (#441)', () => {
+  it('writes one object per file and reads metadata from a listing, not from a request per file', async () => {
+    const client = createMockS3Client()
+    const files = createFiles({ store: s3Files({ prefix: 'app', client }), secret: TEST_SECRET })
+    for (let i = 0; i < 5; i++)
+      await files.put(PNG_BYTES, { key: `users/42/${i}.png`, public: true })
+    expect(client.objects.size).toBe(5)
+    expect([...client.objects.keys()].some(path => path.includes('/meta/'))).toBe(false)
+    client.requests.length = 0
+    const listed = await files.list('users/42')
+    expect(listed.map(m => [m.key, m.contentType, m.size, m.public])).toEqual([0, 1, 2, 3, 4].map(i => [`users/42/${i}.png`, 'image/png', PNG_BYTES.byteLength, true]))
+    expect(client.requests).toEqual(['list'])
+  })
+
+  it('erases a prefix with one delete per file and no existence probe', async () => {
+    const client = createMockS3Client()
+    const files = createFiles({ store: s3Files({ prefix: 'app', client }), secret: TEST_SECRET })
+    for (let i = 0; i < 5; i++)
+      await files.put(PNG_BYTES, { key: `users/42/${i}.png` })
+    await files.put(PNG_BYTES, { key: 'users/420/keep.png' })
+    client.requests.length = 0
+    expect(await files.deleteWhere('users/42')).toBe(5)
+    expect(client.requests.filter(r => r === 'delete')).toHaveLength(5)
+    expect(client.requests).not.toContain('exists')
+    expect((await files.list('')).map(m => m.key)).toEqual(['users/420/keep.png'])
+  })
+
+  it('keeps the old file whole when an overwrite fails, and the new one after it succeeds', async () => {
+    let failing = false
+    const client = createMockS3Client(() => failing)
+    const files = createFiles({ store: s3Files({ prefix: 'app', client }), secret: TEST_SECRET })
+    await files.put(PNG_BYTES, { key: 'a/fixed.png', public: true })
+    failing = true
+    await expect(files.put(JPEG_BYTES, { key: 'a/fixed.png', public: false })).rejects.toThrow('network down')
+    failing = false
+    const kept = await files.get('a/fixed.png')
+    expect([kept!.contentType, kept!.public, Array.from(kept!.bytes)]).toEqual(['image/png', true, Array.from(PNG_BYTES)])
+    await files.put(JPEG_BYTES, { key: 'a/fixed.png', public: false })
+    const next = await files.get('a/fixed.png')
+    expect([next!.contentType, next!.public]).toEqual(['image/jpeg', false])
+    expect(client.objects.size).toBe(1)
+  })
+
+  it('keeps a key and the keys under it apart', async () => {
+    const client = createMockS3Client()
+    const files = createFiles({ store: s3Files({ prefix: 'app', client }), secret: TEST_SECRET })
+    await files.put(PNG_BYTES, { key: 'a/b.png' })
+    await files.put(JPEG_BYTES, { key: 'a/b.png/c.jpg' })
+    expect((await files.stat('a/b.png'))!.contentType).toBe('image/png')
+    expect((await files.list('')).map(m => m.key)).toEqual(['a/b.png', 'a/b.png/c.jpg'])
+    expect(await files.delete('a/b.png')).toBe(true)
+    expect((await files.list('')).map(m => m.key)).toEqual(['a/b.png/c.jpg'])
+  })
+
+  it('still reads, lists, overwrites and erases what 0.11 wrote with a meta sidecar', async () => {
+    const client = createMockS3Client()
+    client.objects.set('app/objects/old/a.png', PNG_BYTES)
+    client.objects.set('app/meta/old/a.png.json', new TextEncoder().encode(sidecar('old/a.png', PNG_BYTES, 'image/png')))
+    client.objects.set('app/objects/old/b.png', PNG_BYTES)
+    client.objects.set('app/meta/old/b.png.json', new TextEncoder().encode(sidecar('old/b.png', PNG_BYTES, 'image/png')))
+    const files = createFiles({ store: s3Files({ prefix: 'app', client }), secret: TEST_SECRET })
+    await files.put(JPEG_BYTES, { key: 'new/c.jpg' })
+    expect((await files.get('old/a.png'))!.contentType).toBe('image/png')
+    expect((await files.list('')).map(m => m.key)).toEqual(['new/c.jpg', 'old/a.png', 'old/b.png'])
+    await files.put(JPEG_BYTES, { key: 'old/a.png' })
+    expect((await files.get('old/a.png'))!.contentType).toBe('image/jpeg')
+    expect([...client.objects.keys()].filter(path => path.includes('old/a.png') && !path.includes('/blobs/'))).toEqual([])
+    expect(await files.delete('old/b.png')).toBe(true)
+    expect(await files.deleteWhere('old')).toBe(1)
+    expect([...client.objects.keys()].every(path => path.includes('/blobs/new/'))).toBe(true)
+  })
+
+  it('redirects to a presigned URL when asked, and keeps proxying what a browser would run', async () => {
+    const client = createMockS3Client()
+    const files = createFiles({ store: s3Files({ prefix: 'app', client, redirect: 30 }), secret: TEST_SECRET, allow: ['image/png', 'application/pdf'] })
+    await files.put(PNG_BYTES, { key: 'a/pic.png', public: true })
+    await files.put(new TextEncoder().encode('%PDF-1.7\n'), { key: 'a/doc.pdf', public: true })
+    await using app = await testApp({ root: makeRoot(), plugins: [files] })
+    const res = await app.fetch(files.url('a/pic.png'), { redirect: 'manual' })
+    expect(res.status).toBe(302)
+    expect(res.headers.get('location')).toMatch(/^https:\/\/s3\.test\/app\/blobs\/a\/pic\.png\/.*\?expires=30$/)
+    expect(res.headers.get('cache-control')).toBe('private, no-store')
+    const pdf = await app.fetch(files.url('a/doc.pdf'), { redirect: 'manual' })
+    expect(pdf.status).toBe(200)
+    expect(pdf.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
+  })
+})
 
 describe('files: an object whose metadata write failed is still erased (#314)', () => {
   it('s3: deleteWhere removes an object that has no metadata', async () => {
@@ -83,23 +181,6 @@ describe('files: an object whose metadata write failed is still erased (#314)', 
     client.objects.set('app/objects/users/42/orphan.png', PNG_BYTES)
     expect(await files.deleteWhere('users/42')).toBe(1)
     expect([...client.objects.keys()]).toEqual([])
-  })
-
-  it('s3: a failed metadata write leaves no object behind', async () => {
-    const client = createMockS3Client(path => path.includes('/meta/'))
-    const files = createFiles({ store: s3Files({ prefix: 'app', client }), secret: TEST_SECRET })
-    await expect(files.put(PNG_BYTES, { key: 'users/42/a.png' })).rejects.toThrow('network down')
-    expect([...client.objects.keys()]).toEqual([])
-  })
-
-  it('s3: a cleanup that fails too is reported beside the metadata error, not swallowed', async () => {
-    const client = createMockS3Client(path => path.includes('/meta/'))
-    client.delete = async () => { throw new Error('delete refused') }
-    const files = createFiles({ store: s3Files({ prefix: 'app', client }), secret: TEST_SECRET })
-    const failure = await files.put(PNG_BYTES, { key: 'users/42/a.png' }).then(() => undefined, (error: unknown) => error)
-    expect(failure).toBeInstanceOf(AggregateError)
-    expect((failure as AggregateError).errors.map(error => (error as Error).message)).toEqual(['network down', 'delete refused'])
-    expect((failure as AggregateError).message).toContain('deleteWhere')
   })
 
   it('disk: deleteWhere removes an object that has no metadata', async () => {

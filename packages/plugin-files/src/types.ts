@@ -59,6 +59,8 @@ export interface OpenedFile {
   readonly meta: FileMetadata
   body(): ReadableStream<Uint8Array> | Uint8Array | Promise<ReadableStream<Uint8Array> | Uint8Array>
   /** The bytes `start` to `end` (inclusive) only, for a store that can seek. Without it a range is cut from `body()`. */
+  /** A short-lived URL the store serves the bytes from (an S3 presigned URL): the server answers a GET with a redirect to it instead of proxying them. Never set for a type served as an attachment. */
+  readonly redirect?: string | undefined
   slice?(range: { readonly start: number, readonly end: number }): ReadableStream<Uint8Array> | Uint8Array | Promise<ReadableStream<Uint8Array> | Uint8Array>
 }
 
@@ -106,6 +108,7 @@ export interface S3ClientLike {
     maxKeys?: number
   } | null): Promise<S3ListResultLike>
   delete(path: string): Promise<void>
+  presign?(path: string, options?: { expiresIn?: number }): string
 }
 
 export interface S3FilesOptions {
@@ -123,6 +126,8 @@ export interface S3FilesOptions {
   sessionToken?: string | undefined
   /** Optional prefix prepended to every object inside the bucket. */
   prefix?: string | undefined
+  /** Answer a file request with a redirect to a presigned S3 URL that lives this many seconds (`true`: 60), so the bytes do not pass through the server. The response then carries S3's headers, not `nosniff`, and the link works for anyone holding it until it expires, so it is off by default; a type served as an attachment (PDF, SVG, HTML, XML) is still proxied. */
+  redirect?: boolean | number | undefined
   /** Optional `S3Client` override (defaults to `new Bun.S3Client(...)`). */
   client?: S3ClientLike | undefined
 }

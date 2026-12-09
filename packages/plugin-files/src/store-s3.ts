@@ -1,29 +1,26 @@
 // S3-compatible object storage backend for `@prunellejs/files`, built on Bun's native `S3Client`.
+//
+// Bun's `S3Client` writes no user metadata (`x-amz-meta-*`) and has no `DeleteObjects`, so the metadata lives in the object's own key:
+// `blobs/<key>/v1.<updatedAt>.<size>.<flags>.<etag>.<encoded content type>`. One PUT stores bytes and metadata together, so a failed overwrite
+// never pairs new bytes with old metadata, `list()` is one listing without a read per file, and a presigned URL points straight at the object.
+// An overwrite writes a new version and then removes the lower ones; the highest version is the file.
 
 import type { S3Options } from 'bun'
 import type { FileMetadata, FilePutRecord, FileStore, OpenedFile, S3ClientLike, S3FilesOptions, StoredFile } from './types'
+import type { S3StoreContext } from './store-s3-shared'
 import { S3Client } from 'bun'
 import { keyMatchesPrefix, normalizeFileKey, normalizeFilePrefix } from './keys'
-import { parseMetaJson, runConcurrent, serializeMeta } from './store-shared'
+import { hasLegacyObjects, legacyDelete, legacyKeys, legacyList, legacyObjectPath, legacyStat } from './store-s3-legacy'
+import { deleteS3Path, isS3NotFound, listS3Paths } from './store-s3-shared'
+import { runConcurrent } from './store-shared'
 
 const S3_CONCURRENCY = 8
+const DEFAULT_REDIRECT_SECONDS = 60
 
-interface S3StoreContext {
-  readonly basePrefix: string
-  getClient(): S3ClientLike
-  objectKey(normKey: string): string
-  metaKey(normKey: string): string
-}
-
-function isS3NotFound(error: unknown): boolean {
-  if (error === null || typeof error !== 'object')
-    return false
-  const rec = error as { code?: unknown, status?: unknown, statusCode?: unknown, name?: unknown }
-  return rec.code === 'NoSuchKey'
-    || rec.code === 'ERR_S3_NOT_FOUND'
-    || rec.name === 'NoSuchKey'
-    || rec.status === 404
-    || rec.statusCode === 404
+interface Version {
+  readonly path: string
+  readonly leaf: string
+  readonly meta: FileMetadata
 }
 
 function buildBunS3Options(options: S3FilesOptions): S3Options {
@@ -43,82 +40,63 @@ function buildBunS3Options(options: S3FilesOptions): S3Options {
   return s3Opts
 }
 
-async function readS3Meta(ctx: S3StoreContext, normKey: string): Promise<FileMetadata | undefined> {
-  try {
-    return parseMetaJson(await ctx.getClient().file(ctx.metaKey(normKey)).text())
-  }
-  catch (error) {
-    if (isS3NotFound(error))
-      return undefined
-    throw error
+function encodeLeaf(record: FilePutRecord): string {
+  const flags = `${record.public ? 'p' : ''}${record.immutable === true ? 'i' : ''}` || '0'
+  return `v1.${record.updatedAt}.${record.bytes.byteLength}.${flags}.${record.etag}.${encodeURIComponent(record.contentType)}`
+}
+
+function parseVersion(blobBase: string, path: string): Version | undefined {
+  if (!path.startsWith(blobBase))
+    return undefined
+  const rel = path.slice(blobBase.length)
+  const slash = rel.lastIndexOf('/')
+  if (slash <= 0)
+    return undefined
+  const leaf = rel.slice(slash + 1)
+  const parts = leaf.split('.')
+  if (parts.length < 6 || parts[0] !== 'v1')
+    return undefined
+  const updatedAt = Number(parts[1])
+  const size = Number(parts[2])
+  if (!Number.isFinite(updatedAt) || !Number.isFinite(size))
+    return undefined
+  return {
+    path,
+    leaf,
+    meta: {
+      key: rel.slice(0, slash),
+      contentType: decodeURIComponent(parts.slice(5).join('.')),
+      size,
+      etag: parts[4]!,
+      public: parts[3]!.includes('p'),
+      updatedAt,
+      ...(parts[3]!.includes('i') ? { immutable: true } : {}),
+    },
   }
 }
 
-async function listS3Paths(client: S3ClientLike, searchPrefix: string): Promise<string[]> {
-  const paths: string[] = []
-  let continuationToken: string | undefined
-  for (;;) {
-    const input: { prefix?: string, continuationToken?: string } = { prefix: searchPrefix }
-    if (continuationToken !== undefined)
-      input.continuationToken = continuationToken
-    const page = await client.list(input)
-    for (const item of page.contents ?? [])
-      paths.push(item.key)
-    if (page.isTruncated !== true || page.nextContinuationToken === undefined)
-      return paths
-    continuationToken = page.nextContinuationToken
+function compareVersions(a: Version, b: Version): number {
+  return a.meta.updatedAt - b.meta.updatedAt || (a.leaf < b.leaf ? -1 : a.leaf > b.leaf ? 1 : 0)
+}
+
+/** The versions under a key (`exact`) or under every key a prefix matches, grouped by key, lowest version first. */
+async function listVersions(ctx: S3StoreContext, search: string, exact: boolean): Promise<Map<string, Version[]>> {
+  const blobBase = `${ctx.basePrefix}blobs/`
+  const listPrefix = exact ? `${blobBase}${search}/` : `${blobBase}${search}`
+  const out = new Map<string, Version[]>()
+  for (const path of await listS3Paths(ctx.getClient(), listPrefix)) {
+    const version = parseVersion(blobBase, path)
+    if (version === undefined || (exact ? version.meta.key !== search : !keyMatchesPrefix(version.meta.key, search)))
+      continue
+    const group = out.get(version.meta.key)
+    if (group === undefined)
+      out.set(version.meta.key, [version])
+    else
+      group.push(version)
   }
-}
-
-// An object whose metadata never landed has no meta file to be found by, so deleteWhere lists the objects as well.
-async function listS3ObjectKeys(ctx: S3StoreContext, normPrefix: string): Promise<string[]> {
-  const objectBase = `${ctx.basePrefix}objects/`
-  const paths = await listS3Paths(ctx.getClient(), normPrefix.length > 0 ? `${objectBase}${normPrefix}` : objectBase)
-  return paths.map(path => path.slice(objectBase.length)).filter(key => keyMatchesPrefix(key, normPrefix))
-}
-
-async function listS3Meta(ctx: S3StoreContext, normPrefix: string): Promise<FileMetadata[]> {
-  const client = ctx.getClient()
-  const metaBase = `${ctx.basePrefix}meta/`
-  const metaPaths = (await listS3Paths(client, normPrefix.length > 0 ? `${metaBase}${normPrefix}` : metaBase))
-    .filter(path => path.endsWith('.json'))
-
-  const out: FileMetadata[] = []
-  await runConcurrent(metaPaths, S3_CONCURRENCY, async (metaPath) => {
-    try {
-      const meta = parseMetaJson(await client.file(metaPath).text())
-      if (meta !== undefined && keyMatchesPrefix(meta.key, normPrefix))
-        out.push(meta)
-    }
-    catch (error) {
-      if (!isS3NotFound(error))
-        throw error
-    }
-  })
-  out.sort((a, b) => a.key.localeCompare(b.key))
+  for (const group of out.values())
+    group.sort(compareVersions)
   return out
-}
-
-async function deleteS3Path(client: S3ClientLike, path: string): Promise<void> {
-  try {
-    await client.delete(path)
-  }
-  catch (error) {
-    if (!isS3NotFound(error))
-      throw error
-  }
-}
-
-async function deleteS3Pair(ctx: S3StoreContext, normKey: string): Promise<boolean> {
-  const client = ctx.getClient()
-  const objPath = ctx.objectKey(normKey)
-  const mPath = ctx.metaKey(normKey)
-  const [metaExists, objExists] = await Promise.all([
-    client.file(mPath).exists(),
-    client.file(objPath).exists(),
-  ])
-  await Promise.all([deleteS3Path(client, objPath), deleteS3Path(client, mPath)])
-  return metaExists || objExists
 }
 
 /**
@@ -137,8 +115,31 @@ export function s3Files(options: S3FilesOptions = {}): FileStore {
       cachedClient ??= new S3Client(buildBunS3Options(options))
       return cachedClient
     },
-    objectKey: (normKey: string): string => `${basePrefix}objects/${normKey}`,
-    metaKey: (normKey: string): string => `${basePrefix}meta/${normKey}.json`,
+  }
+  const redirectSeconds = options.redirect === true ? DEFAULT_REDIRECT_SECONDS : options.redirect === false ? undefined : options.redirect
+  let legacy: Promise<boolean> | undefined
+  const hasLegacy = (): Promise<boolean> => legacy ??= hasLegacyObjects(ctx)
+
+  const currentVersion = async (key: string): Promise<Version | undefined> => (await listVersions(ctx, key, true)).get(key)?.at(-1)
+
+  const openPath = (path: string, meta: FileMetadata): OpenedFile => {
+    const client = ctx.getClient()
+    const file = client.file(path)
+    const redirect = redirectSeconds !== undefined && client.presign !== undefined ? client.presign(path, { expiresIn: redirectSeconds }) : undefined
+    return {
+      meta,
+      ...(redirect !== undefined ? { redirect } : {}),
+      body: () => file.stream !== undefined ? file.stream() : file.arrayBuffer().then(buffer => new Uint8Array(buffer)),
+    }
+  }
+
+  const open = async (key: string): Promise<OpenedFile | undefined> => {
+    const norm = normalizeFileKey(key)
+    const version = await currentVersion(norm)
+    if (version !== undefined)
+      return openPath(version.path, version.meta)
+    const meta = await hasLegacy() ? await legacyStat(ctx, norm) : undefined
+    return meta === undefined ? undefined : openPath(legacyObjectPath(ctx, norm), meta)
   }
 
   return {
@@ -146,40 +147,24 @@ export function s3Files(options: S3FilesOptions = {}): FileStore {
     async put(record: FilePutRecord): Promise<void> {
       const client = ctx.getClient()
       const key = normalizeFileKey(record.key)
-      const existedBefore = await client.file(ctx.objectKey(key)).exists()
-      await client.file(ctx.objectKey(key), { type: record.contentType }).write(record.bytes, { type: record.contentType })
-      try {
-        await client.file(ctx.metaKey(key), { type: 'application/json' }).write(serializeMeta({ ...record, key }), { type: 'application/json' })
-      }
-      catch (error) {
-        if (!existedBefore) {
-          await client.delete(ctx.objectKey(key)).catch((cleanupError: unknown) => {
-            throw new AggregateError([error, cleanupError], `@prunellejs/files: the metadata of "${key}" was not written and its object could not be removed, so it stays until deleteWhere erases it`)
-          })
-        }
-        throw error
-      }
+      const before = (await listVersions(ctx, key, true)).get(key) ?? []
+      // A rewrite within the same millisecond must still outrank the version it replaces.
+      const updatedAt = Math.max(record.updatedAt, (before.at(-1)?.meta.updatedAt ?? -1) + 1)
+      const path = `${basePrefix}blobs/${key}/${encodeLeaf({ ...record, updatedAt })}`
+      await client.file(path, { type: record.contentType }).write(record.bytes, { type: record.contentType })
+      await runConcurrent(before, S3_CONCURRENCY, version => deleteS3Path(client, version.path))
+      if (await hasLegacy())
+        await legacyDelete(ctx, key)
     },
-    async open(key: string): Promise<OpenedFile | undefined> {
-      const norm = normalizeFileKey(key)
-      const file = ctx.getClient().file(ctx.objectKey(norm))
-      const [meta, exists] = await Promise.all([readS3Meta(ctx, norm), file.exists()])
-      if (meta === undefined || !exists)
-        return undefined
-      return {
-        meta,
-        body: () => file.stream !== undefined ? file.stream() : file.arrayBuffer().then(buffer => new Uint8Array(buffer)),
-      }
-    },
+    open,
     async get(key: string): Promise<StoredFile | undefined> {
-      const norm = normalizeFileKey(key)
-      const objFile = ctx.getClient().file(ctx.objectKey(norm))
-      const [meta, exists] = await Promise.all([readS3Meta(ctx, norm), objFile.exists()])
-      if (meta === undefined || !exists)
+      const opened = await open(key)
+      if (opened === undefined)
         return undefined
       try {
-        const bytes = new Uint8Array(await objFile.arrayBuffer())
-        return { ...meta, bytes, size: bytes.byteLength }
+        const body = await opened.body()
+        const bytes = body instanceof Uint8Array ? body : await Bun.readableStreamToBytes(body)
+        return { ...opened.meta, bytes, size: bytes.byteLength }
       }
       catch (error) {
         if (isS3NotFound(error))
@@ -189,27 +174,42 @@ export function s3Files(options: S3FilesOptions = {}): FileStore {
     },
     async stat(key: string): Promise<FileMetadata | undefined> {
       const norm = normalizeFileKey(key)
-      const [meta, exists] = await Promise.all([readS3Meta(ctx, norm), ctx.getClient().file(ctx.objectKey(norm)).exists()])
-      return meta !== undefined && exists ? meta : undefined
+      const version = await currentVersion(norm)
+      if (version !== undefined)
+        return version.meta
+      return await hasLegacy() ? await legacyStat(ctx, norm) : undefined
     },
     async delete(key: string): Promise<boolean> {
-      return await deleteS3Pair(ctx, normalizeFileKey(key))
+      const norm = normalizeFileKey(key)
+      const client = ctx.getClient()
+      const versions = (await listVersions(ctx, norm, true)).get(norm) ?? []
+      await runConcurrent(versions, S3_CONCURRENCY, version => deleteS3Path(client, version.path))
+      const legacyRemoved = await hasLegacy() ? await legacyDelete(ctx, norm) : false
+      return versions.length > 0 || legacyRemoved
     },
     async list(prefix = ''): Promise<readonly FileMetadata[]> {
-      return await listS3Meta(ctx, normalizeFilePrefix(prefix, { allowEmpty: true }))
+      const norm = normalizeFilePrefix(prefix, { allowEmpty: true })
+      const found = new Map<string, FileMetadata>()
+      if (await hasLegacy()) {
+        for (const meta of await legacyList(ctx, norm))
+          found.set(meta.key, meta)
+      }
+      for (const [key, versions] of await listVersions(ctx, norm, false))
+        found.set(key, versions.at(-1)!.meta)
+      return [...found.values()].sort((a, b) => a.key.localeCompare(b.key))
     },
     async deleteWhere(prefix: string): Promise<number> {
       const norm = normalizeFilePrefix(prefix, { allowEmpty: false })
-      const [metas, objectKeys] = await Promise.all([listS3Meta(ctx, norm), listS3ObjectKeys(ctx, norm)])
-      const keys = new Set(metas.map(meta => meta.key))
-      for (const key of objectKeys)
-        keys.add(key)
-      let removed = 0
-      await runConcurrent([...keys], S3_CONCURRENCY, async (key) => {
-        if (await deleteS3Pair(ctx, key))
-          removed++
+      const client = ctx.getClient()
+      const withLegacy = await hasLegacy()
+      const [groups, legacyFound] = await Promise.all([listVersions(ctx, norm, false), withLegacy ? legacyKeys(ctx, norm) : []])
+      const keys = new Set([...groups.keys(), ...legacyFound])
+      const paths = [...groups.values()].flat().map(version => version.path)
+      await runConcurrent(paths, S3_CONCURRENCY, path => deleteS3Path(client, path))
+      await runConcurrent(legacyFound, S3_CONCURRENCY, async (key) => {
+        await legacyDelete(ctx, key, true)
       })
-      return removed
+      return keys.size
     },
   }
 }
