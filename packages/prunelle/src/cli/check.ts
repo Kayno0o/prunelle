@@ -436,7 +436,7 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
   errors.push(...checkRegionTargets({ graph, routesDir, pageFiles, locate: (file, offset) => locOf(root, file, sources, offset) }))
 
   // 3f. Plugin check(ctx) hooks
-  await runPluginChecks(plugins, { root, routesDir, publicDir, outDir, assetPrefix, site, consentCategories, store: loadedConfig.store, ignore: compliance?.ignore ?? [], routes: pageFiles.map(file => ({ path: fileToRoutePath(routesDir, file), file, layouts: ancestorFiles(routesDir, file, ['_layout.tsx']) })) }, errors, warnings)
+  await runPluginChecks(plugins, { root, routesDir, publicDir, outDir, assetPrefix, site, consentCategories, store: loadedConfig.store, ignore: compliance?.ignore ?? [], routes: pageFiles.map(file => ({ path: fileToRoutePath(routesDir, file), file, layouts: pageLayoutFiles(routesDir, file, graph.analyses.get(file)) })) }, errors, warnings)
 
   const typecheck = await typecheckInto(root, options.skipTypecheck === true, errors)
 
