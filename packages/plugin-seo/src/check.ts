@@ -24,7 +24,7 @@ const NOINDEX_RE = /\bnoindex\b/i
 const PRERENDER_TRUE_RE = /\bexport\s+(?:const|let|var)\s+prerender\s*=\s*true\b/
 const ENTITY_RE = /&(?:#(\d+)|#x([0-9a-fA-F]+)|([a-zA-Z]+));/g
 const SKIP_PRERENDER_DIRS = new Set(['_pru', 'client', 'server', 'public', 'node_modules'])
-const CONFIG_FILES = ['prunelle.config.ts', 'prunelle.config.js', 'prunelle.config.mjs']
+const ROUTE_GROUP_RE = /^\([^/()]+\)$/
 const NAMED_ENTITIES: Record<string, string> = {
   amp: '&', lt: '<', gt: '>', quot: '"', apos: '\'', nbsp: '\u00A0', ndash: '\u2013',
   mdash: '\u2014', hellip: '\u2026', laquo: '\u00AB', raquo: '\u00BB', copy: '\u00A9', reg: '\u00AE', trade: '\u2122',
@@ -65,14 +65,14 @@ function isSkippedPath(p: string): boolean {
   return n === '/api' || n.startsWith('/api/') || n === '/404' || n === '/500' || n === '/__pru_404__'
 }
 
+// The URL pattern of a route file, as the router reads it: a `(group)` folder adds no segment, `[[lang]]` is optional and `[...rest]` a catch-all.
 function fileToRoutePath(routesDir: string, file: string): string {
-  const rel = relPosix(routesDir, file).replace(TS_EXT_RE, '')
-  if (rel === 'index') return '/'
-  const clean = rel.endsWith('/index') ? rel.slice(0, -6) : rel
-  return `/${clean.replace(/\[\.\.\.([^\]]+)\]/g, '*$1').replace(/\[([^\]]+)\]/g, ':$1')}`
+  const parts = relPosix(routesDir, file).replace(TS_EXT_RE, '').split('/').filter(part => !ROUTE_GROUP_RE.test(part))
+  if (parts.at(-1) === 'index') parts.pop()
+  return `/${parts.map(part => part.replace(/\[\[([^\]]+)\]\]/g, ':$1?').replace(/\[\.\.\.([^\]]+)\]/g, '*$1').replace(/\[([^\]]+)\]/g, ':$1')).join('/')}`
 }
 
-type SeoRule = 'missing-site' | 'long-title' | 'long-description' | 'excessive-font-preload' | 'missing-image-file' | 'missing-title' | 'duplicate-title' | 'missing-description' | 'duplicate-description' | 'noindex-in-sitemap' | 'missing-image'
+type SeoRule = 'missing-site' | 'long-title' | 'long-description' | 'excessive-font-preload' | 'missing-image-file' | 'missing-title' | 'duplicate-title' | 'missing-description' | 'duplicate-description' | 'noindex-in-sitemap' | 'missing-image' | 'deprecated-manifest'
 
 declare module 'prunelle/config' {
   interface PrunellePluginRules extends Record<`seo/${SeoRule}`, true> {}
@@ -287,36 +287,6 @@ function extractRouteHead(stripped: string): RouteHeadInfo {
     }
   }
   return info
-}
-
-function hasTopLevelSiteInObject(stripped: string, braceStart: number): boolean {
-  let depth = 0
-  for (let i = braceStart; i < stripped.length; i++) {
-    const ch = stripped[i]!
-    if (ch === '\'' || ch === '"' || ch === '`') { i = skipQuoted(stripped, i); continue }
-    if (ch === '{') { depth++; continue }
-    if (ch === '}') { if (--depth === 0) return false; continue }
-    if (depth !== 1 || !stripped.startsWith('site', i)) continue
-    const prev = stripped[i - 1]
-    if (prev !== undefined && !/[\s,{]/.test(prev)) continue
-    const rest = stripped.slice(i + 4)
-    if (/^\s*[,}]/.test(rest)) return true
-    const m = /^\s*:\s*([^,\n}]+)/.exec(rest)
-    if (m !== null && !['undefined', 'null', '\'\'', '""', '``'].includes(m[1]!.trim())) return true
-  }
-  return false
-}
-
-function hasConfiguredSite(root: string, options: SeoPluginOptions, activeSite: string | undefined): boolean {
-  if (options.site?.trim() || activeSite?.trim() || getAppContext()?.site?.trim()) return true
-  for (const name of CONFIG_FILES) {
-    const full = join(root, name)
-    if (!existsSync(full)) continue
-    const stripped = stripCommentsPreserveOffsets(readFileSync(full, 'utf8'))
-    const m = /defineConfig\s*\(\s*\{|export\s+default\s*\{/.exec(stripped)
-    if (m !== null && hasTopLevelSiteInObject(stripped, m.index + m[0].length - 1)) return true
-  }
-  return false
 }
 
 function applyTitleTemplate(title: string, options: SeoPluginOptions): string {
@@ -626,9 +596,11 @@ function checkPrerenderedHtml(ctx: CheckPluginContext, state: StaticState): void
 }
 
 export function checkSeo(ctx: CheckPluginContext, options: SeoPluginOptions, activeSite: string | undefined): void {
-  const siteConfigured = hasConfiguredSite(ctx.root, options, activeSite)
+  const siteConfigured = Boolean(options.site?.trim() || activeSite?.trim() || ctx.site?.trim())
   const excluded = new Set((options.sitemapExclude ?? []).map(normalizePath))
   checkConfigOptions(options, siteConfigured, ctx.warn)
+  if (options.manifest !== undefined)
+    ctx.warn(formatWarn('prunelle.config.ts', undefined, 0, 'deprecated-manifest', 'seo({ manifest }) is removed in 0.12, and `@prunellejs/pwa` already serves a Web App Manifest', 'move the `manifest` options to `pwa({ manifest })` of `@prunellejs/pwa` and drop them from `seo()`'))
   checkImageFile(ctx, options.image)
   const state = checkStaticRoutes(ctx, options, siteConfigured, excluded)
   checkPrerenderedHtml(ctx, state)

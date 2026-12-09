@@ -11,12 +11,13 @@ import { linkWorkspacePackages, useTempFixtures } from './helpers/fixtures'
 
 const { makeTemp } = useTempFixtures()
 
-function runSeoCheck(dir: string, options: Parameters<typeof seo>[0] = {}): { errors: string[], warnings: string[] } {
+function runSeoCheck(dir: string, options: Parameters<typeof seo>[0] = {}, site?: string): { errors: string[], warnings: string[] } {
   const errors: string[] = []
   const warnings: string[] = []
   const plugin = seo(options)
   plugin.check!({
     root: dir,
+    site,
     routesDir: join(dir, 'src/routes'),
     error: msg => errors.push(msg),
     warn: msg => warnings.push(msg),
@@ -51,7 +52,7 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
     const nestedOnly = runSeoCheck(dir)
     expect(nestedOnly.warnings.some(w => w.includes('[seo/missing-site]'))).toBe(true)
 
-    // Top-level site in prunelle.config.ts satisfies site check
+    // The `site` prunelle check hands over (read from prunelle.config.ts by core) satisfies the check; the file itself is no longer parsed (#438)
     writeFileSync(join(dir, 'prunelle.config.ts'), `
       import { defineConfig } from 'prunelle/config'
       export default defineConfig({
@@ -59,7 +60,8 @@ describe('@prunellejs/seo prunelle check diagnostics (#15)', () => {
         plugins: [],
       })
     `)
-    const fromConfig = runSeoCheck(dir, { image: '/og.png' })
+    expect(runSeoCheck(dir, { image: '/og.png' }).warnings.some(w => w.includes('[seo/missing-site]'))).toBe(true)
+    const fromConfig = runSeoCheck(dir, { image: '/og.png' }, 'https://example.test')
     expect(fromConfig.warnings).toEqual([])
 
     // Direct seo({ site }) satisfies site check
@@ -792,5 +794,28 @@ describe('@prunellejs/seo sitemap URL percent-encoding (#169)', () => {
 
     const escaped = runWithPublic('/../package.json')
     expect(escaped.some(w => w.includes('[seo/missing-image-file]'))).toBe(true)
+  })
+})
+
+describe('@prunellejs/seo check route paths and manifest (#438)', () => {
+  it('names a route by its URL: no (group) folder, [[optional]] as :name?', () => {
+    const dir = makeTemp('prunelle-seo-route-paths-')
+    mkdirSync(join(dir, 'src/routes/(marketing)'), { recursive: true })
+    mkdirSync(join(dir, 'src/routes/[[lang]]'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/(marketing)/pricing.tsx'), 'export default function P() { return <p>Pricing</p> }\n')
+    writeFileSync(join(dir, 'src/routes/[[lang]]/about.tsx'), 'export default function A() { return <p>About</p> }\n')
+    const { warnings } = runSeoCheck(dir, {}, 'https://example.test')
+    expect(warnings.some(w => w.includes('[seo/missing-title] route "/pricing" '))).toBe(true)
+    expect(warnings.some(w => w.includes('[seo/missing-title] route "/:lang?/about" '))).toBe(true)
+  })
+
+  it('warns that seo({ manifest }) goes away in 0.12 and names the @prunellejs/pwa manifest', () => {
+    const dir = makeTemp('prunelle-seo-manifest-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    expect(runSeoCheck(dir, {}, 'https://example.test').warnings.some(w => w.includes('[seo/deprecated-manifest]'))).toBe(false)
+    const { warnings } = runSeoCheck(dir, { manifest: { name: 'App' } }, 'https://example.test')
+    const warning = warnings.find(w => w.includes('[seo/deprecated-manifest]'))
+    expect(warning).toContain('seo({ manifest }) is removed in 0.12')
+    expect(warning).toContain('@prunellejs/pwa')
   })
 })
