@@ -39,7 +39,7 @@ function loadDefaultTailwindPlugin(root: string): BunPlugin | undefined {
     }
     catch (err) {
       if (!isMissingTailwindPlugin(err))
-        throw new Error(`@prunellejs/tailwind: "bun-plugin-tailwind" is installed but failed to load: ${err instanceof Error ? err.message : String(err)}. Reinstall it with \`bun add -d bun-plugin-tailwind\`, or pass tailwind({ bunPlugin }).`, { cause: err })
+        throw new Error(`prunelle: @prunellejs/tailwind: "bun-plugin-tailwind" is installed but failed to load: ${err instanceof Error ? err.message : String(err)}. Reinstall it with \`bun add -d bun-plugin-tailwind\`, or pass tailwind({ bunPlugin }).`, { cause: err })
     }
   }
   return undefined

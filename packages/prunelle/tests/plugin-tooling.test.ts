@@ -307,7 +307,7 @@ describe('#224 @prunellejs/tailwind reports a broken bun-plugin-tailwind', () =>
     const dir = appWithPlugin('throw new Error(\'needs tailwindcss 4\')\n')
     try {
       const failure = await build({ root: dir, plugins: [tailwind()] }).then(() => undefined, (err: unknown) => err as Error)
-      expect(failure?.message).toBe('@prunellejs/tailwind: "bun-plugin-tailwind" is installed but failed to load: needs tailwindcss 4. Reinstall it with `bun add -d bun-plugin-tailwind`, or pass tailwind({ bunPlugin }).')
+      expect(failure?.message).toBe('prunelle: @prunellejs/tailwind: "bun-plugin-tailwind" is installed but failed to load: needs tailwindcss 4. Reinstall it with `bun add -d bun-plugin-tailwind`, or pass tailwind({ bunPlugin }).')
       expect((failure?.cause as Error).message).toBe('needs tailwindcss 4')
     }
     finally {
@@ -318,7 +318,7 @@ describe('#224 @prunellejs/tailwind reports a broken bun-plugin-tailwind', () =>
   test('fails the build naming a dependency the plugin cannot find', async () => {
     const dir = appWithPlugin('require(\'tailwindcss-gone\')\n')
     try {
-      await expect(build({ root: dir, plugins: [tailwind()] })).rejects.toThrow('@prunellejs/tailwind: "bun-plugin-tailwind" is installed but failed to load: Cannot find module \'tailwindcss-gone\'')
+      await expect(build({ root: dir, plugins: [tailwind()] })).rejects.toThrow('prunelle: @prunellejs/tailwind: "bun-plugin-tailwind" is installed but failed to load: Cannot find module \'tailwindcss-gone\'')
     }
     finally {
       rmSync(dir, { recursive: true, force: true })
