@@ -9,6 +9,7 @@ import { createRooms } from '../../plugin-live/src/index'
 import { experimentalPlugins } from '../src/cli/check-tiers'
 import { openSharedStore, SHARED_STORE } from '../src/server/shared-store'
 import { testApp } from '../src/test/index'
+import { dropIsolatedPostgres, ensureIsolatedPostgresUrl, postgresUrl } from './helpers/postgres-auth'
 
 function makeCtx(url: string, init?: RequestInit, ip = '10.0.0.1'): RequestContext {
   const parsed = new URL(url)
@@ -881,31 +882,40 @@ describe('@prunellejs/live across overlapping servers and idle workers (#437, #4
     }
   })
 
-  it('hands a message published right after the first subscriber joined to it, once and in order', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'prunelle-live-race-'))
-    const file = join(dir, 'shared.db')
-    const stores = [openSharedStore(file, dir, { pollMs: 10 }), openSharedStore(file, dir, { pollMs: 10 })]
-    const apiOf = (store: SharedStore) => ({ inject: (key: unknown) => (key === SHARED_STORE ? store : undefined), onShutdown: () => {}, route: () => {} }) as unknown as ServerPluginAPI
-    try {
-      const here = createRooms<string, string>({ name: 'race' })
-      const there = createRooms<string, string>({ name: 'race' })
-      here.server!(apiOf(stores[0]!))
-      there.server!(apiOf(stores[1]!))
-      // Both stores are prepared and know the table, as a running worker does.
-      await stores[0]!.publish('warm', '')
-      await stores[1]!.publish('warm', '')
-      const got: string[] = []
-      const decoder = new TextDecoder()
-      there.join('r', { id: 'late', member: 'late', send: chunk => got.push(decoder.decode(chunk)), close: () => {} })
-      here.publish('r', 'first')
-      await stores[0]!.publish('warm', '')
-      here.publish('r', 'second')
-      await Bun.sleep(300)
-      expect(got).toEqual(['data: "first"\n\n', 'data: "second"\n\n'])
-    }
-    finally {
-      await Promise.all(stores.map(async store => store.close()))
-      rmSync(dir, { recursive: true, force: true })
-    }
-  })
+  // Postgres stamps messages with its own clock, so it gets the same case through the clock offset `subscribe` reads.
+  for (const kind of ['sqlite', 'postgres'] as const) {
+    it.skipIf(kind === 'postgres' && postgresUrl === '')(`${kind}: hands a message published right after the first subscriber joined to it, once and in order`, async () => {
+      await firstSubscriberRace(kind === 'postgres' ? await ensureIsolatedPostgresUrl() : undefined)
+    })
+  }
 })
+
+async function firstSubscriberRace(postgres: string | undefined): Promise<void> {
+  const dir = mkdtempSync(join(tmpdir(), 'prunelle-live-race-'))
+  const spec = postgres ?? join(dir, 'shared.db')
+  const stores = [openSharedStore(spec, dir, { pollMs: 10 }), openSharedStore(spec, dir, { pollMs: 10 })]
+  const apiOf = (store: SharedStore) => ({ inject: (key: unknown) => (key === SHARED_STORE ? store : undefined), onShutdown: () => {}, route: () => {} }) as unknown as ServerPluginAPI
+  try {
+    const here = createRooms<string, string>({ name: 'race' })
+    const there = createRooms<string, string>({ name: 'race' })
+    here.server!(apiOf(stores[0]!))
+    there.server!(apiOf(stores[1]!))
+    // Both stores are prepared and know the table, as a running worker does.
+    await stores[0]!.publish('warm', '')
+    await stores[1]!.publish('warm', '')
+    const got: string[] = []
+    const decoder = new TextDecoder()
+    there.join('r', { id: 'late', member: 'late', send: chunk => got.push(decoder.decode(chunk)), close: () => {} })
+    here.publish('r', 'first')
+    await stores[0]!.publish('warm', '')
+    here.publish('r', 'second')
+    await Bun.sleep(300)
+    expect(got).toEqual(['data: "first"\n\n', 'data: "second"\n\n'])
+  }
+  finally {
+    await Promise.all(stores.map(async store => store.close()))
+    rmSync(dir, { recursive: true, force: true })
+    if (postgres !== undefined)
+      await dropIsolatedPostgres()
+  }
+}
