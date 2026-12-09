@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { pushRanges, runPrePush, testsReached } from '../../../scripts/pre-push'
+import { pushRanges, runPrePush, testsReached, withoutGitVars } from '../../../scripts/pre-push'
 
 const tempDirs: string[] = []
 
@@ -178,7 +178,7 @@ describe('runPrePush', () => {
 // #389
 describe('runPrePush checks the pushed head, not the working tree', () => {
   function sh(cwd: string, ...args: string[]): string {
-    const proc = Bun.spawnSync(args, { cwd, stdout: 'pipe', stderr: 'pipe' })
+    const proc = Bun.spawnSync(args, { cwd, env: withoutGitVars(), stdout: 'pipe', stderr: 'pipe' })
     if (proc.exitCode !== 0)
       throw new Error(`${args.join(' ')}: ${proc.stderr.toString()}`)
     return proc.stdout.toString().trim()
@@ -234,13 +234,39 @@ describe('runPrePush checks the pushed head, not the working tree', () => {
       expect(sh(dir, 'git', 'worktree', 'list').split('\n')).toHaveLength(1)
   })
 
+  // A real push runs this hook with GIT_DIR set, and the hook's tests build repos of their own: a git variable reaching them writes into the real repo.
+  test('a GIT_DIR in the environment reaches neither the fixture repos nor the checks the hook runs', async () => {
+    const outer = project({ 'a.txt': 'outer\n' })
+    sh(outer, 'git', 'init', '-q', '-b', 'main')
+    sh(outer, 'git', 'add', '-A')
+    sh(outer, 'git', '-c', 'user.name=o', '-c', 'user.email=o@o', 'commit', '-qm', 'outer')
+    const outerHead = sh(outer, 'git', 'rev-parse', 'HEAD')
+    const leaked = { ...process.env, GIT_DIR: join(outer, '.git') }
+    const tests = Bun.spawn([process.execPath, 'test', import.meta.path, '-t', 'clean pushed commits go through'], { env: leaked, stdout: 'pipe', stderr: 'pipe' })
+    expect(await tests.exited).toBe(0)
+    expect(sh(outer, 'git', 'rev-parse', 'HEAD')).toBe(outerHead)
+
+    const { dir, base } = repo('good')
+    const seen = join(outer, 'seen.txt')
+    writeFileSync(join(dir, 'check.ts'), `require('node:fs').writeFileSync(${JSON.stringify(seen)}, process.env.GIT_DIR ?? 'none')\n`)
+    sh(dir, 'git', '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'record the env')
+    const head = sh(dir, 'git', 'rev-parse', 'HEAD')
+    const script = join(dir, 'hook.ts')
+    writeFileSync(script, `import { runPrePush } from ${JSON.stringify(join(import.meta.dir, '../../../scripts/pre-push'))}
+await runPrePush('refs/heads/main ${head} refs/heads/main ${base}\\n', { root: ${JSON.stringify(dir)} })
+`)
+    const hook = Bun.spawn([process.execPath, script], { cwd: dir, env: { ...process.env, GIT_DIR: join(dir, '.git') }, stdout: 'pipe', stderr: 'pipe' })
+    await hook.exited
+    expect(readFileSync(seen, 'utf8')).toBe('none')
+  }, 30_000)
+
   test('Ctrl-C during the check removes the temporary tree before the hook exits', async () => {
     const { dir, base, head } = repo('good')
     const script = join(dir, 'interrupt.ts')
     writeFileSync(script, `import { runPrePush } from ${JSON.stringify(join(import.meta.dir, '../../../scripts/pre-push'))}
 await runPrePush('refs/heads/main ${head} refs/heads/main ${base}\\n', { root: ${JSON.stringify(dir)}, run: async () => { console.log('running'); return await new Promise<boolean>(() => {}) } })
 `)
-    const child = Bun.spawn([process.execPath, script], { cwd: dir, stdout: 'pipe', stderr: 'inherit' })
+    const child = Bun.spawn([process.execPath, script], { cwd: dir, env: withoutGitVars(), stdout: 'pipe', stderr: 'inherit' })
     const reader = child.stdout.getReader()
     let out = ''
     while (!out.includes('running'))

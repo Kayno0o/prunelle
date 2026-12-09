@@ -81,7 +81,7 @@ export async function testsReached(root: string, changed: readonly string[]): Pr
 const REFUSED_HINT = 'pre-push: the push is refused; fix the failure above, or skip this check with git push --no-verify'
 
 async function git(args: string[], cwd = ROOT): Promise<string> {
-  const proc = Bun.spawn(['git', ...args], { cwd, stdout: 'pipe', stderr: 'inherit' })
+  const proc = Bun.spawn(['git', ...args], { cwd, env: withoutGitVars(), stdout: 'pipe', stderr: 'inherit' })
   const out = await new Response(proc.stdout).text()
   if (await proc.exited !== 0)
     throw new Error(`pre-push: git ${args.join(' ')} failed`)
@@ -89,7 +89,7 @@ async function git(args: string[], cwd = ROOT): Promise<string> {
 }
 
 async function tryGit(args: string[], cwd = ROOT): Promise<string | undefined> {
-  const proc = Bun.spawn(['git', ...args], { cwd, stdout: 'pipe', stderr: 'pipe' })
+  const proc = Bun.spawn(['git', ...args], { cwd, env: withoutGitVars(), stdout: 'pipe', stderr: 'pipe' })
   const out = await new Response(proc.stdout).text()
   return await proc.exited === 0 ? out : undefined
 }
@@ -106,9 +106,19 @@ async function resolveMergeBase(head: string, tryGitFn: (args: string[]) => Prom
   throw new Error(`pre-push: could not find a merge-base for ${head} against ${candidates.join(', ')}`)
 }
 
+/** The environment without the GIT_* variables git hands its hooks, so a check or a test that runs git in a folder of its own never writes into this repo. */
+export function withoutGitVars(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined && !key.startsWith('GIT_'))
+      out[key] = value
+  }
+  return out
+}
+
 async function run(command: string[], cwd = ROOT): Promise<boolean> {
   console.log(`pre-push: ${command.join(' ')}`)
-  return await Bun.spawn(command, { cwd, stdio: ['ignore', 'inherit', 'inherit'] }).exited === 0
+  return await Bun.spawn(command, { cwd, env: withoutGitVars(), stdio: ['ignore', 'inherit', 'inherit'] }).exited === 0
 }
 
 /** A tree of the repo at a pushed head, plus the cleanup that removes it. */
