@@ -3,6 +3,7 @@ import type { ImageAsset } from './helpers'
 import type { RuntimeImageConfig } from './remote'
 import { getAppContext } from 'prunelle/internal/server'
 import { image, pickFallbackWidth } from './helpers'
+import { runningBuildPhase } from './runtime'
 import { isAllowedRemote, runtimeImageUrl, runtimeSrcset, RUNTIME_IMAGE_CONFIG_SERVICE } from './remote'
 
 // The srcsets are the files this plugin wrote into the app's own build or serves itself, never another site's.
@@ -19,7 +20,9 @@ export interface PictureProps {
 }
 
 function runtimeConfig(src: string): RuntimeImageConfig {
-  const config = getAppContext()?.inject(RUNTIME_IMAGE_CONFIG_SERVICE)
+  const app = getAppContext()
+  const config = app?.inject(RUNTIME_IMAGE_CONFIG_SERVICE)
+  runningBuildPhase(app)?.runtimeSrcs.add(src)
   if (config === undefined)
     throw new Error(`@prunellejs/images: <Picture src="${src}"> resizes an image given by URL through the images() plugin: add images() to the plugins of prunelle.config.ts.`)
   const remote = !src.startsWith('/') || src.startsWith('//')

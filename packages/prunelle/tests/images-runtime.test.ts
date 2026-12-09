@@ -1,12 +1,15 @@
 // #357: uploaded and remote images resized at runtime, at the declared widths and formats only, through a bounded disk cache.
 
-import { afterAll, describe, expect, it } from 'bun:test'
+import type { BuildPhase } from '../../plugin-images/src/runtime'
+import { afterAll, describe, expect, it, spyOn } from 'bun:test'
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createFiles } from '../../plugin-files/src/index'
 import { images } from '../../plugin-images/src/index'
+import { pruneCardSources } from '../../plugin-images/src/cache'
 import { createVariantCache, isAllowedRemote } from '../../plugin-images/src/remote'
+import { BUILD_PHASE_SERVICE } from '../../plugin-images/src/runtime'
 import { testApp } from '../src/test/index'
 
 const IMAGES_PKG = join(import.meta.dir, '../../plugin-images/src/index.ts')
@@ -110,6 +113,51 @@ describe('#357 runtime images: the variant cache', () => {
     utimesSync(join(dir, 'older'), 1000, 1000)
     await createVariantCache(dir, 10).put('fresh', new Uint8Array(4))
     expect(readdirSync(dir).sort()).toEqual(['fresh', 'newer'])
+  })
+})
+
+describe('#439 images: build state and card sources', () => {
+  it('keeps the build phase in a build-scoped service, not on globalThis, and warns of /_img URLs in a --static export', async () => {
+    const provided = new Map<unknown, unknown>()
+    const plugin = images()
+    const root = tempDir()
+    const base = { root, outDir: root, assetPrefix: '/_pru', minify: false, dev: true, routes: [], publicFiles: [], emitAsset: (rel: string) => rel, provide: (key: unknown, value: unknown) => provided.set(key, value), inject: (key: unknown) => provided.get(key), setData: () => {} }
+    plugin.build!({ ...base, isStatic: true, emitPublic: (rel: string) => rel } as never)
+    expect(Object.getOwnPropertySymbols(globalThis)).not.toContain(Symbol.for('pru.images.buildState'))
+    const phase = provided.get(BUILD_PHASE_SERVICE) as BuildPhase
+    expect(phase.active).toBe(true)
+
+    phase.runtimeSrcs.add('/files/hero.png')
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    await plugin.afterPrerender!({ ...base, isStatic: true } as never)
+    expect(warn.mock.calls.flat().join('\n')).toContain('<Picture src="/files/hero.png"> points at /_img, which a --static export does not serve')
+    expect(phase.active).toBe(false)
+    warn.mockClear()
+    await plugin.afterPrerender!({ ...base, isStatic: false } as never)
+    expect(warn).not.toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
+  it('keeps the newest ogsrc-*.svg files up to the cap, with the PNG cached for the ones removed', () => {
+    const dir = tempDir()
+    for (const [i, stem] of ['a', 'b', 'c', 'd'].entries()) {
+      writeFileSync(join(dir, `ogsrc-${stem}.svg`), '<svg/>')
+      writeFileSync(join(dir, `og-${stem}.png`), 'png')
+      utimesSync(join(dir, `ogsrc-${stem}.svg`), 1000 + i, 1000 + i)
+    }
+    writeFileSync(join(dir, 'md-x.json'), '{}')
+    pruneCardSources(dir, 'ogsrc-d.svg', 3)
+    expect(readdirSync(dir).sort()).toEqual(['md-x.json', 'og-b.png', 'og-c.png', 'og-d.png', 'ogsrc-b.svg', 'ogsrc-c.svg', 'ogsrc-d.svg'])
+  })
+})
+
+describe('#439 runtime images: variants shared between workers', () => {
+  it('serves a variant another process wrote after this cache listed its folder', async () => {
+    const dir = tempDir()
+    const mine = createVariantCache(dir, 100)
+    expect(await mine.get('late')).toBeUndefined()
+    await createVariantCache(dir, 100).put('late', new Uint8Array([1, 2, 3]))
+    expect(await mine.get('late')).toEqual(new Uint8Array([1, 2, 3]))
   })
 })
 
@@ -220,6 +268,41 @@ describe('#357 runtime images: <Picture> and /_img', () => {
     expect((await app.get(url('/ok/gone.png'))).status).toBe(502)
     expect((await app.get(url('/ok/moved.png'))).status).toBe(502)
     expect((await app.get(url('/ok/page.html'))).status).toBe(502)
+  })
+
+  it('fetches the source once for two widths asked together (#439)', async () => {
+    const image = png(800, 400)
+    const hits: string[] = []
+    let release = (): void => {}
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    using cms = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(req): Promise<Response> {
+        hits.push(new URL(req.url).pathname)
+        await gate
+        return new Response(image, { headers: { 'content-type': 'image/png' } })
+      },
+    })
+    const base = `http://127.0.0.1:${cms.port}`
+    const { app } = await appWith({ remote: [`${base}/`] })
+    const url = (w: number) => `/_img?src=${encodeURIComponent(`${base}/a.png`)}&w=${w}&f=webp`
+    const both = [app.get(url(320)), app.get(url(640))]
+    while (hits.length < 1)
+      await Bun.sleep(5)
+    await Bun.sleep(50)
+    release()
+    expect((await Promise.all(both)).map(res => res.status)).toEqual([200, 200])
+    expect(hits).toEqual(['/a.png'])
+  })
+
+  it('answers HEAD to /_img with the headers of the GET and no body (#439)', async () => {
+    const { app, files } = await appWith()
+    await files.put(png(1000, 500), { key: 'hero.png', public: true })
+    const res = await app.fetch('/_img?src=%2Ffiles%2Fhero.png&w=320&f=webp', { method: 'HEAD' })
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toBe('image/webp')
+    expect(await res.text()).toBe('')
   })
 
   it('refuses bytes that are not the raster format they are labelled with, whatever the Content-Type says', async () => {

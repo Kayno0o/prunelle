@@ -8,7 +8,7 @@ import { knownImages, MIN_IMG_ENTRIES, MIN_OG_ENTRIES, runtimeStoreLimits, unuse
 import { shareCard } from '../../plugin-images/src/card'
 import { readImageDimensions } from '../../plugin-images/src/dimensions'
 import { MAX_FALLBACK_WIDTH, pickFallbackWidth } from '../../plugin-images/src/helpers'
-import { stripImageMetadata } from '../../plugin-images/src/metadata'
+import { imageMetadataKinds, stripImageMetadata } from '../../plugin-images/src/metadata'
 import { createMarkdownImageResolver } from '../../plugin-images/src/plugin'
 import { isAllowedRemote, sniffCoder } from '../../plugin-images/src/remote'
 
@@ -334,6 +334,8 @@ describe('stripImageMetadata removes sensitive chunks, preserves orientation, an
       ]) {
         const stripped = stripImageMetadata(bytes)
         expect(stripped.removed.length).toBeGreaterThan(0)
+        // #439: the check-only mode finds the same kinds without building the stripped copy.
+        expect(imageMetadataKinds(bytes)).toEqual(stripped.removed)
         // Secret text is completely gone from output bytes.
         const decoded = new TextDecoder('latin1').decode(stripped.bytes)
         expect(decoded.includes(secret)).toBe(false)

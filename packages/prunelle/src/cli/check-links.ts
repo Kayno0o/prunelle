@@ -182,8 +182,6 @@ async function probeSinglePlugin(
     }
     await silently(() => plugin.server!(api))
   }
-  // Skip @prunellejs/images build(): it tracks module-global build phase state and does not emit static public routes.
-  if (plugin.name === '@prunellejs/images') return
   const buildCtx: BuildPluginContext = {
     root, outDir, assetPrefix, site, minify: false, isStatic: false, dev: true, routes: [],
     emitAsset: rel => `${assetPrefix}/${rel.replace(/^\/+/, '')}`,

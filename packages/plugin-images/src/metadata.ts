@@ -112,7 +112,7 @@ function isStandaloneJpegMarker(marker: number): boolean {
   return marker === 0x01 || (marker >= 0xD0 && marker <= 0xD7) || marker === 0xD9
 }
 
-function stripJpeg(bytes: Uint8Array<ArrayBuffer>): StrippedImage {
+function stripJpeg(bytes: Uint8Array<ArrayBuffer>, dry: boolean): StrippedImage {
   const kept: Uint8Array[] = [bytes.subarray(0, 2)]
   const removed = new Set<ImageMetadataKind>()
   let orientation: number | undefined
@@ -163,6 +163,8 @@ function stripJpeg(bytes: Uint8Array<ArrayBuffer>): StrippedImage {
   }
   if (at !== bytes.length || removed.size === 0)
     return { bytes, removed: [] }
+  if (dry)
+    return { bytes, removed: [...removed] }
   if (orientation !== undefined && orientation > 1 && orientation <= 8)
     kept.splice(insertAt, 0, orientationSegment(orientation))
   return { bytes: concat(kept), removed: [...removed] }
@@ -170,7 +172,7 @@ function stripJpeg(bytes: Uint8Array<ArrayBuffer>): StrippedImage {
 
 const PNG_METADATA: Record<string, ImageMetadataKind> = { eXIf: 'exif', iTXt: 'text', tEXt: 'text', zTXt: 'text', tIME: 'text' }
 
-function stripPng(bytes: Uint8Array<ArrayBuffer>): StrippedImage {
+function stripPng(bytes: Uint8Array<ArrayBuffer>, dry: boolean): StrippedImage {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const kept: Uint8Array[] = [bytes.subarray(0, 8)]
   const removed = new Set<ImageMetadataKind>()
@@ -195,6 +197,8 @@ function stripPng(bytes: Uint8Array<ArrayBuffer>): StrippedImage {
   }
   if (at !== bytes.length || removed.size === 0)
     return { bytes, removed: [] }
+  if (dry)
+    return { bytes, removed: [...removed] }
   if (orientation !== undefined && orientation > 1 && orientation <= 8)
     kept.splice(kept.length > 1 ? 2 : 1, 0, pngOrientationChunk(orientation))
   return { bytes: concat(kept), removed: [...removed] }
@@ -202,7 +206,7 @@ function stripPng(bytes: Uint8Array<ArrayBuffer>): StrippedImage {
 
 const WEBP_METADATA: Record<string, ImageMetadataKind> = { 'EXIF': 'exif', 'XMP ': 'xmp' }
 
-function stripWebp(bytes: Uint8Array<ArrayBuffer>): StrippedImage {
+function stripWebp(bytes: Uint8Array<ArrayBuffer>, dry: boolean): StrippedImage {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const kept: Uint8Array[] = []
   const removed = new Set<ImageMetadataKind>()
@@ -215,7 +219,8 @@ function stripWebp(bytes: Uint8Array<ArrayBuffer>): StrippedImage {
       return { bytes, removed: [] }
     const kind = WEBP_METADATA[ascii(bytes, at, 4)]
     if (kind === undefined) {
-      kept.push(bytes.slice(at, end))
+      if (!dry)
+        kept.push(bytes.slice(at, end))
     }
     else {
       removed.add(kind)
@@ -226,6 +231,8 @@ function stripWebp(bytes: Uint8Array<ArrayBuffer>): StrippedImage {
   }
   if (removed.size === 0)
     return { bytes, removed: [] }
+  if (dry)
+    return { bytes, removed: [...removed] }
   const keptOrientation = orientation !== undefined && orientation > 1 && orientation <= 8 ? orientation : undefined
   const vp8x = kept.find(chunk => ascii(chunk, 0, 4) === 'VP8X')
   if (vp8x !== undefined)
@@ -241,11 +248,20 @@ function stripWebp(bytes: Uint8Array<ArrayBuffer>): StrippedImage {
 
 /** Removes EXIF (GPS position, device serial), XMP, IPTC and text metadata from a JPEG, PNG or WebP file while preserving its EXIF orientation. Other formats and unreadable files come back unchanged. */
 export function stripImageMetadata(bytes: Uint8Array<ArrayBuffer>): StrippedImage {
+  return strip(bytes, false)
+}
+
+/** What `stripImageMetadata` would remove, found without building the stripped copy. */
+export function imageMetadataKinds(bytes: Uint8Array<ArrayBuffer>): ImageMetadataKind[] {
+  return strip(bytes, true).removed
+}
+
+function strip(bytes: Uint8Array<ArrayBuffer>, dry: boolean): StrippedImage {
   if (bytes[0] === 0xFF && bytes[1] === 0xD8)
-    return stripJpeg(bytes)
+    return stripJpeg(bytes, dry)
   if (ascii(bytes, 1, 3) === 'PNG')
-    return stripPng(bytes)
+    return stripPng(bytes, dry)
   if (ascii(bytes, 0, 4) === 'RIFF' && ascii(bytes, 8, 4) === 'WEBP')
-    return stripWebp(bytes)
+    return stripWebp(bytes, dry)
   return { bytes, removed: [] }
 }

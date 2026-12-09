@@ -1,9 +1,9 @@
 // What a build leaves in the image cache, and how many images the runtime stores must be able to hold.
 
-import { existsSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
 
-/** Cache files a prerendering build did not register: `og-<n>` is the cache of public `og/<n>`, `md-<n>` that of public `img/<n>`, and `md-<stem>-<hash>.json` the meta of a kept variant. Runtime restart-survival `ogsrc-*.svg` files belong to dynamic routes and are never pruned here. */
+/** Cache files a prerendering build did not register: `og-<n>` is the cache of public `og/<n>`, `md-<n>` that of public `img/<n>`, and `md-<stem>-<hash>.json` the meta of a kept variant. Runtime restart-survival `ogsrc-*.svg` files belong to dynamic routes: `pruneCardSources` caps them. */
 export function unusedOgAndMdCacheFiles(cacheEntries: readonly string[], publicFiles: readonly string[]): string[] {
   const kept = new Set<string>()
   for (const rel of publicFiles) {
@@ -24,6 +24,21 @@ export function removeUnusedOgAndMd(cacheRoot: string, publicFiles: readonly str
     return
   for (const entry of unusedOgAndMdCacheFiles(readdirSync(cacheRoot), publicFiles))
     rmSync(join(cacheRoot, entry), { force: true })
+}
+
+/** The most `ogsrc-*.svg` files a cache folder keeps: more cards than that rendered at runtime and the oldest go, with their cached PNG. */
+export const MAX_CARD_SOURCES = 1024
+
+export function pruneCardSources(cacheDir: string, keepName: string, max = MAX_CARD_SOURCES): void {
+  const sources = readdirSync(cacheDir).filter(name => name.startsWith('ogsrc-') && name.endsWith('.svg') && name !== keepName)
+  const excess = sources.length + 1 - max
+  if (excess <= 0)
+    return
+  const oldestFirst = sources.map(name => ({ name, at: statSync(join(cacheDir, name)).mtimeMs })).sort((a, b) => a.at - b.at)
+  for (const { name } of oldestFirst.slice(0, excess)) {
+    rmSync(join(cacheDir, name), { force: true })
+    rmSync(join(cacheDir, `og-${name.slice('ogsrc-'.length, -'.svg'.length)}.png`), { force: true })
+  }
 }
 
 /** How many `og/` and `img/` files the build registered, kept in its plugin data: what the runtime stores must hold at least. */

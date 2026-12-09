@@ -98,17 +98,17 @@ export function createVariantCache(dir: string, maxBytes: number): VariantCache 
   return {
     async get(name) {
       const map = load()
-      const size = map.get(name)
-      if (size === undefined)
-        return undefined
       const file = Bun.file(join(dir, name))
+      // Not listed does not mean absent: another worker of the same app may have written it since.
       if (!(await file.exists())) {
         forget(map, name)
         return undefined
       }
-      map.delete(name)
-      map.set(name, size)
-      return await file.bytes()
+      const bytes = await file.bytes()
+      forget(map, name)
+      map.set(name, bytes.byteLength)
+      total += bytes.byteLength
+      return bytes
     },
     async put(name, bytes) {
       const map = load()
@@ -179,7 +179,7 @@ interface Source {
   bytes: () => Promise<Uint8Array<ArrayBuffer> | undefined>
 }
 
-async function findSource(src: string, remote: readonly string[], files: PublicFilesService | undefined): Promise<Source | undefined> {
+async function findSource(src: string, remote: readonly string[], files: PublicFilesService | undefined, download: (src: string) => Promise<Uint8Array<ArrayBuffer> | undefined>): Promise<Source | undefined> {
   if (src.startsWith('/') && !src.startsWith('//') && !src.startsWith('/\\')) {
     const file = await files?.find(src)
     if (file === undefined || !SOURCE_TYPES.has(file.contentType.toLowerCase()))
@@ -188,7 +188,7 @@ async function findSource(src: string, remote: readonly string[], files: PublicF
   }
   if (!isAllowedRemote(src, remote))
     return undefined
-  return { version: '', cacheControl: 'public, max-age=86400', bytes: () => fetchRemote(src) }
+  return { version: '', cacheControl: 'public, max-age=86400', bytes: () => download(src) }
 }
 
 export interface RuntimeImageRouteOptions extends RuntimeImageConfig {
@@ -203,6 +203,16 @@ export function registerRuntimeImages(api: ServerPluginAPI, options: RuntimeImag
   api.provide(RUNTIME_IMAGE_CONFIG_SERVICE, { widths: options.widths, formats: options.formats, remote: options.remote })
   const cache = createVariantCache(join(options.cacheDir, 'runtime'), options.maxBytes)
   const pending = new Map<string, Promise<Uint8Array<ArrayBuffer> | undefined>>()
+  // Two widths of one remote image asked together share the download.
+  const downloads = new Map<string, Promise<Uint8Array<ArrayBuffer> | undefined>>()
+  const download = (src: string): Promise<Uint8Array<ArrayBuffer> | undefined> => {
+    let job = downloads.get(src)
+    if (job === undefined) {
+      job = fetchRemote(src).finally(() => downloads.delete(src))
+      downloads.set(src, job)
+    }
+    return job
+  }
 
   const encode = async (name: string, source: Source, width: number, format: ImageFormat): Promise<Uint8Array<ArrayBuffer> | undefined> => {
     const bytes = await source.bytes()
@@ -224,7 +234,7 @@ export function registerRuntimeImages(api: ServerPluginAPI, options: RuntimeImag
     const src = params.get('src')
     if (!options.widths.includes(width) || format === undefined || src === null)
       return new Response(`w must be one of ${options.widths.join(', ')} and f one of ${options.formats.join(', ')}, with a src`, { status: 400, headers: { 'cache-control': 'no-store' } })
-    const source = await findSource(src, options.remote, api.inject(PUBLIC_FILES_SERVICE))
+    const source = await findSource(src, options.remote, api.inject(PUBLIC_FILES_SERVICE), download)
     if (source === undefined)
       return new Response('Not Found', { status: 404, headers: { 'cache-control': 'no-store' } })
     if (!hasMagick())
