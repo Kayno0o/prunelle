@@ -188,6 +188,11 @@ export function createLinkService<TUser extends AuthUser = AuthUser>(deps: LinkS
     return { email: consumed.email, user }
   }
 
+  // Whether `rawToken` can still be used, so a spent or expired link is refused before anything is shown for it; true when the store cannot say.
+  async function isLive(kind: LinkKind, rawToken: string): Promise<boolean> {
+    return (await sessions.observeAsync(store.hasToken?.(sha256Hex(rawToken), kind))) ?? true
+  }
+
   async function drain(timeoutMs = 5_000): Promise<void> {
     if (pendingDeliveries.size === 0)
       return
@@ -213,6 +218,7 @@ export function createLinkService<TUser extends AuthUser = AuthUser>(deps: LinkS
     sendMagicLink,
     sendPasswordResetEmail,
     consumeLink,
+    isLive,
     drain,
   }
 }

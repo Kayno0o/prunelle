@@ -114,6 +114,7 @@ export interface AuthRoutesDeps<TUser extends AuthUser = AuthUser> {
   linkBinder: LinkBinder
   issueLink: (kind: 'magic-link' | 'verify-email', userId: string | undefined, email: string, origin: string | undefined, redirectTo: string | undefined, background?: MailInBackground, binder?: string) => Promise<string>
   consumeLink: (kind: 'magic-link' | 'verify-email', rawToken: string) => Promise<{ email: string, user: TUser | undefined } | undefined>
+  isLive: (kind: 'magic-link' | 'verify-email', rawToken: string) => Promise<boolean>
   sendMagicLink: (email: string, origin: string, redirectTo?: string, binder?: string) => Promise<string>
   requireUsername: boolean
 }
@@ -297,11 +298,12 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
 
   // GET on a mailed link: the token stays unused until the page's button posts it, and the POST checks the redirect.
   function confirmLinkRoute(kind: 'magic-link' | 'verify-email', path: string, limit: string): void {
-    authRoute('GET', path, { limit }, (ctx) => {
+    authRoute('GET', path, { limit }, async (ctx) => {
       const token = ctx.url.searchParams.get('token') ?? ''
       if (!token)
         return fail(ctx, 400, 'Missing token')
-      return linkConfirmPage(LINK_PAGES[kind], { token, redirect: ctx.url.searchParams.get('redirect') ?? '' }, deps.linkBinder.otherBrowserOf(ctx, token))
+      const otherBrowser = deps.linkBinder.otherBrowserOf(ctx, token)
+      return linkConfirmPage(LINK_PAGES[kind], { token, redirect: ctx.url.searchParams.get('redirect') ?? '' }, otherBrowser !== undefined && await deps.isLive(kind, token) ? otherBrowser : undefined)
     })
   }
 
@@ -314,7 +316,7 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
         return fail(ctx, 400, 'Missing token')
       // A link asked for in another browser signs nobody in until its owner has seen which account it opens; the token stays unused meanwhile.
       const otherBrowser = deps.linkBinder.otherBrowserOf(ctx, rawToken)
-      if (otherBrowser !== undefined && body.confirm !== 'other-browser') {
+      if (otherBrowser !== undefined && body.confirm !== 'other-browser' && await deps.isLive(kind, rawToken)) {
         return wantsJson(ctx.request)
           ? ctx.json({ ok: false, error: `This link was asked for in another browser and opens ${otherBrowser}: send confirm=other-browser to use it`, code: 'link.other-browser', email: otherBrowser }, { status: 409 })
           : linkConfirmPage(LINK_PAGES[kind], { token: rawToken, redirect: body.redirect ?? ctx.url.searchParams.get('redirect') ?? '' }, otherBrowser)

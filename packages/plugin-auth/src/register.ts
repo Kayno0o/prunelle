@@ -59,6 +59,7 @@ export interface AuthWiring<TUser extends AuthUser> {
   claimUnverified: AuthRoutesDeps<TUser>['claimUnverified']
   issueLink: AuthRoutesDeps<TUser>['issueLink']
   consumeLink: AuthRoutesDeps<TUser>['consumeLink']
+  isLive: AuthRoutesDeps<TUser>['isLive']
   sendMagicLink: AuthRoutesDeps<TUser>['sendMagicLink']
 }
 
@@ -89,6 +90,7 @@ export function registerServerRoutes<TUser extends AuthUser>(api: ServerPluginAP
     claimUnverified,
     issueLink,
     consumeLink: w.consumeLink,
+    isLive: w.isLive,
     sendMagicLink: w.sendMagicLink,
     requireUsername: options.requireUsername === true,
   })

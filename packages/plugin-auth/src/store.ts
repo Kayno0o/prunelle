@@ -122,6 +122,8 @@ export interface AuthStore<TUser extends AuthUser = AuthUser> extends AuthStoreE
 
   createToken(token: VerificationToken): void | Promise<void>
   consumeToken(tokenHash: string, kind: TokenKind): VerificationToken | undefined | Promise<VerificationToken | undefined>
+  /** Whether a live token of `kind` is stored, leaving it in place: the page of a link opened in another browser is shown only for one. Optional: without it that page is shown for any link. */
+  hasToken?(tokenHash: string, kind: TokenKind): boolean | Promise<boolean>
   /** Deletes every token of `kind` issued for the user that expires before `expiresBefore` (every one without it), so a new link replaces the older ones. Optional: without it older reset and verification links stay valid until they expire. */
   deleteUserTokens?(userId: string, kind: TokenKind, expiresBefore?: number): void | Promise<void>
 
@@ -484,6 +486,10 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
         if (tok.userId === userId && tok.kind === kind && tok.expiresAt < expiresBefore)
           state.tokens.delete(hash)
       }
+    },
+    hasToken(tokenHash, kind) {
+      const tok = state.tokens.get(tokenHash)
+      return tok !== undefined && tok.kind === kind && tok.expiresAt > Date.now()
     },
     consumeToken(tokenHash, kind) {
       const tok = state.tokens.get(tokenHash)

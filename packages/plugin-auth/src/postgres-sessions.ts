@@ -57,7 +57,7 @@ async function listInactiveUsers(sql: SQL, before: number): Promise<InactiveUser
   }))
 }
 
-type SessionMethods = Pick<AuthStore, 'getSession' | 'listSessions' | 'createSession' | 'updateSessionExpiry' | 'listInactiveUsers' | 'markInactivityWarned' | 'deleteSession' | 'deleteUserSessions' | 'getOAuthAccount' | 'linkOAuthAccount' | 'deleteUserOAuthAccounts' | 'createToken' | 'consumeToken' | 'deleteUserTokens'>
+type SessionMethods = Pick<AuthStore, 'getSession' | 'listSessions' | 'createSession' | 'updateSessionExpiry' | 'listInactiveUsers' | 'markInactivityWarned' | 'deleteSession' | 'deleteUserSessions' | 'getOAuthAccount' | 'linkOAuthAccount' | 'deleteUserOAuthAccounts' | 'createToken' | 'hasToken' | 'consumeToken' | 'deleteUserTokens'>
 
 export function postgresSessionMethods(using: Using): Required<SessionMethods> {
   return {
@@ -113,6 +113,10 @@ export function postgresSessionMethods(using: Using): Required<SessionMethods> {
     }),
     deleteUserTokens: async (userId, kind, expiresBefore = Number.MAX_SAFE_INTEGER) => using(async (sql) => {
       await sql`delete from prunelle_auth_tokens where user_id = ${userId} and kind = ${kind} and expires_at < ${expiresBefore}`
+    }),
+    hasToken: async (tokenHash, kind) => using(async (sql) => {
+      const [row] = await sql`select expires_at from prunelle_auth_tokens where token_hash = ${tokenHash} and kind = ${kind}`
+      return row !== undefined && Number(row.expires_at) > Date.now()
     }),
     consumeToken: async (tokenHash, kind) => using(async (sql) => {
       const [row]: TokenRow[] = await sql`delete from prunelle_auth_tokens where token_hash = ${tokenHash} and kind = ${kind} returning *`

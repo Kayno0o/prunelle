@@ -568,7 +568,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
   const { totpEnabled, passkeysEnabled, orgsEnabled, twoFactorRedirect, totp, account, inactivity, passkeys, orgs, links, password } = buildAuthServices({
     options, store, sessions, secrets, basePath, cookieName, defaultRedirect, tokenTtlMs, minPasswordLength, maxPasswordLength, requireEmailVerification, period, deliverMail, getSite: () => site, isSecureCookie,
   })
-  const { issueLink, sendVerificationEmail, sendMagicLink, consumeLink } = links
+  const { issueLink, sendVerificationEmail, sendMagicLink, consumeLink, isLive } = links
 
   const pruneTimers = createPruneTimers(pruneIntervalMs, () => pruneStore(store, pruneOptions(), sessions))
   let activeServers = 0
@@ -645,7 +645,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
         options, basePath, authRouteOpts, getTrustProxy: () => trustProxy, hasMailTransport: deliverMail !== undefined,
         store, sessions, totp, passkeys, orgs, password, totpEnabled, passkeysEnabled, orgsEnabled, account, providers, secrets, site, oauthCookieName,
         twoFactorRedirect, defaultRedirect, minPasswordLength, maxPasswordLength, messages, requireEmailVerification, isSecureCookie, linkCookieName: `${cookieName}_link`, tokenTtlMs,
-        mailedLinkOrigin, createUser, insertUser, claimUnverified, issueLink, consumeLink, sendMagicLink,
+        mailedLinkOrigin, createUser, insertUser, claimUnverified, issueLink, consumeLink, isLive, sendMagicLink,
       })
     },
   })
