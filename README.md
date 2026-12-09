@@ -1,7 +1,7 @@
 # Prunelle
 
 **Write standard TypeScript & JSX. Zero `'use client'`, zero `client:load`.**
-Static UI compiles to `0 KB` HTML strings; interactive components automatically become signal islands, and a page with one counter ships 3.8 KB of JS over the network (`bench-app`). Built natively on Bun with single-binary production deploys and a strict `PrunellePlugin` boundary.
+Static UI compiles to `0 KB` HTML strings; interactive components automatically become signal islands, and a page with one counter ships 3.4 KB of JS over the network (`bench-app`). Built natively on Bun with single-binary production deploys and a strict `PrunellePlugin` boundary.
 
 ---
 
