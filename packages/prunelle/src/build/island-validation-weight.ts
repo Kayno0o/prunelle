@@ -28,12 +28,17 @@ const libOf = (source: string): string | undefined => VALIDATION_LIBS.find(lib =
 const importedLibs = (graph: ModuleGraph, file: string): Set<string> => {
   const libs = new Set<string>()
   for (const stmt of graph.analyses.get(file)?.program.body ?? []) {
-    if (stmt.type !== 'ImportDeclaration' || stmt.importKind === 'type')
-      continue
-    // `import { type A } from 'zod'` is erased like `import type`; a bare `import 'zod'` is not.
-    if (stmt.specifiers.length > 0 && stmt.specifiers.every(spec => spec.type === 'ImportSpecifier' && spec.importKind === 'type'))
-      continue
-    const lib = libOf(stmt.source.value)
+    let source: string | undefined
+    if (stmt.type === 'ImportDeclaration' && stmt.importKind !== 'type') {
+      // `import { type A } from 'zod'` is erased like `import type`; a bare `import 'zod'` is not.
+      if (stmt.specifiers.length === 0 || !stmt.specifiers.every(spec => spec.type === 'ImportSpecifier' && spec.importKind === 'type'))
+        source = stmt.source.value
+    }
+    // `export { z } from 'zod'` and `export * from 'zod'` pull the library in as an import does.
+    else if ((stmt.type === 'ExportNamedDeclaration' || stmt.type === 'ExportAllDeclaration') && stmt.source !== null && stmt.exportKind !== 'type') {
+      source = stmt.source.value
+    }
+    const lib = source === undefined ? undefined : libOf(source)
     if (lib !== undefined)
       libs.add(lib)
   }

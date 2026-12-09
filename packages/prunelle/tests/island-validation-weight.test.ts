@@ -120,6 +120,13 @@ describe('an island that reaches a validation library through an app file (#531)
     expect(checked).toHaveLength(1)
   })
 
+  it('warns for a file that re-exports from the library', async () => {
+    for (const line of ['export { z } from \'zod\'', 'export * from \'zod\'']) {
+      const dir = fixture(`${line}\nexport const STATUS_LABELS = { open: 'Open' }\n`, island('import { STATUS_LABELS } from \'../lib/books\''))
+      expect(await checkWarnings(dir)).toHaveLength(1)
+    }
+  })
+
   it('stays quiet in build when the bundler leaves the library out, though check cannot tell', async () => {
     const dir = fixture(
       'import { z } from \'zod\'\nexport const STATUS_LABELS = { open: \'Open\' }\nexport const unused = z\n',
