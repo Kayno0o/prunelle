@@ -61,8 +61,10 @@ export async function startBuiltApp(options: ServerOptions): Promise<{ app: Prun
     }
   }
 
+  const store = options.store ?? options.storeFor?.(entry.prunelleConfig.store)
   const app = await entry.createApp({
     ...resolveServerConfig(undefined, options),
+    ...(store === undefined ? {} : { store }),
     manifest,
     assets,
     publicAssets,

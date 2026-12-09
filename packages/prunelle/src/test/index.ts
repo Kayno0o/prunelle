@@ -2,7 +2,8 @@
 
 import type { BuildManifest, BuildOptions } from '../build/index'
 import type { PrunelleApp, ServerAction, ServerRuntimeConfig } from '../server/index'
-import { existsSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { build, createBuildCache } from '../build/index'
 import { relPosix } from '../build/files'
@@ -11,6 +12,7 @@ import { ensureCacheGitignore } from '../build/precompress'
 import { resolveServerConfig } from '../server/index'
 import { FORM_TIMESTAMP_FIELD, honeypotFieldName, signFormTimestamp } from '../server/action-protect'
 import { startBuiltApp } from '../server/loader'
+import { POSTGRES_RE } from '../server/shared-store'
 import { isPlainObject } from '../server/page'
 import { hasBuildHooks, hasPrerenderedRoutes, rememberBuild, reusableBuild, type TestBuild } from './build-reuse'
 import type { StubAnswer, TestClock } from './outside'
@@ -19,6 +21,7 @@ import type { TestWebSocket, TestWebSocketOptions } from './websocket'
 import { openTestWebSocket } from './websocket'
 
 const TEST_DIR_PREFIX = 'test-'
+const STORE_DIR_PREFIX = 'prunelle-test-db-'
 const ABSOLUTE_URL_RE = /^https?:\/\//i
 const INTEGER_RE = /^-?\d+$/
 
@@ -212,18 +215,31 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
   const errors: string[] = []
   const outside = guardOutgoing(errors)
   const time = testClock()
+  // A SQLite store of the app's config, or `:memory:`, becomes a temp file of this app alone, so a test never touches the database `prunelle dev` uses.
+  let storeDir: string | undefined
+  const tempStore = (): string => {
+    storeDir ??= mkdtempSync(join(tmpdir(), STORE_DIR_PREFIX))
+    return join(storeDir, 'app.db')
+  }
+  const removeStore = (): void => {
+    if (storeDir !== undefined)
+      rmSync(storeDir, { recursive: true, force: true })
+  }
   const { app, entry } = await startBuiltApp({
     root: options.root,
     outDir,
     dev: options.dev,
     nodeEnv: options.nodeEnv,
     ...resolveServerConfig(undefined, options),
+    store: options.store === ':memory:' ? tempStore() : options.store,
+    storeFor: configured => configured === undefined || POSTGRES_RE.test(configured) ? undefined : tempStore(),
     errorSink: ({ error, request, source }) => {
       errors.push(`${source} ${request.method} ${new URL(request.url).pathname}: ${error instanceof Error ? error.message : String(error)}`)
     },
   }).catch((error: unknown) => {
     outside.release()
     time.restore()
+    removeStore()
     throw error
   })
 
@@ -286,6 +302,7 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
       await disposeApp?.()
     }
     finally {
+      removeStore()
       time.restore()
       outside.release()
     }

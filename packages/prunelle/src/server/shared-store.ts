@@ -30,7 +30,7 @@ const SWEEP_MS = 60_000
 const START_RETRY_BASE_MS = 200
 const START_RETRY_MAX_MS = 30_000
 const NOTIFY_CHANNEL = 'prunelle_store'
-const POSTGRES_RE = /^postgres(?:ql)?:\/\//i
+export const POSTGRES_RE = /^postgres(?:ql)?:\/\//i
 
 export interface SharedStoreOptions {
   pollMs?: number | undefined

@@ -139,6 +139,8 @@ export interface ServerOptions extends ServerRuntimeConfig {
   nodeEnv?: string | undefined
   /** @internal Imports a built server module by absolute path; `prunelle dev` passes one that keeps unchanged modules loaded. */
   importModule?: ((path: string) => Promise<Record<string, unknown>>) | undefined
+  /** @internal Picks the store from the one `prunelle.config.ts` names, once its build is loaded and when `store` is not set here; `testApp()` swaps a SQLite file for a temp one. */
+  storeFor?: ((configured: string | undefined) => string | undefined) | undefined
   /** @internal Hears every unhandled route, action and plugin error; `testApp().errors` fills from it. */
   errorSink?: ((info: ServerErrorInfo) => void) | undefined
   /** @internal The build's prerender server, which runs before the production environment exists, so plugin `requires` are not checked. */
