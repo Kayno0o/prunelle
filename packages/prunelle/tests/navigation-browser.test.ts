@@ -79,10 +79,11 @@ describe('a marked panel keeps its scroll across page loads (#3639)', () => {
     expect(await page.evaluate(top)).toBe(300)
 
     await page.evaluate(scrollTo(540))
-    await page.evaluate('history.back()')
+    // Deferred, so the evaluate answers before the navigation destroys its context.
+    await page.evaluate('setTimeout(() => history.back(), 0)')
     await page.waitFor(() => document.readyState !== 'loading' && document.querySelector('#name')?.textContent === 'one')
     expect(await page.evaluate(top)).toBe(300)
-    await page.evaluate('history.forward()')
+    await page.evaluate('setTimeout(() => history.forward(), 0)')
     await page.waitFor(() => document.readyState !== 'loading' && document.querySelector('#name')?.textContent === 'two')
     expect(await page.evaluate(top)).toBe(540)
     expect(page.errors).toEqual([])
