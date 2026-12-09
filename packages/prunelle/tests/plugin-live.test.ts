@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRooms } from '../../plugin-live/src/index'
+import { experimentalPlugins } from '../src/cli/check-tiers'
 import { SHARED_STORE } from '../src/server/shared-store'
 import { testApp } from '../src/test/index'
 
@@ -88,6 +89,13 @@ function createFakeStore() {
 }
 
 describe('@prunellejs/live (#387)', () => {
+  it('counts a named or routed instance as @prunellejs/live in prunelle check\'s experimental note (#501)', () => {
+    const named = createRooms<string>({ name: 'alerts' })
+    const routed = createRooms<string, string>({ path: '/live/chat', member: () => 'bob' })
+    expect(experimentalPlugins([named])).toEqual(['@prunellejs/live'])
+    expect(experimentalPlugins([routed])).toEqual(['@prunellejs/live'])
+  })
+
   describe('lazy SHARED_STORE subscription', () => {
     it('subscribes only while activeConnections > 0 and unsubscribes cleanly across open/close cycles and shutdown', () => {
       const fake = createFakeStore()
@@ -239,7 +247,7 @@ describe('@prunellejs/live (#387)', () => {
       const alertMsgs: string[] = []
       const otherMsgs: string[] = []
       try {
-        expect(pubA.name).toBe('@prunellejs/live(alerts)')
+        expect(pubA.name).toBe('@prunellejs/live:alerts')
         expect(other.name).toBe('@prunellejs/live')
         subA.join('main', { id: '1', member: 'bob', send: c => alertMsgs.push(decoder.decode(c)), close: () => {} })
         other.join('main', { id: '2', member: 'eve', send: c => otherMsgs.push(decoder.decode(c)), close: () => {} })

@@ -290,7 +290,7 @@ function createEndpointPlugin<TMessage, TMember>(
   }
 
   return definePlugin({
-    name: `@prunellejs/live(${opts.path})`,
+    name: `@prunellejs/live:${opts.path}`,
     perProcess: PER_PROCESS_NOTE,
     check(ctx) {
       if (opts.authorize === undefined)
@@ -487,7 +487,7 @@ export function createRooms<TMessage, TMember = undefined>(
 
   const plugin = options.path === undefined
     ? definePlugin({
-        name: options.name !== undefined && options.name.length > 0 ? `@prunellejs/live(${options.name})` : '@prunellejs/live',
+        name: options.name !== undefined && options.name.length > 0 ? `@prunellejs/live:${options.name}` : '@prunellejs/live',
         perProcess: PER_PROCESS_NOTE,
         server(api) {
           started = true
