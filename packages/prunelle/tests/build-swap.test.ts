@@ -632,7 +632,8 @@ describe('a running prunelle start serves the build prunelle build swaps in (#36
 
     expect([page.status, page.body.includes('<h1>v1</h1>')]).toEqual([200, true])
     expect(said).toContain('prunelle start: the build in dist/ failed to load, so the previous one keeps answering: dist/manifest.json is missing')
-  })
+    // Starting a primary and its worker takes about 2 s alone, past the 5 s default while the whole suite runs.
+  }, 20_000)
 })
 
 async function untilServes(url: string, text: string): Promise<void> {

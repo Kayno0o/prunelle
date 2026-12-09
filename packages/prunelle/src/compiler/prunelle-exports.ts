@@ -10,4 +10,6 @@ export const PRUNELLE_BARREL_MODULES: Readonly<Record<string, readonly string[]>
   'dom/action.ts': ['useAction'],
   'dom/regions.ts': ['refreshRegion'],
   'href.ts': ['href'],
+  'plugins/services.ts': ['serviceKey'],
+  'use-service.ts': ['useService'],
 }
