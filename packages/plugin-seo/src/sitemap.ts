@@ -143,6 +143,7 @@ function finalizeSitemap(
   extra: readonly string[] | undefined,
   excluded: ReadonlySet<string>,
   i18nCfg: ActiveI18nConfig | undefined,
+  singleLanguage: ReadonlySet<string>,
 ): void {
   if (extra !== undefined) {
     for (const u of extra) {
@@ -155,6 +156,8 @@ function finalizeSitemap(
     const localeOrder = new Map(i18nCfg.locales.map((l, idx) => [l, idx]))
     const byBase = new Map<string, Array<{ locale: string, path: string }>>()
     for (const u of sortedUrls) {
+      if (singleLanguage.has(u))
+        continue
       const { locale, basePath } = stripLocaleFromPath(u, i18nCfg)
       let group = byBase.get(basePath)
       if (group === undefined) {
@@ -168,6 +171,8 @@ function finalizeSitemap(
       group.sort((a, b) => (localeOrder.get(a.locale) ?? 999) - (localeOrder.get(b.locale) ?? 999))
 
     const entries = sortedUrls.map((u) => {
+      if (singleLanguage.has(u))
+        return `  <url><loc>${escXml(`${site}${encodeSitemapPath(u)}`)}</loc></url>`
       const { basePath } = stripLocaleFromPath(u, i18nCfg)
       const group = byBase.get(basePath) ?? []
       const alts = group
@@ -199,17 +204,29 @@ export function emitSitemap(
   const excluded = new Set(options.sitemapExclude ?? [])
   const prerenderBaseDir = ctx.prerenderDir ?? ctx.outDir
   const urls = new Set<string>()
+  // A page written in one language is served at its own path only, whatever the locales: one URL, with no translations to list.
+  const singleLanguage = new Set<string>()
   for (const r of ctx.routes) {
     if (r.isApi === true || isApiPath(r.path) || isErrorLikePath(r.path, i18nCfg) || isApiRouteFile(ctx.outDir, r.file))
       continue
+    const own = r.lang !== undefined && i18nCfg !== undefined
     if (r.prerendered) {
       for (const [u, relHtml] of Object.entries(r.prerendered)) {
-        if (!excluded.has(u) && !isApiPath(u) && !isErrorLikePath(u, i18nCfg) && !isPrerenderedNoindex(prerenderBaseDir, relHtml))
+        if (!excluded.has(u) && !isApiPath(u) && !isErrorLikePath(u, i18nCfg) && !isPrerenderedNoindex(prerenderBaseDir, relHtml)) {
           urls.add(u)
+          if (own)
+            singleLanguage.add(u)
+        }
       }
     }
     else if (!r.path.includes(':') && !r.path.includes('*')) {
-      if (i18nCfg !== undefined && i18nCfg.locales.length > 0) {
+      if (own) {
+        if (!excluded.has(r.path)) {
+          urls.add(r.path)
+          singleLanguage.add(r.path)
+        }
+      }
+      else if (i18nCfg !== undefined && i18nCfg.locales.length > 0) {
         for (const loc of i18nCfg.locales) {
           const localized = localizeSitemapPath(r.path, loc, i18nCfg)
           if (!excluded.has(localized) && !excluded.has(r.path))
@@ -224,10 +241,10 @@ export function emitSitemap(
   const extraResult = typeof options.extraUrls === 'function' ? options.extraUrls() : options.extraUrls
   if (extraResult !== undefined && isPromiseLike(extraResult)) {
     return extraResult.then((extra) => {
-      finalizeSitemap(ctx, site, urls, extra, excluded, i18nCfg)
+      finalizeSitemap(ctx, site, urls, extra, excluded, i18nCfg, singleLanguage)
     })
   }
-  finalizeSitemap(ctx, site, urls, extraResult, excluded, i18nCfg)
+  finalizeSitemap(ctx, site, urls, extraResult, excluded, i18nCfg, singleLanguage)
 }
 
 // A static export has no server to run the redirect routes, so `prunelle build --static` writes exact rules to `_redirects` (Netlify and Cloudflare Pages read it too) and states them in its Caddy and nginx snippets. Sources holding a route pattern (`:` or `*`) are left out, and unprefixed rules expand across all configured locales.

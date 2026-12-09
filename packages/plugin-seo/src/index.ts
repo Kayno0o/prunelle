@@ -55,7 +55,6 @@ export interface SeoPluginOptions {
   fonts?: FontEntry[] | undefined
 }
 
-const CANONICAL_LINK_RE = /<link rel="canonical" href="[^"]*">/
 // A list page past the first, the one query parameter a canonical link keeps: page 1 is the bare URL.
 const LIST_PAGE_RE = /^(?:[2-9]|[1-9]\d+)$/
 const ABSOLUTE_URL_RE = /^(?:https?:)?\/\//i
@@ -361,8 +360,6 @@ function applySeoHead(
   options: SeoPluginOptions,
   site: string | undefined,
   i18nCfg: ActiveI18nConfig | undefined,
-  errorRequests: WeakSet<Request>,
-  seoCanonicalRequests: WeakSet<Request>,
 ): void {
   if (options.titleTemplate || options.name) {
     if (head.title !== undefined) {
@@ -417,19 +414,16 @@ function applySeoHead(
       head.add(`<meta property="og:image:alt" content="${escAttr(options.imageAlt)}">`)
   }
 
-  if (site && !head.headHtml.includes('rel="canonical"') && !errorRequests.has(ctx.request) && !isErrorLikePath(ctx.url.pathname, i18nCfg)) {
+  if (site && !head.headHtml.includes('rel="canonical"') && head.status < 400 && !isErrorLikePath(ctx.url.pathname, i18nCfg)) {
     const page = ctx.url.searchParams.get('page')
     const pageQuery = page !== null && LIST_PAGE_RE.test(page) ? `?page=${page}` : ''
     const canonical = escAttr(`${site}${normalizePathname(ctx.url.pathname)}${pageQuery}`)
     head.add(`<link rel="canonical" href="${canonical}">`)
-    seoCanonicalRequests.add(ctx.request)
   }
 }
 
 export function seo(options: SeoPluginOptions = {}): PrunellePlugin {
   const configuredSite = normalizeSite(options.site)
-  const errorRequests = new WeakSet<Request>()
-  const seoCanonicalRequests = new WeakSet<Request>()
 
   return definePlugin({
     name: '@prunellejs/seo',
@@ -449,29 +443,11 @@ export function seo(options: SeoPluginOptions = {}): PrunellePlugin {
         ctx.provide?.(WEB_MANIFEST_SERVICE, manifestInfo)
     },
 
-    onError({ request }) {
-      errorRequests.add(request)
-    },
-
     server(api) {
       const i18nCfg = api.inject<ActiveI18nConfig>(I18N_CONFIG_SERVICE)
       if (options.redirects !== undefined)
         registerRedirects(api, options.redirects, i18nCfg)
 
-      // Strip auto-injected canonical tag on 4xx/5xx fallback pages (e.g. _404.tsx / load() -> notFound()).
-      api.use(async (ctx, next) => {
-        const res = await next()
-        if (res.status >= 400 && seoCanonicalRequests.has(ctx.request) && !res.headers.has('content-encoding') && (res.headers.get('content-type') ?? '').includes('text/html')) {
-          const html = await res.text()
-          const cleaned = html.replace(CANONICAL_LINK_RE, '')
-          const headers = new Headers(res.headers)
-          // The body is read, so the original Response is spent: hand back a fresh one even when nothing was stripped.
-          if (cleaned !== html)
-            headers.delete('content-length')
-          return new Response(cleaned, { status: res.status, statusText: res.statusText, headers })
-        }
-        return res
-      }, { scope: 'dynamic' })
     },
 
     build(ctx) {
@@ -500,7 +476,7 @@ export function seo(options: SeoPluginOptions = {}): PrunellePlugin {
       const appCtx = getAppContext()
       const site = configuredSite ?? normalizeSite(appCtx?.site)
       const i18nCfg = appCtx?.inject<ActiveI18nConfig>(I18N_CONFIG_SERVICE)
-      applySeoHead(head, ctx, options, site, i18nCfg, errorRequests, seoCanonicalRequests)
+      applySeoHead(head, ctx, options, site, i18nCfg)
     },
   })
 }
