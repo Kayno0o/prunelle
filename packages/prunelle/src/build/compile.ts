@@ -26,6 +26,7 @@ export async function compileExecutable(opts: CompileExecutableOptions): Promise
   const entryPath = join(outDir, '__compile_entry.ts')
   const entryJs = join(outDir, 'server', SERVER_ENTRY_FILE)
   const lifecycle = join(import.meta.dir, '../server/lifecycle.ts')
+  const listen = join(import.meta.dir, '../server/listen.ts')
   const imports: string[] = []
 
   // Embed client assets, public files and prerendered pages natively via `with { type: "file" }` (0 base64, 0 startup decode!), each with the sidecars the build compressed it into.
@@ -73,24 +74,29 @@ export async function compileExecutable(opts: CompileExecutableOptions): Promise
   const healthPath = `${assetPrefix.replace(/\/$/, '')}/health`
   const code = [
     ...imports,
-    `const hostname = process.env.HOST || undefined;`,
+    // The flags and checks of `prunelle start`: `--port`, `--host`, an invalid port refused, the loopback notice.
+    `const { listenFlags, listenSettings, parsePort } = await import(${JSON.stringify(listen)});`,
+    `const failUsage = (error: unknown): never => { console.error(error instanceof Error ? error.message : String(error)); process.exit(2); };`,
+    `const flags = listenFlags(Bun.argv.slice(2));`,
     `const formatHost = (h: string) => h.includes(':') && !h.startsWith('[') ? \`[\${h}]\` : h;`,
-    `if (Bun.argv.includes('--health')) { const healthPort = Number(process.env.PORT || ${JSON.stringify(defaultPort ?? 3000)}); const rawHost = !hostname || hostname === '0.0.0.0' || hostname === '::' ? '127.0.0.1' : hostname; const r = await fetch(\`http://\${formatHost(rawHost)}:\${healthPort}\${${JSON.stringify(healthPath)}}\`).catch(() => null); process.exit(r && r.ok ? 0 : 1); }`,
+    `if (Bun.argv.includes('--health')) { let healthPort = 0; try { healthPort = parsePort(flags.port ?? process.env.PORT, ${JSON.stringify(defaultPort ?? 3000)}); } catch (error) { failUsage(error); } const hostname = flags.host ?? (process.env.HOST || undefined); const rawHost = !hostname || hostname === '0.0.0.0' || hostname === '::' ? '127.0.0.1' : hostname; const r = await fetch(\`http://\${formatHost(rawHost)}:\${healthPort}\${${JSON.stringify(healthPath)}}\`).catch(() => null); process.exit(r && r.ok ? 0 : 1); }`,
     `const _envKey = 'NODE_ENV';`,
     `process.env[_envKey] ??= 'production';`,
     `const { createApp, prunelleConfig } = await import(${JSON.stringify(entryJs)});`,
     `const { handleSignals } = await import(${JSON.stringify(lifecycle)});`,
+    `const listening = await listenSettings(flags, process.env, prunelleConfig.port, undefined).catch(failUsage);`,
+    `const { port, hostname } = listening;`,
     `const manifest = ${JSON.stringify(manifest)};`,
     `const assets = { ${embeddedAssets.join(', ')} };`,
     `const publicAssets = { ${embeddedPublic.join(', ')} };`,
     `const publicEtags = { ${embeddedPublicEtags.join(', ')} };`,
     `const prerenderedFiles = { ${embeddedPrerenderedFiles.join(', ')} };`,
     `const prerenderedEtags = { ${embeddedPrerenderedEtags.join(', ')} };`,
-    `const port = Number(process.env.PORT || prunelleConfig.port || 3000);`,
     `const app = await createApp({ assetPrefix: ${JSON.stringify(assetPrefix)},${siteProp} manifest, assets, publicAssets, publicEtags, prerenderedFiles, prerenderedEtags });`,
     `const server = app.serve(port, hostname);`,
     `handleSignals(app, server);`,
     `console.log(\`prunelle server listening on http://\${formatHost(hostname ?? 'localhost')}:\${server.port}\`);`,
+    `if (listening.notice) console.warn(listening.notice);`,
   ].join('\n')
 
   writeFileSync(entryPath, code)

@@ -175,6 +175,47 @@ export default {
     }
   })
 
+  test('a --compile binary reads --port and --host, refuses a bad port and warns about a loopback bind, as prunelle start does', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-binary-flags-'))
+    const binPath = join(dir, 'server-bin')
+    try {
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <p>ok</p> }\n')
+      writeFileSync(join(dir, 'prunelle.config.ts'), 'export default { lang: \'en\', compliance: { legalNotice: false } }\n')
+      await build({ root: dir, compile: binPath })
+      const { PORT: _port, HOST: _host, ...rest } = process.env
+      const baseEnv = { ...rest, NODE_ENV: 'production' }
+
+      const bad = Bun.spawn([binPath, '--port', 'abc'], { cwd: dir, env: baseEnv, stdout: 'pipe', stderr: 'pipe' })
+      expect(await bad.exited).toBe(2)
+      expect(await new Response(bad.stderr).text()).toContain('prunelle: invalid port "abc": give an integer between 0 and 65535')
+
+      const proc = Bun.spawn([binPath, '--port=0', '--host', '127.0.0.1'], { cwd: dir, env: baseEnv, stdout: 'pipe', stderr: 'pipe' })
+      try {
+        let out = ''
+        for await (const chunk of proc.stdout) {
+          out += new TextDecoder().decode(chunk)
+          if (/http:\/\/\S+/.test(out))
+            break
+        }
+        expect(out).toMatch(/^prunelle server listening on http:\/\/127\.0\.0\.1:\d+\n/)
+        let warned = ''
+        for await (const chunk of proc.stderr) {
+          warned += new TextDecoder().decode(chunk)
+          if (warned.includes('\n'))
+            break
+        }
+        expect(warned).toContain('prunelle: the server listens on 127.0.0.1 (HOST or --host), which only this machine reaches')
+      }
+      finally {
+        proc.kill()
+      }
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 30_000)
+
   // A host with IPv6 turned off (disable_ipv6, as on the dev and CI host) cannot bind ::1 at all.
   test.skipIf(!canListenOn('::1'))('#3633: --compile brackets an IPv6 HOST in its address and its --health probe', async () => {
     await withCompiledServer('::1', async (url, health) => {

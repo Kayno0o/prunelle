@@ -5,6 +5,7 @@ import type { ScaffoldTemplate } from './new'
 import { resolve } from 'node:path'
 import { badUsage, Exit, fail, parse } from '@kaynooo/cli-kit'
 import { parseByteSize } from '../build/byte-size'
+import { parsePort as sharedParsePort } from '../server/listen'
 
 const TEMPLATES = ['minimal', 'fullstack', 'blog', 'app', 'plugin'] as const
 
@@ -21,13 +22,18 @@ function parseSize(raw: string): number {
   return parseByteSize(raw) ?? badUsage(`invalid --max-js "${raw}": give the gzipped size of a route's eager JS in bytes or KB, e.g. --max-js 40kb`)
 }
 
+// What a shared runtime check throws with a `prunelle: ` prefix is a usage error here.
+function asUsage(error: unknown): never {
+  return badUsage(error instanceof Error ? error.message.replace(/^prunelle: /, '') : String(error))
+}
+
 function parsePort(raw: string | number | undefined, fallback: number): number {
-  if (raw === undefined || raw === '')
-    return fallback
-  const n = Number(raw)
-  if (!Number.isInteger(n) || n < 0 || n > 65535)
-    return badUsage(`invalid port "${raw}": give an integer between 0 and 65535`)
-  return n
+  try {
+    return sharedParsePort(raw, fallback)
+  }
+  catch (error) {
+    return asUsage(error)
+  }
 }
 
 // A prunelle error carries its own `prunelle: ` or `prunelle <command>: ` prefix, which the kit prints already: strip it and exit 1.
@@ -305,37 +311,44 @@ function startCommand(cwd: string): Commands[string] {
       }, { positionals: ['[dir]'], exits: SERVE_EXITS })
       const root = rootOf(cwd, values.root, dir)
       process.env.NODE_ENV ??= 'production'
-      const { followPrimary, parseWorkers, reportListening, superviseWorkers, workerOf } = await import('../server/workers')
+      const { followPrimary, isRolledWorker, parseWorkers, reportListening, superviseWorkers, workerOf } = await import('../server/workers')
       const worker = workerOf()
       if (worker !== undefined)
         followPrimary()
       const count = worker === undefined && values.workers !== undefined ? parseWorkers(values.workers) ?? badUsage(`invalid --workers "${values.workers}": give how many processes serve the app, a whole number from 1 or auto`) : 1
       if (count > 1 && process.platform !== 'linux')
         return fail(`--workers shares one port between processes, and only Linux spreads connections across them`, 1, `on ${process.platform}, run one process per port behind a proxy`)
+      // A new build is served by new worker processes started beside the old ones, which needs a port they share: Linux, and a fixed one.
+      const rolling = worker === undefined && process.platform === 'linux' && (count > 1 || (values.port ?? process.env.PORT) !== '0')
       // The primary serves nothing, so it loads neither the config nor the app: each worker does.
-      if (count > 1)
+      if (rolling)
         return await superviseWorkers({ count, command: [process.execPath, ...process.execArgv, ...process.argv.slice(1)] }).exited
       const { loadConfig } = await import('../plugins/index')
       const config = await failing('start', async () => loadConfig(root))
-      const port = parsePort(values.port ?? (process.env.PORT || config.port), 3000)
-      const hostname = values.host ?? (process.env.HOST || '127.0.0.1')
+      const { listenSettings } = await import('../server/listen')
+      let listen: Awaited<ReturnType<typeof listenSettings>>
+      try {
+        listen = await listenSettings({ port: values.port, host: values.host }, process.env, config.port, '127.0.0.1')
+      }
+      catch (error) {
+        return asUsage(error)
+      }
+      const { port, hostname = '127.0.0.1', notice } = listen
       if (worker !== undefined && port === 0)
         return fail('--workers needs a fixed port, and port 0 gives each process its own', 1, 'set --port or PORT')
-      const { loopbackBindNotice } = await import('../server/security')
-      const notice = process.env.NODE_ENV === 'production' ? loopbackBindNotice(hostname, values.host !== undefined || Boolean(process.env.HOST)) : undefined
       const { startServer } = await import('../server/start')
       const { handleSignals } = await import('../server/lifecycle')
-      const { app, server } = await failing('start', async () => startServer({ root, port, hostname, reusePort: worker !== undefined, quietReload: worker !== undefined && worker.index > 1 }))
+      const { app, server } = await failing('start', async () => startServer({ root, port, hostname, reusePort: worker !== undefined }))
       handleSignals(app, server)
       if (worker !== undefined)
         reportListening()
-      // The first worker speaks for the others.
-      if (worker !== undefined && worker.index > 1)
+      // The first worker of the first generation speaks for the others, and for the ones a new build starts.
+      if (worker !== undefined && (worker.index > 1 || isRolledWorker()))
         return 0
-      console.log(`prunelle server listening on http://${hostname}:${server.port}${worker === undefined ? '' : ` with ${worker.count} workers`}`)
+      console.log(`prunelle server listening on http://${hostname}:${server.port}${worker === undefined || worker.count === 1 ? '' : ` with ${worker.count} workers`}`)
       if (notice !== undefined)
         console.warn(notice)
-      const perProcess = worker === undefined ? [] : app.perProcessState?.() ?? []
+      const perProcess = worker === undefined || worker.count === 1 ? [] : app.perProcessState?.() ?? []
       if (worker !== undefined && perProcess.length > 0)
         console.warn(`prunelle start: ${worker.count} processes serve this app${config.store === undefined ? ' with no `store`' : ''}, so ${perProcess.join('; ')}${config.store === undefined ? ': set `store: \'data/app.db\'` in prunelle.config.ts to share them.' : '.'}`)
       return 0

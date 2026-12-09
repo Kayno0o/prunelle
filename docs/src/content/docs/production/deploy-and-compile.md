@@ -78,7 +78,7 @@ It reads the standard variables: `OTEL_EXPORTER_OTLP_ENDPOINT` (such as `http://
 
 Two defaults assume the app is reached directly, and both fail quietly once a TLS proxy or a container sits in front.
 
-**The bind address.** `prunelle start` listens on `127.0.0.1` unless `--host` or the `HOST` environment variable says otherwise, and a container's published port cannot reach a loopback address. Set `HOST=0.0.0.0` (or pass `--host`) in the image. A production start on a loopback address prints `prunelle: the server listens on 127.0.0.1 ...` as a reminder. A compiled binary binds every interface unless `HOST` is set.
+**The bind address.** `prunelle start` listens on `127.0.0.1` unless `--host` or the `HOST` environment variable says otherwise, and a container's published port cannot reach a loopback address. Set `HOST=0.0.0.0` (or pass `--host`) in the image. A production start on a loopback address prints `prunelle: the server listens on 127.0.0.1 ...` as a reminder. A compiled binary binds every interface unless `HOST` or `--host` is set, takes `--port` and `--host` as `prunelle start` does, refuses an invalid port with the same message and prints the same loopback reminder.
 
 ```dockerfile
 ENV HOST=0.0.0.0 PORT=3000
@@ -172,7 +172,7 @@ Per process by design: the `/_pru/health` answer (cached 5 seconds), the request
 
 `prunelle build` stages output beside `dist/` and swaps it into place only once every step (bundling, plugin hooks, prerendering, and `--compile`) succeeds. A failed build leaves the previous `dist/` byte-for-byte intact.
 
-When a new build lands, a running `prunelle start` loads it in-process without restarting or dropping connections. Requests arriving during the swap wait briefly for the new build, plugin `server()` hooks initialize, and the old build's `api.onShutdown()` hooks run once it drains. If the new build fails to load, the error is logged and the previous build keeps serving. Changing port, host, or `maxRequestBodySize` still requires a restart.
+On Linux, `prunelle start` is a small primary process that serves nothing and a worker that does. When a new build lands, the primary starts a new worker on it beside the old one, sharing the port. Once the new worker listens, the old one sends the requests that reach it on to the new one, finishes the requests it had already taken, runs its `api.onShutdown()` hooks and exits, so a deploy needs no restart and drops no request. A process never loads a second build, because Bun never unloads a module: memory stays flat over any number of deploys. If the new build fails to load, its error is logged and the previous worker keeps serving. Changing port, host, or `maxRequestBodySize` still requires a restart. With `--port 0`, or off Linux, one process serves and a new build needs a restart.
 
 To keep deferred island chunks working for pages loaded right before a deploy, each build carries forward dropped hashed client files from the previous build (via hard links, or copies if unsupported) for one deploy cycle before removing them.
 

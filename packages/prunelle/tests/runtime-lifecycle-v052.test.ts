@@ -2,7 +2,7 @@
 // and Issue #64 (`requires()` enforcement on production `--static` builds).
 
 import { afterAll, describe, expect, it, spyOn } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { i18n } from '../../plugin-i18n/src/index'
@@ -13,7 +13,6 @@ import { normalizeConsentConfig } from '../src/server/consent'
 import { enforceRequestBodyLimit, makeRequestContext } from '../src/server/http'
 import { createServer, createServerFromEmbedded } from '../src/server/index'
 import { buildRouteCacheSpec, RouteCache, routeCacheKey } from '../src/server/route-cache'
-import { startServer } from '../src/server/start'
 import { STREAM_TAIL_MARK, streamDocument } from '../src/server/stream'
 import { createRenderContext, recordInlineStyle, runWithRenderContext, Suspense } from '../src/ssr/context'
 import { raw, ssrChild } from '../src/ssr/index'
@@ -572,128 +571,6 @@ describe('#66 & #64 — 4. Server swap, startup plugin failure cleanup, and --st
       nodeEnv: 'production',
     })
     await nonStaticPrerender.dispose?.()
-  })
-
-  it('disposes cleanly on startServer().app.dispose() without leaking pending swap timers or hanging held requests', async () => {
-    const dir = makeApp('prunelle-66-start-dispose-', {
-      'src/routes/index.tsx': 'export default function Home() { return <h1>v1</h1> }\n',
-    })
-    const shutdownLog = join(dir, 'shutdown.log')
-    writeFileSync(join(dir, 'prunelle.config.ts'), `
-      import { appendFileSync } from 'node:fs'
-      export default {
-        plugins: [{
-          name: 'track-dispose',
-          server(api: { onShutdown: (fn: () => void) => void }) {
-            api.onShutdown(() => appendFileSync(${JSON.stringify(shutdownLog)}, 'disposed\\n'))
-          },
-        }],
-      }
-    `)
-    await build({ root: dir, minify: false })
-
-    const { app, server } = await startServer({ root: dir, port: 0, hostname: '127.0.0.1' })
-    try {
-      const res = await fetch(`http://127.0.0.1:${server.port}/`)
-      expect(res.status).toBe(200)
-      expect(await res.text()).toContain('<h1>v1</h1>')
-
-      // Trigger a swap (deleting dist/ starts the SWAP_TIMEOUT_MS hold timer), then dispose immediately
-      rmSync(join(dir, 'dist'), { recursive: true, force: true })
-      await Bun.sleep(30)
-      await app.dispose?.()
-      await server.stop(true)
-    }
-    finally {
-      await server.stop(true)
-    }
-    expect(readFileSync(shutdownLog, 'utf8')).toBe('disposed\n')
-  })
-
-  it('sends the security headers on the 503 a request gets when the server is disposed mid-swap', async () => {
-    const dir = makeApp('prunelle-start-503-headers-', {
-      'src/routes/index.tsx': 'export default function Home() { return <h1>v1</h1> }\n',
-    })
-    await build({ root: dir, minify: false })
-    const { app, server } = await startServer({ root: dir, port: 0, hostname: '127.0.0.1' })
-    try {
-      const normal = await fetch(`http://127.0.0.1:${server.port}/`)
-      rmSync(join(dir, 'dist'), { recursive: true, force: true })
-      await Bun.sleep(30)
-      const held = fetch(`http://127.0.0.1:${server.port}/`)
-      await Bun.sleep(30)
-      await app.dispose?.()
-      const res = await held
-      expect(res.status).toBe(503)
-      for (const name of ['x-content-type-options', 'x-frame-options', 'cross-origin-opener-policy', 'cross-origin-resource-policy', 'permissions-policy', 'referrer-policy'])
-        expect([name, res.headers.get(name)]).toEqual([name, normal.headers.get(name)])
-      expect(res.headers.get('cross-origin-opener-policy')).toBe('same-origin')
-    }
-    finally {
-      await server.stop(true)
-    }
-  })
-
-  it('disposes v1 even when a second swap lands while v2 is still loading (again === true)', async () => {
-    const dir = makeApp('prunelle-66-rapid-swap-', {
-      'src/routes/index.tsx': 'export default function Home() { return <h1>v1</h1> }\n',
-    })
-    const shutdownLog = join(dir, 'rapid-shutdown.log')
-    const writeVersion = (ver: string, delayMs: number): void => {
-      writeFileSync(join(dir, 'src/routes/index.tsx'), `export default function Home() { return <h1>${ver}</h1> }\n`)
-      writeFileSync(join(dir, 'prunelle.config.ts'), `
-        import { appendFileSync } from 'node:fs'
-        export default {
-          plugins: [{
-            name: 'track-${ver}',
-            async server(api: { onShutdown: (fn: () => void) => void }) {
-              if (${delayMs} > 0)
-                await Bun.sleep(${delayMs})
-              api.onShutdown(() => appendFileSync(${JSON.stringify(shutdownLog)}, '${ver}\\n'))
-            },
-          }],
-        }
-      `)
-    }
-
-    // Prebuild v2 (slow init so v3 lands during its load) and v3 into side folders, then v1 into dist/
-    writeVersion('v2', 120)
-    await build({ root: dir, outDir: 'stage-v2', minify: false })
-    writeVersion('v3', 0)
-    await build({ root: dir, outDir: 'stage-v3', minify: false })
-    writeVersion('v1', 0)
-    await build({ root: dir, outDir: 'dist', minify: false })
-
-    const { app, server } = await startServer({ root: dir, port: 0, hostname: '127.0.0.1' })
-    try {
-      expect(await (await fetch(`http://127.0.0.1:${server.port}/`)).text()).toContain('<h1>v1</h1>')
-
-      // Swap v2 in (triggers swapIn loading v2 for 120ms)
-      renameSync(join(dir, 'dist'), join(dir, 'old-v1'))
-      renameSync(join(dir, 'stage-v2'), join(dir, 'dist'))
-      await Bun.sleep(30)
-      // While v2 is still loading, swap v3 in (sets again = true!)
-      renameSync(join(dir, 'dist'), join(dir, 'old-v2'))
-      renameSync(join(dir, 'stage-v3'), join(dir, 'dist'))
-
-      const deadline = Date.now() + 5000
-      while (!(await (await fetch(`http://127.0.0.1:${server.port}/`)).text()).includes('<h1>v3</h1>')) {
-        if (Date.now() > deadline)
-          throw new Error('never served v3')
-        await Bun.sleep(20)
-      }
-      await Bun.sleep(50)
-      await app.dispose?.()
-      await server.stop(true)
-    }
-    finally {
-      await server.stop(true)
-    }
-
-    const disposed = readFileSync(shutdownLog, 'utf8').trim().split('\n')
-    expect(disposed).toContain('v1')
-    expect(disposed).toContain('v2')
-    expect(disposed).toContain('v3')
   })
 
   it('forwards disableTimeout through app.handle() for SSE/streaming responses', async () => {

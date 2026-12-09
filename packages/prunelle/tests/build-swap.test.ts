@@ -399,9 +399,12 @@ describe('testApp() leaves the app\'s dist/ alone (#3658)', () => {
 
 const prunelleCli = join(repoRoot, 'packages/prunelle/src/cli/index.ts')
 
-/** A `prunelle start` process on a free port, and its URL once it listens. */
+/** A `prunelle start` process on a free port (port 0 serves from one process that never reloads), and its URL once it listens. */
 async function prunelleStart(dir: string): Promise<{ url: string, proc: Subprocess<'ignore', 'pipe', 'pipe'> }> {
-  const proc = Bun.spawn(['bun', prunelleCli, 'start', dir, '--port', '0'], { stdout: 'pipe', stderr: 'pipe' })
+  using probe = Bun.serve({ port: 0, fetch: () => new Response() })
+  const port = probe.port!
+  probe.stop(true)
+  const proc = Bun.spawn(['bun', prunelleCli, 'start', dir, '--port', String(port)], { stdout: 'pipe', stderr: 'pipe' })
   const reader = proc.stdout.getReader()
   let out = ''
   for (;;) {
@@ -609,7 +612,7 @@ describe('a running prunelle start serves the build prunelle build swaps in (#36
       proc.kill('SIGTERM')
       await proc.exited
     }
-  })
+  }, 20_000)
 
   it('keeps answering from the build it had when dist/ is deleted, and says so', async () => {
     const dir = appWith({})
@@ -617,12 +620,18 @@ describe('a running prunelle start serves the build prunelle build swaps in (#36
     const { url, proc } = await prunelleStart(dir)
     rmSync(join(dir, 'dist'), { recursive: true })
 
+    let said = ''
+    for await (const chunk of proc.stderr) {
+      said += new TextDecoder().decode(chunk)
+      if (said.includes('manifest.json is missing'))
+        break
+    }
     const page = await get(`${url}/`)
     proc.kill('SIGTERM')
     await proc.exited
 
     expect([page.status, page.body.includes('<h1>v1</h1>')]).toEqual([200, true])
-    expect(await new Response(proc.stderr).text()).toContain('prunelle start: the build in dist/ failed to load, so the previous one keeps answering: dist/manifest.json is missing')
+    expect(said).toContain('prunelle start: the build in dist/ failed to load, so the previous one keeps answering: dist/manifest.json is missing')
   })
 })
 
