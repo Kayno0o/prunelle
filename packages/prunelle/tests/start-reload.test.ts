@@ -199,4 +199,41 @@ export async function GET() {
       proc.kill('SIGKILL')
     }
   }, 120_000)
+
+  it('answers a POST of a client that follows no redirect with the app\'s own answer across the reload, never a 3xx', async () => {
+    const dir = app()
+    write(dir, 'src/routes/api/hook.ts', 'export async function POST(ctx: { request: Request }) {\n  return new Response(`got ${await ctx.request.text()}`)\n}')
+    await build({ root: dir })
+    const port = freePort()
+    const url = `http://127.0.0.1:${port}`
+    const proc = start(dir, port)
+    try {
+      await until('the server', async () => ask(url))
+      const answers: string[] = []
+      let deploying = true
+      const loop = async (keepAlive: boolean): Promise<void> => {
+        while (deploying) {
+          // A connection the kernel queued on the retired worker's socket at the instant it closes is reset, as with any listener that closes: the client sends the request again.
+          const res = await fetch(`${url}/api/hook`, { method: 'POST', body: 'payload', redirect: 'manual', ...(keepAlive ? {} : { headers: { connection: 'close' } }) }).catch(() => undefined)
+          if (res === undefined)
+            continue
+          answers.push(`${res.status} ${await res.text()}`)
+          await Bun.sleep(5)
+        }
+      }
+      const traffic = Promise.all(Array.from({ length: 8 }, async (_, i) => loop(i % 2 === 0)))
+      write(dir, 'src/routes/api/who.ts', who('v1'))
+      await build({ root: dir })
+      await until('v1 served', async () => (await ask(url)).version === 'v1' ? true : undefined)
+      // Past the retire grace, in which a request sent again may still reach the old worker.
+      await Bun.sleep(1000)
+      deploying = false
+      await traffic
+      expect(answers.length).toBeGreaterThan(0)
+      expect(new Set(answers)).toEqual(new Set(['200 got payload']))
+    }
+    finally {
+      proc.kill('SIGKILL')
+    }
+  }, 120_000)
 })

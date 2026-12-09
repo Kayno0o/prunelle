@@ -5,7 +5,7 @@ import { markHandled } from './discard'
 import { startBuiltApp } from './loader'
 import { reportServing, RESUME_MESSAGE, RETIRE_MESSAGE, SWAPPING_MESSAGE, workerOf } from './workers'
 
-/** How long a retired worker keeps listening, sending what reaches it to the new workers, before it stops: the kernel resets a connection still queued on a socket that closes. */
+/** How long a retired worker keeps listening, answering what reaches it with its own build, before it stops: the kernel resets a connection still queued on a socket that closes. */
 const RETIRE_GRACE_MS = 500
 
 export interface StartOptions {
@@ -31,37 +31,38 @@ export async function startServer(options: StartOptions): Promise<{ app: Prunell
 }
 
 // From the first rename of a swap until the new workers listen, requests wait: the files of this build are going, so a page it answered now would miss its assets.
-// Once they listen, a request held is sent to the same address, which the kernel gives to a new worker; this process then stops as SIGTERM does.
+// Once they listen, what is held and what reaches this process in the grace before it stops is answered by this build, never with a redirect, which a client that follows none (a webhook, curl) takes as an empty answer; this process then stops as SIGTERM does.
 function holdDuringSwaps(current: PrunelleApp, server: PrunelleServer): void {
-  let held: PromiseWithResolvers<'resume' | 'retire'> | undefined
-  const release = (outcome: 'resume' | 'retire'): void => {
-    held?.resolve(outcome)
+  let held: PromiseWithResolvers<void> | undefined
+  const release = (): void => {
+    held?.resolve()
     held = undefined
   }
   process.on('message', (message) => {
     if (message === SWAPPING_MESSAGE && held === undefined) {
-      const pending = Promise.withResolvers<'resume' | 'retire'>()
+      const pending = Promise.withResolvers<void>()
       markHandled(pending.promise)
       held = pending
       server.reload({
         routes: {},
         fetch: async (request: Request) => {
-          if (await pending.promise === 'resume')
-            return current.handle(request, server.requestIP(request)?.address, seconds => server.timeout(request, seconds))
-          const url = new URL(request.url)
-          // `connection: close` makes the client open a new connection, which the kernel may give to a new worker; on the same connection it would reach this one again.
-          return new Response(null, { status: 307, headers: { ...current.securityHeaders, location: `${url.pathname}${url.search}`, connection: 'close' } })
+          await pending.promise
+          const response = await current.handle(request, server.requestIP(request)?.address, seconds => server.timeout(request, seconds))
+          // A client on this connection opens a new one, which the kernel may give to a new worker, before this process stops and closes it.
+          const closing = new Response(response.body, response)
+          closing.headers.set('connection', 'close')
+          return closing
         },
       })
     }
     else if (message === RESUME_MESSAGE && held !== undefined) {
       current.reloadInto!(server)
-      release('resume')
+      release()
     }
     else if (message === RETIRE_MESSAGE) {
-      release('retire')
+      release()
       setTimeout(() => process.kill(process.pid, 'SIGTERM'), RETIRE_GRACE_MS)
     }
   })
-  process.once('SIGTERM', () => release('retire'))
+  process.once('SIGTERM', release)
 }
