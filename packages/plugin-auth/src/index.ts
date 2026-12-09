@@ -451,6 +451,13 @@ function unverifiedClaimer<TUser extends AuthUser>(store: AuthStore<TUser>, sess
   }
 }
 
+interface RunningServer<TUser extends AuthUser> {
+  readonly store: AuthStore<TUser> | undefined
+  readonly isDev: boolean
+  readonly trustProxy: ServerPluginAPI['trustProxy']
+  readonly site: string | undefined
+}
+
 // Without a store of its own, auth keeps its tables in the app's `store`, a SQLite file or a Postgres database, or in memory.
 async function sharedStore<TUser extends AuthUser>(api: ServerPluginAPI): Promise<AuthStore<TUser> | undefined> {
   const shared = api.inject(SHARED_STORE)
@@ -596,6 +603,17 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
 
   const pruneTimers = createPruneTimers(pruneIntervalMs, () => pruneStore(store, pruneOptions(), sessions))
   let activeServers = 0
+  const running: RunningServer<TUser>[] = []
+  // Makes `next` (or, with no server left, the options and an in-memory store) what requests see.
+  const select = (next: RunningServer<TUser> | undefined): void => {
+    isDev = next?.isDev ?? false
+    trustProxy = next?.trustProxy ?? options.trustProxy ?? false
+    site = next !== undefined ? next.site : options.site !== undefined ? siteOrigin(options.site) : undefined
+    if (deferred !== undefined) {
+      deferred.use(next?.store)
+      sessions.syncStoreMode(next?.store ?? store)
+    }
+  }
   const insertUser = userInserter(store, sessions.observeAsync, defaultRoles, options)
   const createUser = (input: CreateUserInput<TUser>): Promise<PublicUser<TUser>> =>
     registerUser(store, sessions.observeAsync, insertUser, input)
@@ -620,17 +638,16 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     ...authDeclarations(options, { cookieName, basePath, providers: [...providers.keys()], sendsMail: deliverMail !== undefined, requireEmailVerification, inactivity: period, hasTotp: totpEnabled, hasPasskeys: passkeysEnabled }),
     async server(api) {
       const boundStore = deferred !== undefined ? await sharedStore<TUser>(api) : undefined
-      const previousStore = deferred?.use(boundStore)
-      if (deferred !== undefined)
-        sessions.syncStoreMode(boundStore ?? store)
-      if (previousStore !== undefined)
-        await Promise.resolve(previousStore.close?.()).catch(reportSessionFailure('could not close the previous store'))
+      // The newest server's settings and store are the ones in use; an older server still running keeps its own store open until it stops.
+      const entry: RunningServer<TUser> = {
+        store: boundStore,
+        isDev: api.dev === true,
+        trustProxy: options.trustProxy ?? api.trustProxy,
+        site: options.site !== undefined ? siteOrigin(options.site) : api.site !== undefined ? siteOrigin(api.site) : undefined,
+      }
+      running.push(entry)
+      select(entry)
       account.readUserDataFrom(() => api.inject(USER_DATA_SERVICE))
-      isDev = api.dev === true
-      if (options.trustProxy === undefined)
-        trustProxy = api.trustProxy
-      if (options.site === undefined && api.site !== undefined)
-        site = siteOrigin(api.site)
       activeServers++
       const stopPruneTimer = pruneTimers.start()
       inactivity.start(api)
@@ -641,8 +658,15 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
         stopped = true
         stopPruneTimer?.()
         activeServers = Math.max(0, activeServers - 1)
+        const wasNewest = running.at(-1) === entry
+        running.splice(running.indexOf(entry), 1)
+        if (wasNewest)
+          select(running.at(-1))
         if (activeServers === 0)
-          await links.drain().then(() => store.close?.())
+          await links.drain()
+        // With a store of its own the last server closes it; otherwise each server closes the one it opened.
+        if (deferred === undefined ? activeServers === 0 : entry.store !== undefined)
+          await (deferred === undefined ? store : entry.store)?.close?.()
       })
 
       useSessionLocals(api, sessions)

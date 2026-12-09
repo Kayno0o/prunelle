@@ -319,7 +319,7 @@ function hasExistingExtTable(db: Database): boolean {
 
 function buildTotpAndPasskeyMethods(db: Database, ensure: () => ExtQueries): Pick<
   Required<AuthStoreExt>,
-  'getTotp' | 'setTotp' | 'advanceTotpStep' | 'deleteTotp' | 'listRecoveryCodes' | 'setRecoveryCodes' | 'consumeRecoveryCode' | 'deleteRecoveryCodes' | 'getPasskey' | 'listPasskeys' | 'createPasskey' | 'updatePasskeyUsage' | 'advancePasskeyUsage' | 'deletePasskey' | 'deleteUserPasskeys'
+  'getTotp' | 'setTotp' | 'enableTotp' | 'advanceTotpStep' | 'deleteTotp' | 'listRecoveryCodes' | 'setRecoveryCodes' | 'consumeRecoveryCode' | 'deleteRecoveryCodes' | 'getPasskey' | 'listPasskeys' | 'createPasskey' | 'updatePasskeyUsage' | 'advancePasskeyUsage' | 'deletePasskey' | 'deleteUserPasskeys'
 > {
   return {
     getTotp(userId) {
@@ -327,6 +327,15 @@ function buildTotpAndPasskeyMethods(db: Database, ensure: () => ExtQueries): Pic
     },
     setTotp(record) {
       ensure().upsertTotp.run(record.userId, record.encryptedSecret, record.enabled ? 1 : 0, record.lastUsedStep ?? null, record.createdAt, record.updatedAt)
+    },
+    enableTotp(record, codes) {
+      const q = ensure()
+      db.transaction(() => {
+        q.upsertTotp.run(record.userId, record.encryptedSecret, record.enabled ? 1 : 0, record.lastUsedStep ?? null, record.createdAt, record.updatedAt)
+        q.delUserRecovery.run(record.userId)
+        for (const c of codes)
+          q.insertRecovery.run(c.id, c.userId, c.codeHash, c.salt, c.createdAt)
+      })()
     },
     advanceTotpStep(userId, step, updatedAt) {
       return ensure().advanceTotpStep.get(step, updatedAt, userId, step) !== null

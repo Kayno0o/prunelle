@@ -135,7 +135,7 @@ const toInvite = (row: InviteRow): OrgInvitation => ({
   createdAt: Number(row.created_at),
 })
 
-function totpAndPasskeys(using: Using): Required<Pick<AuthStoreExt, 'getTotp' | 'setTotp' | 'advanceTotpStep' | 'deleteTotp' | 'listRecoveryCodes' | 'setRecoveryCodes' | 'consumeRecoveryCode' | 'deleteRecoveryCodes' | 'getPasskey' | 'listPasskeys' | 'createPasskey' | 'updatePasskeyUsage' | 'advancePasskeyUsage' | 'deletePasskey' | 'deleteUserPasskeys'>> {
+function totpAndPasskeys(using: Using): Required<Pick<AuthStoreExt, 'getTotp' | 'setTotp' | 'enableTotp' | 'advanceTotpStep' | 'deleteTotp' | 'listRecoveryCodes' | 'setRecoveryCodes' | 'consumeRecoveryCode' | 'deleteRecoveryCodes' | 'getPasskey' | 'listPasskeys' | 'createPasskey' | 'updatePasskeyUsage' | 'advancePasskeyUsage' | 'deletePasskey' | 'deleteUserPasskeys'>> {
   return {
     getTotp: async userId => using(async (sql) => {
       const [row]: TotpRow[] = await sql`select * from prunelle_auth_totp where user_id = ${userId}`
@@ -144,6 +144,15 @@ function totpAndPasskeys(using: Using): Required<Pick<AuthStoreExt, 'getTotp' | 
     setTotp: async record => using(async (sql) => {
       await sql`insert into prunelle_auth_totp (user_id, encrypted_secret, enabled, last_used_step, created_at, updated_at) values (${record.userId}, ${record.encryptedSecret}, ${record.enabled}, ${record.lastUsedStep ?? null}, ${record.createdAt}, ${record.updatedAt})
         on conflict (user_id) do update set encrypted_secret = excluded.encrypted_secret, enabled = excluded.enabled, last_used_step = excluded.last_used_step, created_at = excluded.created_at, updated_at = excluded.updated_at`
+    }),
+    enableTotp: async (record, codes) => using(async (sql) => {
+      await sql.begin(async (tx) => {
+        await tx`insert into prunelle_auth_totp (user_id, encrypted_secret, enabled, last_used_step, created_at, updated_at) values (${record.userId}, ${record.encryptedSecret}, ${record.enabled}, ${record.lastUsedStep ?? null}, ${record.createdAt}, ${record.updatedAt})
+          on conflict (user_id) do update set encrypted_secret = excluded.encrypted_secret, enabled = excluded.enabled, last_used_step = excluded.last_used_step, created_at = excluded.created_at, updated_at = excluded.updated_at`
+        await tx`delete from prunelle_auth_recovery_codes where user_id = ${record.userId}`
+        for (const c of codes)
+          await tx`insert into prunelle_auth_recovery_codes (id, user_id, code_hash, salt, created_at) values (${c.id}, ${c.userId}, ${c.codeHash}, ${c.salt}, ${c.createdAt})`
+      })
     }),
     advanceTotpStep: async (userId, step, updatedAt) => using(async (sql) => {
       const rows: unknown[] = await sql`update prunelle_auth_totp set last_used_step = ${step}, updated_at = ${updatedAt} where user_id = ${userId} and enabled and (last_used_step is null or last_used_step < ${step}) returning user_id`

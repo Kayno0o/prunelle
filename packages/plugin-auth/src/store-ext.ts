@@ -130,6 +130,8 @@ export function createKeyedLock(): <T>(key: string, fn: () => Promise<T>) => Pro
 export interface AuthStoreExt {
   getTotp?(userId: string): TotpRecord | undefined | Promise<TotpRecord | undefined>
   setTotp?(record: TotpRecord): void | Promise<void>
+  /** Stores the confirmed record and replaces the user's recovery codes as one transaction, so a failure leaves the enrollment pending. Without it, prunelle writes the codes first and the record second. */
+  enableTotp?(record: TotpRecord, codes: RecoveryCodeRecord[]): void | Promise<void>
   advanceTotpStep?(userId: string, step: number, updatedAt: number): boolean | Promise<boolean>
   deleteTotp?(userId: string): void | Promise<void>
   listRecoveryCodes?(userId: string): RecoveryCodeRecord[] | Promise<RecoveryCodeRecord[]>
@@ -213,6 +215,17 @@ function buildMemoryTotpPasskeyMethods(state: MemoryExtState, userExists: (userI
       if (!userExists(record.userId))
         throw missingParent()
       state.totp.set(record.userId, { ...record })
+    },
+    enableTotp(record: TotpRecord, codes: RecoveryCodeRecord[]): void {
+      if (!userExists(record.userId) || codes.some(code => !userExists(code.userId)))
+        throw missingParent()
+      state.totp.set(record.userId, { ...record })
+      for (const [id, rec] of state.recoveryCodes) {
+        if (rec.userId === record.userId)
+          state.recoveryCodes.delete(id)
+      }
+      for (const rec of codes)
+        state.recoveryCodes.set(rec.id, { ...rec })
     },
     advanceTotpStep(userId: string, step: number, updatedAt: number): boolean {
       const rec = state.totp.get(userId)

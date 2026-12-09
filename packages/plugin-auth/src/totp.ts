@@ -334,13 +334,15 @@ export function createTotpManager<TUser extends AuthUser = AuthUser>(deps: TotpM
         throw new Error('prunelle: invalid TOTP verification code')
 
       const { plain, records } = generateRecoveryCodeBatch(userId, secret())
-      await sessions.observeAsync(ts.setTotp({
-        ...record,
-        enabled: true,
-        lastUsedStep: matchedStep,
-        updatedAt: Date.now(),
-      }))
-      await sessions.observeAsync(ts.setRecoveryCodes(userId, records))
+      const confirmed = { ...record, enabled: true, lastUsedStep: matchedStep, updatedAt: Date.now() }
+      if (store.enableTotp) {
+        await sessions.observeAsync(store.enableTotp(confirmed, records))
+      }
+      else {
+        // The codes go first: a failure between the two writes leaves the enrollment pending, not enabled without codes.
+        await sessions.observeAsync(ts.setRecoveryCodes(userId, records))
+        await sessions.observeAsync(ts.setTotp(confirmed))
+      }
       return { enabled: true, recoveryCodes: plain }
     },
 
