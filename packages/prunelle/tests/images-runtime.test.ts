@@ -1,6 +1,5 @@
 // #357: uploaded and remote images resized at runtime, at the declared widths and formats only, through a bounded disk cache.
 
-import type { BuildPhase } from '../../plugin-images/src/runtime'
 import { afterAll, describe, expect, it, spyOn } from 'bun:test'
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -9,7 +8,7 @@ import { createFiles } from '../../plugin-files/src/index'
 import { images } from '../../plugin-images/src/index'
 import { pruneCardSources } from '../../plugin-images/src/cache'
 import { createVariantCache, isAllowedRemote } from '../../plugin-images/src/remote'
-import { BUILD_PHASE_SERVICE } from '../../plugin-images/src/runtime'
+import { build } from '../src/build/index'
 import { testApp } from '../src/test/index'
 
 const IMAGES_PKG = join(import.meta.dir, '../../plugin-images/src/index.ts')
@@ -117,25 +116,21 @@ describe('#357 runtime images: the variant cache', () => {
 })
 
 describe('#439 images: build state and card sources', () => {
-  it('keeps the build phase in a build-scoped service, not on globalThis, and warns of /_img URLs in a --static export', async () => {
-    const provided = new Map<unknown, unknown>()
-    const plugin = images()
+  it('warns of a <Picture src> URL in a --static export, which serves no /_img', async () => {
     const root = tempDir()
-    const base = { root, outDir: root, assetPrefix: '/_pru', minify: false, dev: true, routes: [], publicFiles: [], emitAsset: (rel: string) => rel, provide: (key: unknown, value: unknown) => provided.set(key, value), inject: (key: unknown) => provided.get(key), setData: () => {} }
-    plugin.build!({ ...base, isStatic: true, emitPublic: (rel: string) => rel } as never)
-    expect(Object.getOwnPropertySymbols(globalThis)).not.toContain(Symbol.for('pru.images.buildState'))
-    const phase = provided.get(BUILD_PHASE_SERVICE) as BuildPhase
-    expect(phase.active).toBe(true)
-
-    phase.runtimeSrcs.add('/files/hero.png')
+    mkdirSync(join(root, 'src/routes'), { recursive: true })
+    writeFileSync(join(root, 'src/routes/index.tsx'), `import { Picture } from '${IMAGES_PKG}'\nexport const prerender = true\nexport default function Home() { return <Picture src="/files/hero.png" alt="Hero" sizes="50vw" /> }`)
     const warn = spyOn(console, 'warn').mockImplementation(() => {})
-    await plugin.afterPrerender!({ ...base, isStatic: true } as never)
-    expect(warn.mock.calls.flat().join('\n')).toContain('<Picture src="/files/hero.png"> points at /_img, which a --static export does not serve')
-    expect(phase.active).toBe(false)
-    warn.mockClear()
-    await plugin.afterPrerender!({ ...base, isStatic: false } as never)
-    expect(warn).not.toHaveBeenCalled()
-    warn.mockRestore()
+    try {
+      await build({ root, plugins: [images({ widths: [320], formats: ['webp'] })], static: true })
+      expect(warn.mock.calls.flat().join('\n')).toContain('<Picture src="/files/hero.png"> points at /_img, which a --static export does not serve')
+      warn.mockClear()
+      await build({ root, plugins: [images({ widths: [320], formats: ['webp'] })] })
+      expect(warn.mock.calls.flat().join('\n')).not.toContain('points at /_img')
+    }
+    finally {
+      warn.mockRestore()
+    }
   })
 
   it('keeps the newest ogsrc-*.svg files up to the cap, with the PNG cached for the ones removed', () => {

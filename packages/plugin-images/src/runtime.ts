@@ -1,6 +1,6 @@
 // In-memory runtime image store, non-blocking Bun.spawn encoders, and build-phase task coordination for @prunellejs/images.
 
-import type { ServerPluginAPI, ServiceKey } from 'prunelle/config'
+import type { ServerPluginAPI } from 'prunelle/config'
 import { serviceKey } from 'prunelle/config'
 import { MIN_IMG_ENTRIES, MIN_OG_ENTRIES } from './cache'
 import { DROP_METADATA_KEEP_ICC, runMagick } from './pipeline'
@@ -163,38 +163,82 @@ export function registerRuntimeImageMiddleware(api: ServerPluginAPI, store: Runt
   api.use(serveRuntime, { scope: '/img' })
 }
 
-// The tasks `image()` and `shareCard()` queue while pages render in a build, awaited by `afterPrerender`. Held on the app's services, so a process that is not building has none.
-export interface BuildPhase {
-  active: boolean
-  tasks: Promise<void>[]
+// Build-phase coordination shared across native and bundled copies of @prunellejs/images in the same process.
+interface BuildPhaseState {
+  activeOutDirs: Set<string>
+  tasks: Map<string, Promise<void>[]>
   /** The `<Picture src>` URLs prerendered pages point at `/_img` for, which a `--static` export cannot serve. */
-  runtimeSrcs: Set<string>
+  runtimeSrcs?: Map<string, Set<string>>
 }
 
-export const BUILD_PHASE_SERVICE = serviceKey<BuildPhase>('prunelle.images.buildPhase')
+const BUILD_STATE_KEY = Symbol.for('pru.images.buildState')
 
-/** The phase a render in a running build queues into, `undefined` outside one. */
-export function runningBuildPhase(app: { inject: <T>(key: ServiceKey<T>) => T | undefined } | undefined): BuildPhase | undefined {
-  const phase = app?.inject(BUILD_PHASE_SERVICE)
-  return phase?.active ? phase : undefined
+function buildState(): BuildPhaseState {
+  const g = globalThis as Record<symbol, BuildPhaseState | undefined>
+  return (g[BUILD_STATE_KEY] ??= { activeOutDirs: new Set(), tasks: new Map() })
 }
 
-export function queueBuildTask(phase: BuildPhase, task: Promise<void>): void {
-  phase.tasks.push(task)
+export function enterBuildPhase(outDir: string): void {
+  buildState().activeOutDirs.add(outDir)
 }
 
-export async function flushBuildPhase(phase: BuildPhase | undefined): Promise<void> {
-  if (phase === undefined)
+export function leaveBuildPhase(outDir: string): void {
+  const state = buildState()
+  state.activeOutDirs.delete(outDir)
+  state.tasks.delete(outDir)
+  state.runtimeSrcs?.delete(outDir)
+}
+
+export function isBuildPhase(outDir: string): boolean {
+  return buildState().activeOutDirs.has(outDir)
+}
+
+export function noteRuntimeSrc(outDir: string, src: string): void {
+  const state = buildState()
+  if (!state.activeOutDirs.has(outDir))
     return
+  state.runtimeSrcs ??= new Map()
+  let srcs = state.runtimeSrcs.get(outDir)
+  if (srcs === undefined) {
+    srcs = new Set()
+    state.runtimeSrcs.set(outDir, srcs)
+  }
+  srcs.add(src)
+}
+
+/** The URLs `noteRuntimeSrc` recorded for `outDir`, forgotten as they are read. */
+export function takeRuntimeSrcs(outDir: string): string[] {
+  const state = buildState()
+  const srcs = state.runtimeSrcs?.get(outDir)
+  state.runtimeSrcs?.delete(outDir)
+  return srcs === undefined ? [] : [...srcs]
+}
+
+export function queueBuildTask(outDir: string, task: Promise<void>): void {
+  const state = buildState()
+  let list = state.tasks.get(outDir)
+  if (list === undefined) {
+    list = []
+    state.tasks.set(outDir, list)
+  }
+  list.push(task)
+}
+
+export async function flushBuildPhase(outDir: string): Promise<void> {
+  const state = buildState()
   try {
-    while (phase.tasks.length > 0) {
-      const pending = phase.tasks
-      phase.tasks = []
+    while (true) {
+      const pending = state.tasks.get(outDir)
+      if (pending === undefined || pending.length === 0)
+        break
+      state.tasks.set(outDir, [])
       await Promise.all(pending)
     }
   }
   finally {
-    phase.active = false
+    state.activeOutDirs.delete(outDir)
+    state.tasks.delete(outDir)
+    state.runtimeSrcs?.delete(outDir)
   }
 }
 
