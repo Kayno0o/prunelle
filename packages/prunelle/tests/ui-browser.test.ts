@@ -718,3 +718,50 @@ describe('#443 Button tone+variant cascade, Select required validation & pre-hyd
     }
   }, 30_000)
 })
+
+describe('#443 Toaster live regions exist before the first toast (Chromium)', () => {
+  const chromePath = findChrome() ?? ''
+
+  it.skipIf(chromePath === '')('serves both live regions in the page, then announces a toast in the same nodes', async () => {
+    const dir = fixtures.makeApp({
+      'src/routes/index.tsx': `
+        import { Toaster, toast } from ${JSON.stringify(UI_ENTRY)}
+        export default function Home() {
+          return (
+            <main>
+              <Toaster />
+              <button id="go" type="button" onClick={() => toast.success('Saved', 'Changes are live.', 0)}>Go</button>
+            </main>
+          )
+        }
+      `,
+    }, { prefix: 'prunelle-443-toast-' })
+    const app = await testApp({ root: dir, plugins: [ui({ grammar: false })] })
+    const html = await (await app.get('/')).text()
+    expect(html).toContain('role="status"')
+    expect(html).toContain('role="alert"')
+    expect(html).not.toContain('data-ui="toast"')
+
+    const server = app.app.serve(0)
+    const browser = await sharedBrowser(chromePath)
+    try {
+      const page = await browser.newPage()
+      await page.goto(`http://127.0.0.1:${server.port}/`, { waitUntil: 'load' })
+      await page.waitForFunction(() => [...document.querySelectorAll('pru-island')].every(el => (el as Element & { _d?: unknown })._d !== undefined))
+      const region = await page.locator('[data-ui="toaster"] [role="status"]').elementHandle()
+      expect(region).not.toBeNull()
+      expect(await page.locator('[data-ui="toaster"] [role="alert"]').count()).toBe(1)
+      await page.click('#go')
+      await page.waitForSelector('[data-ui="toast"]')
+      const same = await page.evaluate(el => el === document.querySelector('[data-ui="toaster"] [role="status"]'), region)
+      expect(same).toBe(true)
+      expect(await region!.textContent()).toContain('Saved')
+      expect(await page.locator('[data-ui="toast"][role]').count()).toBe(0)
+      await page.close()
+    }
+    finally {
+      await browser.close()
+      server.stop(true)
+    }
+  }, 30_000)
+})
