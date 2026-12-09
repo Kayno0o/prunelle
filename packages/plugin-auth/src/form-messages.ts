@@ -10,6 +10,7 @@ export type AuthFormCode =
   | 'signin.oauth-cancelled'
   | 'signin.oauth-failed'
   | 'signin.refused'
+  | 'signin.banned'
   | 'signup.invalid-email'
   | 'signup.password-too-short'
   | 'signup.password-too-long'
@@ -52,6 +53,7 @@ export function authFormMessages(minPasswordLength: number, maxPasswordLength: n
     'signin.oauth-cancelled': danger('signin.oauth-cancelled', undefined, 'Sign-in was cancelled'),
     'signin.oauth-failed': danger('signin.oauth-failed', undefined, 'Sign-in with the provider failed'),
     'signin.refused': danger('signin.refused', undefined, 'This account cannot sign in'),
+    'signin.banned': danger('signin.banned', undefined, 'This account is banned'),
     'signup.refused': danger('signup.refused', undefined, 'This account cannot be created'),
     'signup.invalid-email': danger('signup.invalid-email', 'email', 'Please enter a valid email address'),
     'signup.password-too-short': danger('signup.password-too-short', 'password', `Password must be at least ${minPasswordLength} characters`),

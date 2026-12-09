@@ -423,8 +423,8 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
     expect((await store.getUserByEmail('ada@example.com'))?.id).toBe('u1')
     expect(await store.getOAuthAccount('github', '42')).toEqual({ provider: 'github', providerAccountId: '42', userId: 'u1', createdAt: 1 })
     expect(objects(db)).toEqual([
-      'idx_prunelle_auth_oauth_user', 'idx_prunelle_auth_sessions_exp', 'idx_prunelle_auth_sessions_user', 'idx_prunelle_auth_tokens_exp', 'idx_prunelle_auth_users_unverified', 'idx_prunelle_auth_users_username',
-      'prunelle_auth_activity', 'prunelle_auth_oauth', 'prunelle_auth_sessions', 'prunelle_auth_tokens', 'prunelle_auth_users',
+      'idx_prunelle_auth_events_at', 'idx_prunelle_auth_events_user', 'idx_prunelle_auth_oauth_user', 'idx_prunelle_auth_sessions_exp', 'idx_prunelle_auth_sessions_user', 'idx_prunelle_auth_tokens_exp', 'idx_prunelle_auth_users_unverified', 'idx_prunelle_auth_users_username',
+      'prunelle_auth_activity', 'prunelle_auth_bans', 'prunelle_auth_events', 'prunelle_auth_oauth', 'prunelle_auth_sessions', 'prunelle_auth_tokens', 'prunelle_auth_users',
     ])
     await store.deleteUser('u1')
     expect(await store.getOAuthAccount('github', '42')).toBeUndefined()
@@ -955,11 +955,14 @@ test('auth declares its cookies for <CookieTable>: __Host- names over https, opt
 
 test('auth declares what it stores for prunelle rgpd --draft, following its options (#332)', () => {
   const declared = (options: Omit<Parameters<typeof createAuth>[0], 'secret'>) => {
-    const auth = createAuth({ secret: 'test-auth-secret-32-chars-minimum', ...options })
+    const auth = createAuth({ secret: 'test-auth-secret-32-chars-minimum', activityLog: false, ...options })
     auth.dispose()
     const processing = typeof auth.processing === 'function' ? auth.processing({ site: undefined }) : auth.processing
     return processing![0]!
   }
+  const logged = declared({ activityLog: { retentionDays: 30 } })
+  expect(logged.data).toContain('l\'historique de l\'activité du compte : connexions, changements de mot de passe ou de moyen de connexion, avec la date et, comme pour les sessions, le navigateur et l\'adresse IP')
+  expect(logged.retention).toContain('Une ligne de l\'historique d\'activité est effacée 30')
   const defaults = declared({})
   expect(defaults.data).toEqual(['adresse e-mail', 'empreinte du mot de passe, jamais le mot de passe lui-même', 'pour chaque session, le nom du navigateur', 'pour chaque session, l\'adresse IP sans sa dernière partie', 'si vous les activez, le secret de la double authentification et les clés publiques de vos clés d\'accès'])
   // Intl writes "30 jours" with a no-break space, as French typography asks.

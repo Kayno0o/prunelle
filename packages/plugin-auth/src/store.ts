@@ -1,6 +1,8 @@
 // Clean pluggable AuthStore contract + zero-setup in-memory store for dev & tests.
 
+import type { AuthBan, AuthEvent, ListEventsOptions, MemorySecurity } from './events'
 import type { AuthStoreExt, UserExportExt } from './store-ext'
+import { createMemorySecurity } from './events'
 import { createMemoryStoreExt } from './store-ext'
 import { duplicate, missingParent } from './store-errors'
 import { normalizeUsername, usernameKey } from './username'
@@ -44,6 +46,8 @@ export interface AuthSession {
   createdAt: number
   userAgent?: string | undefined
   ip?: string | undefined
+  /** The admin who started this session by acting as the account; it ends within an hour and refuses sensitive changes. */
+  impersonatorId?: string | undefined
 }
 
 /** An account no session was opened or renewed for since `activeAt` (else since it was created), as `listInactiveUsers` gives it. */
@@ -79,6 +83,8 @@ export interface UserExport<TUser extends AuthUser = AuthUser> extends UserExpor
   oauthAccounts: Array<{ provider: string, providerAccountId: string, createdAt: number }>
   /** Unexpired sign-in, verification and reset links mailed to the user, without their token. */
   pendingTokens?: Array<{ kind: TokenKind, expiresAt: number }> | undefined
+  /** The account's activity log, newest first, when the log is on. */
+  events?: AuthEvent[] | undefined
   /** What `onExportUser` returned for this user. */
   app?: unknown
   /** The rows other plugins keep about the user, such as the tables `@prunellejs/db` ties to them, keyed by table. */
@@ -134,11 +140,22 @@ export interface AuthStore<TUser extends AuthUser = AuthUser> extends AuthStoreE
   listInactiveUsers?(before: number): InactiveUser[] | Promise<InactiveUser[]>
   /** Records that the owner was mailed the deletion warning at `at`. */
   markInactivityWarned?(userId: string, at: number): void | Promise<void>
+
+  /** Appends an event to the account's activity log. Optional: without it nothing is logged, and a new-device notice cannot tell the device. */
+  recordEvent?(event: AuthEvent): void | Promise<void>
+  /** The account's events, newest first. Deleting the account deletes them; `pruneExpired({ eventsBefore })` deletes older ones. */
+  listEvents?(userId: string, options?: ListEventsOptions): AuthEvent[] | Promise<AuthEvent[]>
+  /** The ban set on the account, expired or not. Optional: without `getBan`, `setBan` and `clearBan` an account cannot be banned. */
+  getBan?(userId: string): AuthBan | undefined | Promise<AuthBan | undefined>
+  setBan?(ban: AuthBan): void | Promise<void>
+  clearBan?(userId: string): void | Promise<void>
 }
 
 export interface PruneOptions {
   /** Also delete every user whose email was never verified and who was created before this time (ms), with all their data. */
   unverifiedCreatedBefore?: number | undefined
+  /** Also delete the activity events older than this time (ms). */
+  eventsBefore?: number | undefined
 }
 
 export function normalizeEmail(email: string): string {
@@ -158,6 +175,7 @@ interface MemoryState<TUser extends AuthUser = AuthUser> {
   oauth: Map<string, OAuthAccount>
   tokens: Map<string, VerificationToken>
   activity: Map<string, { activeAt: number, warnedAt?: number | undefined }>
+  security: MemorySecurity
 }
 
 const inMemoryStores = new WeakSet<object>()
@@ -248,6 +266,7 @@ function deleteMemoryUser<TUser extends AuthUser>(
       state.tokens.delete(k)
   }
   state.activity.delete(userId)
+  state.security.deleteUser(userId)
   ext.deleteUserExt(userId, cur?.email)
 }
 
@@ -419,12 +438,18 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
     oauth: new Map(),
     tokens: new Map(),
     activity: new Map(),
+    security: createMemorySecurity(),
   }
   const ext = createMemoryStoreExt(userId => state.users.has(userId))
 
   return markAtomicStore(markSyncStore(keptInMemory(true, {
     ...ext.methods,
     ...memoryActivity(state),
+    recordEvent: state.security.recordEvent,
+    listEvents: state.security.listEvents,
+    getBan: state.security.getBan,
+    setBan: state.security.setBan,
+    clearBan: state.security.clearBan,
     ...memoryUsers(state, ext),
     exportUser(userId) {
       return exportMemoryUser(state, ext, userId)
@@ -511,6 +536,8 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
           state.tokens.delete(k)
       }
       ext.pruneExpiredExt(now)
+      if (options?.eventsBefore !== undefined)
+        state.security.pruneEvents(options.eventsBefore)
       const cutoff = options?.unverifiedCreatedBefore
       if (cutoff === undefined)
         return

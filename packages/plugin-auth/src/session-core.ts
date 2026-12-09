@@ -131,7 +131,7 @@ export function createSessionCore<TUser extends AuthUser>(deps: SessionManagerDe
   function maybeRenewSession(ctx: RequestContext, rawToken: string, tokenHash: string, session: AuthSession): void | Promise<void> {
     const now = Date.now()
     sessionCookie.moveLegacy(ctx, rawToken, session.expiresAt)
-    if (session.expiresAt - now >= sessionTtlMs / 2)
+    if (session.expiresAt - now >= sessionTtlMs / 2 || session.impersonatorId !== undefined)
       return
     const nextExpiry = Math.min(now + sessionTtlMs, absoluteTtlMs === undefined ? Infinity : session.createdAt + absoluteTtlMs)
     if (nextExpiry <= session.expiresAt)

@@ -18,6 +18,8 @@ export interface AuthProcessingOptions {
   sendsMail: boolean
   /** Left out when accounts are kept until their owner deletes them. */
   inactivity: InactivityPeriod | undefined
+  /** Days the activity log keeps an event; left out when there is no log. */
+  activityRetentionDays: number | undefined
 }
 
 const PROVIDER_NAMES: Readonly<Record<string, string>> = { github: 'GitHub', google: 'Google', discord: 'Discord' }
@@ -52,10 +54,11 @@ export function authProcessingList(options: AuthProcessingOptions): ProcessingDe
       'empreinte du mot de passe, jamais le mot de passe lui-même',
       ...oauth,
       ...sessionData(options),
+      ...options.activityRetentionDays === undefined ? [] : ['l\'historique de l\'activité du compte : connexions, changements de mot de passe ou de moyen de connexion, avec la date et, comme pour les sessions, le navigateur et l\'adresse IP'],
       'si vous les activez, le secret de la double authentification et les clés publiques de vos clés d\'accès',
     ],
     legalBasis: 'Exécution du contrat (RGPD art. 6.1.b) : le compte est le service que vous demandez.',
-    retention: `Une session prend fin ${duration(options.sessionTtlSeconds)} après votre dernière visite${absolute}, ou quand vous vous déconnectez.${unverified} Le compte est gardé jusqu'à ce que vous le supprimiez${idle}`,
+    retention: `Une session prend fin ${duration(options.sessionTtlSeconds)} après votre dernière visite${absolute}, ou quand vous vous déconnectez.${unverified}${options.activityRetentionDays === undefined ? '' : ` Une ligne de l'historique d'activité est effacée ${duration(options.activityRetentionDays * 86_400)} après sa date.`} Le compte est gardé jusqu'à ce que vous le supprimiez${idle}`,
     recipients: [
       ...providers.length === 0 ? [] : [`${providers.join(', ')}, si vous vous connectez par ce service`],
       ...options.sendsMail ? ['le service d\'envoi d\'e-mails, pour les liens de confirmation et de connexion'] : [],

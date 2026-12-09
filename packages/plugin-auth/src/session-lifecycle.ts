@@ -7,16 +7,27 @@ import { randomToken, sha256Hex } from './crypto'
 import { formatSessionIp, resolveClientIp } from './http'
 import { toPublicUser } from './store'
 
+/** How long a session an admin opened by acting as an account lasts, however it is used. */
+export const ACT_AS_TTL_MS = 60 * 60 * 1000
+
+export interface OpenSessionOptions {
+  /** The admin acting as the account: the session ends within `ACT_AS_TTL_MS`, carries this id, and logs no sign-in. */
+  impersonatorId?: string | undefined
+  /** The session replaces one the same person already holds (a renewed cookie, the admin back from acting): no sign-in is logged or mailed. */
+  silent?: boolean | undefined
+}
+
 export interface SessionLifecycle<TUser extends AuthUser> {
-  createSessionForUser: (userId: string, ctx: RequestContext, knownUser?: PublicUser<TUser>) => Promise<AuthSession>
+  createSessionForUser: (userId: string, ctx: RequestContext, knownUser?: PublicUser<TUser>, options?: OpenSessionOptions) => Promise<AuthSession>
   signOut: (ctx: RequestContext) => Promise<void>
 }
 
 export function createSessionLifecycle<TUser extends AuthUser>(core: SessionCore<TUser>): SessionLifecycle<TUser> {
-  const { store, sessionTtlMs, absoluteTtlMs, storeIp, storeUserAgent, getTrustProxy } = core.deps
+  const { store, sessionTtlMs, absoluteTtlMs, storeIp, storeUserAgent, getTrustProxy, security } = core.deps
   const { observeAsync, sessionCookie, renewedAt, resolvedContexts, resolvedUsers } = core
 
-  async function createSessionForUser(userId: string, ctx: RequestContext, knownUser?: PublicUser<TUser>): Promise<AuthSession> {
+  async function createSessionForUser(userId: string, ctx: RequestContext, knownUser?: PublicUser<TUser>, options: OpenSessionOptions = {}): Promise<AuthSession> {
+    await security?.refuseBanned(userId)
     // Revoke any prior session cookie in the store when opening a new session on the same browser.
     const prevToken = sessionCookie.read(ctx)
     if (prevToken) {
@@ -33,7 +44,8 @@ export function createSessionLifecycle<TUser extends AuthUser>(core: SessionCore
       id: sha256Hex(rawToken),
       userId,
       createdAt: now,
-      expiresAt: absoluteTtlMs === undefined ? now + sessionTtlMs : now + Math.min(sessionTtlMs, absoluteTtlMs),
+      expiresAt: now + Math.min(sessionTtlMs, absoluteTtlMs ?? Infinity, options.impersonatorId === undefined ? Infinity : ACT_AS_TTL_MS),
+      ...(options.impersonatorId !== undefined ? { impersonatorId: options.impersonatorId } : {}),
       ...(recordedUa !== undefined ? { userAgent: recordedUa } : {}),
       ...(recordedIp !== undefined ? { ip: recordedIp } : {}),
     }
@@ -51,6 +63,8 @@ export function createSessionLifecycle<TUser extends AuthUser>(core: SessionCore
       resolvedContexts.add(ctx.locals)
       core.setResolvedUser(ctx, pub)
     }
+    if (options.silent !== true && options.impersonatorId === undefined)
+      await security?.signedIn(ctx, userId)
     return session
   }
 

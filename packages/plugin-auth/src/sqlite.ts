@@ -8,6 +8,7 @@ import { Database } from 'bun:sqlite'
 import { getAppContext } from 'prunelle/server'
 import type { SqliteActivity } from './sqlite-activity'
 import { sqliteActivity } from './sqlite-activity'
+import { sqliteSecurity } from './sqlite-security'
 import { createSqliteStoreExt } from './sqlite-ext'
 import { keptInMemory, markAtomicStore, markSyncStore, normalizeEmail, toPublicUser } from './store'
 import { withStoreConflicts } from './store-errors'
@@ -33,6 +34,7 @@ interface SessionRow {
   created_at: number
   user_agent: string | null
   ip: string | null
+  impersonator_id: string | null
 }
 
 interface OAuthRow {
@@ -77,6 +79,7 @@ function rowToSession(row: SessionRow | null): AuthSession | undefined {
     createdAt: row.created_at,
     ...(row.user_agent !== null ? { userAgent: row.user_agent } : {}),
     ...(row.ip !== null ? { ip: row.ip } : {}),
+    ...(row.impersonator_id !== null ? { impersonatorId: row.impersonator_id } : {}),
   }
 }
 
@@ -166,6 +169,9 @@ function createSchema(db: Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_prunelle_auth_tokens_exp ON prunelle_auth_tokens(expires_at);
   `)
+  // Added after 0.11: a session an admin opened by acting as an account.
+  if (!db.query<{ name: string }, []>('PRAGMA table_info(prunelle_auth_sessions)').all().some(column => column.name === 'impersonator_id'))
+    db.exec('ALTER TABLE prunelle_auth_sessions ADD COLUMN impersonator_id TEXT')
 }
 
 function prepareCoreQueries(db: Database) {
@@ -185,8 +191,8 @@ function prepareCoreQueries(db: Database) {
     qListUserSessions: db.query<SessionRow, [string, number]>(
       'SELECT * FROM prunelle_auth_sessions WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC',
     ),
-    qInsertSession: db.query<null, [string, string, number, number, string | null, string | null]>(
-      'INSERT INTO prunelle_auth_sessions (id, user_id, expires_at, created_at, user_agent, ip) VALUES (?, ?, ?, ?, ?, ?)',
+    qInsertSession: db.query<null, [string, string, number, number, string | null, string | null, string | null]>(
+      'INSERT INTO prunelle_auth_sessions (id, user_id, expires_at, created_at, user_agent, ip, impersonator_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
     ),
     qTouchSession: db.query<null, [number, string]>('UPDATE prunelle_auth_sessions SET expires_at = ? WHERE id = ?'),
     qDelSession: db.query<null, [string]>('DELETE FROM prunelle_auth_sessions WHERE id = ?'),
@@ -304,6 +310,21 @@ function exportSqliteUser(
   }
 }
 
+function oauthMethods(q: ReturnType<typeof prepareCoreQueries>): Pick<AuthStore, 'getOAuthAccount' | 'linkOAuthAccount' | 'deleteUserOAuthAccounts'> {
+  return {
+    getOAuthAccount(provider, providerAccountId) {
+      const r = q.qGetOAuth.get(provider, providerAccountId)
+      return r === null ? undefined : { provider: r.provider, providerAccountId: r.provider_account_id, userId: r.user_id, createdAt: r.created_at }
+    },
+    linkOAuthAccount(account: OAuthAccount) {
+      q.qLinkOAuth.run(account.provider, account.providerAccountId, account.userId, account.createdAt)
+    },
+    deleteUserOAuthAccounts(userId) {
+      q.qDelUserOAuth.run(userId)
+    },
+  }
+}
+
 type SqliteAuthStore = AuthStore & { readonly db: Database }
 
 function isInMemorySqlitePath(path: string): boolean {
@@ -381,12 +402,12 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
   const {
     qUserById, qUnverifiedUserIds, qUserByEmail, qUserByUsername, qInsertUser,
     qGetSession, qListUserSessions, qInsertSession, qTouchSession, qDelSession, qDelUserSessions,
-    qGetOAuth, qLinkOAuth, qDelUserOAuth,
     qInsertToken, qConsumeToken, qHasToken, qDelUserKindTokens,
   } = queries
 
   const ext = createSqliteStoreExt(db)
   const activity = sqliteActivity(db)
+  const security = sqliteSecurity(db)
 
   const { delUserTx, delUserIfNotLastOwnerTx } = userDeletion(db, queries, ext, activity)
   const { writeUserPatch, updateIfUnverifiedTx, updatePasswordHashIfTx, deleteIfUnverifiedTx } = userWrites(db, queries, delUserTx)
@@ -397,6 +418,7 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
 
   return markAtomicStore(markSyncStore(keptInMemory(isInMemorySqlitePath(db.filename), withStoreConflicts({
     ...ext.methods,
+    ...security.methods,
     db,
     close() {
       if (closed)
@@ -410,6 +432,8 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
       db.run('DELETE FROM prunelle_auth_sessions WHERE expires_at <= ?', [now])
       db.run('DELETE FROM prunelle_auth_tokens WHERE expires_at <= ?', [now])
       ext.pruneExpiredExt(now)
+      if (options?.eventsBefore !== undefined)
+        security.pruneEvents(options.eventsBefore)
       const cutoff = options?.unverifiedCreatedBefore
       if (cutoff !== undefined) {
         for (const { id } of qUnverifiedUserIds.all(cutoff))
@@ -471,7 +495,7 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
       return listActiveSessions(userId)
     },
     createSession(session) {
-      qInsertSession.run(session.id, session.userId, session.expiresAt, session.createdAt, session.userAgent ?? null, session.ip ?? null)
+      qInsertSession.run(session.id, session.userId, session.expiresAt, session.createdAt, session.userAgent ?? null, session.ip ?? null, session.impersonatorId ?? null)
       activity.signedIn(session.userId, session.createdAt)
     },
     updateSessionExpiry(tokenHash, expiresAt) {
@@ -486,18 +510,7 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
     deleteUserSessions(userId) {
       qDelUserSessions.run(userId)
     },
-    getOAuthAccount(provider, providerAccountId) {
-      const r = qGetOAuth.get(provider, providerAccountId)
-      if (!r)
-        return undefined
-      return { provider: r.provider, providerAccountId: r.provider_account_id, userId: r.user_id, createdAt: r.created_at }
-    },
-    linkOAuthAccount(account: OAuthAccount) {
-      qLinkOAuth.run(account.provider, account.providerAccountId, account.userId, account.createdAt)
-    },
-    deleteUserOAuthAccounts(userId) {
-      qDelUserOAuth.run(userId)
-    },
+    ...oauthMethods(queries),
     createToken(token: VerificationToken) {
       qInsertToken.run(token.tokenHash, token.userId ?? null, normalizeEmail(token.email), token.kind, token.expiresAt)
     },

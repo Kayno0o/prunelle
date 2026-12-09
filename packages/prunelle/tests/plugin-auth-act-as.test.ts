@@ -1,0 +1,82 @@
+import { afterAll, expect, test } from 'bun:test'
+import { JSON_HEADERS, securityApp, storeKinds } from './helpers/auth-security'
+import { useTempFixtures } from './helpers/fixtures'
+import { dropIsolatedPostgres } from './helpers/postgres-auth'
+
+const { minimalApp } = useTempFixtures('prunelle-auth-act-as-')
+afterAll(dropIsolatedPostgres)
+
+interface SessionAnswer { user: { id: string } | null, session: { id: string, expiresAt: number, impersonatorId?: string } | null }
+
+for (const [label, makeStore] of storeKinds) {
+  test(`#469 ${label}: an admin acts as an account and stops; the session carries who started it, and both steps are logged`, async () => {
+    const { auth, app, alice, admin, signIn, close } = await securityApp(minimalApp(), makeStore)
+    try {
+      await signIn('admin@example.com')
+      const started = await app.post(`/auth/admin/users/${alice.id}/act-as`, {}, JSON_HEADERS)
+      expect(started.status).toBe(200)
+      const acting = await (await app.get('/auth/session', JSON_HEADERS)).json() as SessionAnswer
+      expect(acting.user?.id).toBe(alice.id)
+      expect(acting.session?.impersonatorId).toBe(admin.id)
+      expect(acting.session!.expiresAt - Date.now()).toBeLessThanOrEqual(3_600_000)
+
+      const stopped = await app.post('/auth/admin/stop-acting', {}, JSON_HEADERS)
+      expect(stopped.status).toBe(200)
+      const back = await (await app.get('/auth/session', JSON_HEADERS)).json() as SessionAnswer
+      expect(back.user?.id).toBe(admin.id)
+      expect(back.session?.impersonatorId).toBeUndefined()
+
+      expect((await auth.listEvents(alice.id)).map(({ kind, actorId }) => ({ kind, actorId })).toReversed()).toEqual([
+        { kind: 'act-as.started', actorId: admin.id },
+        { kind: 'act-as.stopped', actorId: admin.id },
+      ])
+      expect((await auth.listEvents(admin.id)).map(event => event.kind)).toEqual(['act-as.stopped', 'act-as.started', 'signin'])
+    }
+    finally {
+      await close()
+    }
+  })
+
+  test(`#469 ${label}: sensitive changes are refused while acting, and allowed again after`, async () => {
+    const { app, alice, signIn, close } = await securityApp(minimalApp(), makeStore, { totp: true })
+    try {
+      await signIn('admin@example.com')
+      await app.post(`/auth/admin/users/${alice.id}/act-as`, {}, JSON_HEADERS)
+      for (const [path, body] of [
+        ['/auth/me/export', {}],
+        ['/auth/me/delete', {}],
+        ['/auth/change-password', { currentPassword: 'whatever-at-all-12345', newPassword: 'another-strong-password-456' }],
+        ['/auth/totp/setup', {}],
+      ] as const) {
+        const res = await app.post(path, body, JSON_HEADERS)
+        expect(res.status).toBe(403)
+        expect(await res.json()).toMatchObject({ code: 'acting-as' })
+      }
+      await app.post('/auth/admin/stop-acting', {}, JSON_HEADERS)
+      expect((await app.post('/auth/me/export', {}, JSON_HEADERS)).status).toBe(200)
+    }
+    finally {
+      await close()
+    }
+  })
+
+  test(`#469 ${label}: only an admin acts, never as an admin or as themselves, and an acting session does not nest or use admin routes`, async () => {
+    const { app, alice, admin, signIn, close } = await securityApp(minimalApp(), makeStore)
+    try {
+      await signIn('alice@example.com')
+      expect((await app.post(`/auth/admin/users/${admin.id}/act-as`, {}, JSON_HEADERS)).status).toBe(403)
+      expect((await app.post('/auth/admin/stop-acting', {}, JSON_HEADERS)).status).toBe(409)
+      app.clearCookies()
+
+      await signIn('admin@example.com')
+      expect((await app.post(`/auth/admin/users/${admin.id}/act-as`, {}, JSON_HEADERS)).status).toBe(400)
+      expect((await app.post('/auth/admin/users/nobody/act-as', {}, JSON_HEADERS)).status).toBe(404)
+      await app.post(`/auth/admin/users/${alice.id}/act-as`, {}, JSON_HEADERS)
+      expect((await app.post(`/auth/admin/users/${alice.id}/act-as`, {}, JSON_HEADERS)).status).toBe(403)
+      expect((await app.post(`/auth/admin/users/${admin.id}/ban`, { reason: 'x' }, JSON_HEADERS)).status).toBe(403)
+    }
+    finally {
+      await close()
+    }
+  })
+}

@@ -4,6 +4,7 @@
 import type { SQL } from 'bun'
 import type { AuthStore, AuthUser, DeleteUserResult, TokenKind, UserExport } from './store'
 import { postgresStoreExt, POSTGRES_EXT_SCHEMA } from './postgres-ext'
+import { POSTGRES_SECURITY_SCHEMA, postgresSecurityMethods } from './postgres-security'
 import type { OAuthRow, SessionRow } from './postgres-sessions'
 import { postgresSessionMethods, toSession } from './postgres-sessions'
 import { markAtomicStore, normalizeEmail, toPublicUser } from './store'
@@ -88,6 +89,7 @@ const SCHEMA = [
     warned_at bigint
   )`,
   ...POSTGRES_EXT_SCHEMA,
+  ...POSTGRES_SECURITY_SCHEMA,
 ]
 
 // Two machines starting together create the tables one after the other: the lock holds the second until the first has committed.
@@ -185,6 +187,7 @@ export function postgresAuthStore(source: string | SQL): PostgresAuthStore {
   return markAtomicStore(withStoreConflicts({
     ...ext.methods(),
     ...postgresSessionMethods(using),
+    ...postgresSecurityMethods(using),
     get sql(): SQL {
       if (client === undefined)
         throw new Error('prunelle: the auth store has not been used yet, so it has no SQL client.')
@@ -202,6 +205,8 @@ export function postgresAuthStore(source: string | SQL): PostgresAuthStore {
       await sql`delete from prunelle_auth_sessions where expires_at <= ${now}`
       await sql`delete from prunelle_auth_tokens where expires_at <= ${now}`
       await ext.pruneExpiredExt(sql, now)
+      if (options?.eventsBefore !== undefined)
+        await sql`delete from prunelle_auth_events where at < ${options.eventsBefore}`
       const cutoff = options?.unverifiedCreatedBefore
       if (cutoff === undefined)
         return

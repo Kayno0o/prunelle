@@ -9,6 +9,7 @@ import type { OAuthProfile, OAuthProvider } from './oauth'
 import type { AuthStore, AuthUser, PublicUser } from './store'
 import type { TotpManager } from './totp'
 import { pkceChallenge, randomToken, signJson, verifyJson } from './crypto'
+import { AuthBanned } from './events'
 import { AuthRefusal, runAccountHook } from './hooks'
 import { fail, withNoStore, withQueryParam } from './http'
 import { OAUTH_FETCH_TIMEOUT_MS } from './oauth'
@@ -179,7 +180,7 @@ async function signInWithProfile<TUser extends AuthUser>(
 }
 
 // A refusal by an app hook goes back where the sign-in was headed, with its code, as a cancelled sign-in does.
-function respondOAuthError(ctx: RequestContext, messages: AuthFormMessages, code: 'signin.oauth-cancelled' | 'signin.oauth-failed' | AuthRefusal['code'], target: string): Response {
+function respondOAuthError(ctx: RequestContext, messages: AuthFormMessages, code: 'signin.oauth-cancelled' | 'signin.oauth-failed' | AuthRefusal['code'] | AuthBanned['code'], target: string): Response {
   const msg = messages[code]
   if (wantsJson(ctx.request))
     return ctx.json({ ok: false, error: msg.text, code: msg.code }, { status: code === 'signin.oauth-cancelled' || code === 'signin.oauth-failed' ? 400 : 403 })
@@ -319,7 +320,7 @@ export function registerOAuthRoutes<TUser extends AuthUser = AuthUser>(deps: OAu
       return await signInWithProfile(deps, ctx, provider, profile, redirectTarget)
     }
     catch (err) {
-      if (err instanceof AuthRefusal)
+      if (err instanceof AuthRefusal || err instanceof AuthBanned)
         return respondOAuthError(ctx, messages, err.code, redirectTarget)
       throw err
     }

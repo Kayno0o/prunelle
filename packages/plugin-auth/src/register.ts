@@ -3,6 +3,8 @@
 import type { ServerPluginAPI } from 'prunelle/config'
 import type { TrustProxy } from 'prunelle/server'
 import type { AccountService } from './account'
+import type { AdminService } from './admin'
+import type { SecurityService } from './security'
 import type { AuthOptions } from './index'
 import type { OAuthRouteDeps } from './oauth-routes'
 import type { OrgManager } from './orgs'
@@ -13,6 +15,7 @@ import type { SessionManager } from './session'
 import type { AuthUser } from './store'
 import type { TotpManager } from './totp'
 import { registerAccountRoutes } from './account'
+import { registerAdminRoutes } from './admin'
 import { createStepUp } from './step-up'
 import { createLinkBinder } from './link-binder'
 import { authLimits, createAuthLimiters, createAuthRouteRegistrar } from './http'
@@ -32,6 +35,9 @@ export interface AuthWiring<TUser extends AuthUser> {
   hasMailTransport: boolean
   store: AuthRoutesDeps<TUser>['store']
   sessions: SessionManager<TUser>
+  security: SecurityService
+  admin: AdminService
+  hasRole: (user: Pick<AuthUser, 'roles'> | undefined, role: string) => boolean
   totp: TotpManager
   passkeys: PasskeyManager
   orgs: OrgManager
@@ -109,11 +115,13 @@ export function registerServerRoutes<TUser extends AuthUser>(api: ServerPluginAP
     messages,
     hasMailTransport,
     mailedLinkOrigin,
+    security: w.security,
   })
   if (w.totpEnabled)
-    registerTotpRoutes({ authRoute, limits, store, sessions, stepUp, totp, basePath, defaultRedirect, messages })
+    registerTotpRoutes({ authRoute, limits, store, sessions, stepUp, totp, basePath, defaultRedirect, messages, security: w.security })
   if (w.passkeysEnabled)
-    registerPasskeyRoutes({ authRoute, limits, store, sessions, stepUp, passkeys, totp, twoFactorRedirect, defaultRedirect, requireEmailVerification })
+    registerPasskeyRoutes({ authRoute, limits, store, sessions, stepUp, passkeys, totp, twoFactorRedirect, defaultRedirect, requireEmailVerification, security: w.security })
+  registerAdminRoutes({ authRoute, sessions, admin: w.admin, hasRole: w.hasRole })
   if (w.orgsEnabled)
     registerOrgRoutes({ authRoute, limits, sessions, orgs, defaultRedirect, hasMailTransport, mailedLinkOrigin })
   registerAccountRoutes({ authRoute, sessions, stepUp, account, clearPendingCookie: ctx => totp.clearPendingCookie(ctx) })

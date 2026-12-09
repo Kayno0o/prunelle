@@ -3,6 +3,7 @@
 import type { RequestContext } from 'prunelle/server'
 import type { AuthLimits, AuthRouteRegistrar } from './http'
 import type { AssertionVerifyInput, PasskeyError, PasskeyManager, RegisterVerifyInput } from './passkeys'
+import type { SecurityService } from './security'
 import type { SessionManager } from './session'
 import type { StepUp } from './step-up'
 import type { AuthStore, AuthUser } from './store'
@@ -24,6 +25,7 @@ export interface PasskeyRoutesDeps<TUser extends AuthUser = AuthUser> {
   twoFactorRedirect: string
   defaultRedirect: string
   requireEmailVerification: boolean
+  security: SecurityService
 }
 
 // The step-up proof a JSON body carries next to the passkey's own fields.
@@ -81,7 +83,7 @@ function asAssertionInput(body: Record<string, unknown>): AssertionVerifyInput |
 }
 
 // Adding a passkey: a fresh sign-in, and for an account with TOTP a current code too.
-function registerEnrollmentRoutes<TUser extends AuthUser>({ authRoute, store, sessions, stepUp, passkeys }: PasskeyRoutesDeps<TUser>): void {
+function registerEnrollmentRoutes<TUser extends AuthUser>({ authRoute, store, sessions, stepUp, passkeys, security }: PasskeyRoutesDeps<TUser>): void {
   authRoute('POST', '/passkeys/register/options', { limit: 'passkey-reg' }, async (ctx) => {
     const raw = await parseJsonBody(ctx)
     if (raw instanceof Response)
@@ -110,6 +112,7 @@ function registerEnrollmentRoutes<TUser extends AuthUser>({ authRoute, store, se
       return fail(ctx, 400, 'Invalid passkey registration payload')
     try {
       const passkey = await passkeys.verifyRegistration(ctx, resolved.user.id, input)
+      await security.record(resolved.user.id, 'passkey.added', { ctx })
       await keepOnlyThisSession(ctx, sessions, store, resolved.user.id)
       return ctx.json({ ok: true, passkey }, { status: 201 })
     }
@@ -240,6 +243,7 @@ export function registerPasskeyRoutes<TUser extends AuthUser = AuthUser>(deps: P
     const deleted = await passkeys.deletePasskey(resolved.user.id, credentialId)
     if (!deleted)
       return fail(ctx, 404, 'Passkey not found')
+    await deps.security.record(resolved.user.id, 'passkey.removed', { ctx })
     await keepOnlyThisSession(ctx, sessions, store, resolved.user.id)
     if (wantsJson(ctx.request))
       return ctx.json({ ok: true }, { status: 200 })

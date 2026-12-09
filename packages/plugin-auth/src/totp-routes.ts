@@ -4,6 +4,7 @@
 import type { RequestContext } from 'prunelle/server'
 import type { AuthFormMessages } from './form-messages'
 import type { AuthLimits, AuthRouteRegistrar } from './http'
+import type { SecurityService } from './security'
 import type { SessionManager } from './session'
 import type { StepUp } from './step-up'
 import type { AuthStore, AuthUser } from './store'
@@ -24,6 +25,7 @@ export interface TotpRoutesDeps<TUser extends AuthUser = AuthUser> {
   basePath: string
   defaultRedirect: string
   messages: AuthFormMessages
+  security: SecurityService
 }
 
 function renderHtmlPage(title: string, bodyHtml: string): Response {
@@ -32,7 +34,7 @@ function renderHtmlPage(title: string, bodyHtml: string): Response {
 }
 
 export function registerTotpRoutes<TUser extends AuthUser = AuthUser>(deps: TotpRoutesDeps<TUser>): void {
-  const { authRoute, limits, store, sessions, stepUp, totp, basePath, defaultRedirect, messages } = deps
+  const { authRoute, limits, store, sessions, stepUp, totp, basePath, defaultRedirect, messages, security } = deps
 
   authRoute('POST', '/totp/setup', { limit: 'totp-setup', readBody: true }, async (ctx, body) => {
     const resolved = await stepUp(ctx, body)
@@ -68,6 +70,7 @@ export function registerTotpRoutes<TUser extends AuthUser = AuthUser>(deps: Totp
 
     try {
       const result = await totp.confirmTotp(resolved.user.id, code)
+      await security.record(resolved.user.id, 'totp.enabled', { ctx })
       await keepOnlyThisSession(ctx, sessions, store, resolved.user.id)
       if (wantsJson(ctx.request))
         return ctx.json({ ok: true, enabled: true, recoveryCodes: result.recoveryCodes }, { status: 200 })
@@ -156,6 +159,7 @@ export function registerTotpRoutes<TUser extends AuthUser = AuthUser>(deps: Totp
       const refused = await limits.countFailedSecondFactor(ctx, resolved.user.id)
       return refused ?? fail(ctx, 401, 'Invalid verification code')
     }
+    await security.record(resolved.user.id, 'totp.disabled', { ctx })
     await keepOnlyThisSession(ctx, sessions, store, resolved.user.id)
 
     if (wantsJson(ctx.request))
@@ -171,6 +175,7 @@ export function registerTotpRoutes<TUser extends AuthUser = AuthUser>(deps: Totp
       return fail(ctx, 400, 'Two-factor authentication is not enabled')
 
     const recoveryCodes = await totp.regenerateRecoveryCodes(resolved.user.id)
+    await security.record(resolved.user.id, 'recovery-codes.regenerated', { ctx })
     if (wantsJson(ctx.request))
       return ctx.json({ ok: true, recoveryCodes }, { status: 200 })
     const list = recoveryCodes.map(c => `<li><code>${escapeHtml(c)}</code></li>`).join('')

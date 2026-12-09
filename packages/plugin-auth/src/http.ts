@@ -5,6 +5,7 @@ import type { CookieOptions, RateLimiter, RequestContext, TrustProxy } from 'pru
 import type { AuthFormMessage, AuthFormMessages } from './form-messages'
 import type { RateLimitOptions } from './index'
 import { getClientIp, rateLimitAddress, readStringFields, safeRedirect, wantsJson } from 'prunelle/server'
+import { AuthBanned } from './events'
 import { AuthRefusal } from './hooks'
 import { normalizeEmail } from './store'
 
@@ -137,7 +138,7 @@ export function createAuthRouteRegistrar(
         return withNoStore(await handler(ctx, body))
       }
       catch (err) {
-        if (err instanceof AuthRefusal)
+        if (err instanceof AuthRefusal || err instanceof AuthBanned)
           return withNoStore(respondAuthError(ctx, 403, messages[err.code]))
         throw err
       }

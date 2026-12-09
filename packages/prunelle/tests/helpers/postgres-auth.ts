@@ -12,7 +12,7 @@ export function disposableDatabaseUrl(url: string): string {
 
 export const postgresUrl = disposableDatabaseUrl(process.env.PRUNELLE_TEST_POSTGRES_URL ?? '')
 
-export const AUTH_TABLES = ['org_invites', 'org_members', 'orgs', 'passkeys', 'recovery_codes', 'totp', 'activity', 'tokens', 'oauth', 'sessions', 'users'].map(name => `prunelle_auth_${name}`)
+export const AUTH_TABLES = ['org_invites', 'org_members', 'orgs', 'passkeys', 'recovery_codes', 'totp', 'events', 'bans', 'activity', 'tokens', 'oauth', 'sessions', 'users'].map(name => `prunelle_auth_${name}`)
 
 /** Derives a worker-scoped disposable database URL from `baseUrl` so parallel test processes never share tables. */
 export function isolatedDatabaseUrl(baseUrl: string, suffix: string): string {

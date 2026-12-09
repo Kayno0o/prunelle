@@ -4,11 +4,12 @@ import type { RequestContext } from 'prunelle/server'
 import type { AuthFormMessages } from './form-messages'
 import type { AuthLimits, AuthRouteRegistrar } from './http'
 import type { LinkKind, MailInBackground } from './links'
+import type { SecurityService } from './security'
 import type { SessionManager } from './session'
 import type { AuthStore, AuthUser, PublicUser } from './store'
 import type { TotpManager } from './totp'
 import { safeRedirect, wantsJson } from 'prunelle/server'
-import { keepOnlyThisSession } from './account'
+import { keepOnlyThisSession, refusedWhileActing } from './account'
 import { revokeSquatterAccess } from './claim'
 import { hashPassword, verifyPassword } from './crypto'
 import { readFormMessage } from './form-messages'
@@ -120,6 +121,7 @@ export interface PasswordRoutesDeps<TUser extends AuthUser = AuthUser> {
   messages: AuthFormMessages
   hasMailTransport: boolean
   mailedLinkOrigin: (url: URL) => string | undefined
+  security: SecurityService
 }
 
 function renderResetPage(basePath: string, token: string, redirect: string, error: string | undefined): Response {
@@ -132,7 +134,7 @@ function renderResetPage(basePath: string, token: string, redirect: string, erro
 export function registerPasswordRoutes<TUser extends AuthUser = AuthUser>(deps: PasswordRoutesDeps<TUser>): void {
   const {
     authRoute, limits, store, sessions, totp, password, basePath, twoFactorRedirect,
-    defaultRedirect, minPasswordLength, maxPasswordLength, messages, hasMailTransport, mailedLinkOrigin,
+    defaultRedirect, minPasswordLength, maxPasswordLength, messages, hasMailTransport, mailedLinkOrigin, security,
   } = deps
 
   function checkNewPassword(ctx: RequestContext, value: string): Response | undefined {
@@ -198,6 +200,7 @@ export function registerPasswordRoutes<TUser extends AuthUser = AuthUser>(deps: 
     const updated = await password.applyReset(rawToken, newPassword)
     if (!updated)
       return respondAuthError(ctx, 400, messages['password.invalid-token'])
+    await security.record(updated.id, 'password.changed', { ctx })
 
     const twoFactorMethods = await totp.getTwoFactorMethods(updated.id)
     if (twoFactorMethods.length > 0)
@@ -214,6 +217,8 @@ export function registerPasswordRoutes<TUser extends AuthUser = AuthUser>(deps: 
     const resolved = await sessions.resolve(ctx)
     if (!resolved)
       return fail(ctx, 401, 'Authentication required')
+    if (resolved.session.impersonatorId !== undefined)
+      return refusedWhileActing(ctx)
 
     const currentPassword = body.currentPassword ?? body.current_password ?? ''
     const newPassword = body.newPassword ?? body.new_password ?? body.password ?? ''
@@ -225,6 +230,7 @@ export function registerPasswordRoutes<TUser extends AuthUser = AuthUser>(deps: 
     const changed = await password.applyChange(resolved.user.id, currentPassword, newPassword)
     if (!changed)
       return respondAuthError(ctx, 401, messages['password.current-invalid'])
+    await security.record(resolved.user.id, 'password.changed', { ctx })
 
     await keepOnlyThisSession(ctx, sessions, store, resolved.user.id)
 

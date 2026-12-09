@@ -27,6 +27,12 @@ export function roleGrants(hierarchy: RoleHierarchy | undefined): ReadonlyMap<st
   return grants
 }
 
+/** The check `auth.hasRole` runs against a hierarchy. */
+export function roleChecker(hierarchy: RoleHierarchy | undefined): (user: { roles: readonly string[] } | undefined, role: string) => boolean {
+  const grants = roleGrants(hierarchy)
+  return (user, role) => user !== undefined && holdsRole(grants, user.roles, role)
+}
+
 /** Whether one of `roles` is `required` or includes it; a role the hierarchy does not name grants only itself. */
 export function holdsRole(grants: ReadonlyMap<string, ReadonlySet<string>>, roles: readonly string[], required: string): boolean {
   return roles.some(role => role === required || grants.get(role)?.has(required) === true)

@@ -1,6 +1,8 @@
 // Session resolution, sliding renewal, lazy/async locals binding, and sign-in/sign-out session lifecycle.
 
 import type { PrunelleLocals, RequestContext, TrustProxy } from 'prunelle/server'
+import type { SecurityService } from './security'
+import type { OpenSessionOptions } from './session-lifecycle'
 import type { AuthSession, AuthStore, AuthUser, PublicUser } from './store'
 import { sha256Hex } from './crypto'
 import { createSessionCore, defineLocal, hasAsyncStoreMethods, isPromiseLike, reportSessionFailure } from './session-core'
@@ -54,6 +56,8 @@ export interface SessionManagerDeps<TUser extends AuthUser = AuthUser> {
   storeUserAgent: boolean
   getTrustProxy: () => TrustProxy
   isSecureCookie: (ctx: RequestContext) => boolean
+  /** Refuses a banned account a session, and logs the sign-in of one it opens. */
+  security?: Pick<SecurityService, 'signedIn' | 'refuseBanned'> | undefined
 }
 
 export interface SessionManager<TUser extends AuthUser = AuthUser> {
@@ -63,7 +67,7 @@ export interface SessionManager<TUser extends AuthUser = AuthUser> {
   prepareRequest(ctx: RequestContext): Promise<unknown> | undefined
   attachLazy(ctx: RequestContext): void
   resolve(ctx: RequestContext): Promise<{ user: PublicUser<TUser>, session: AuthSession } | undefined>
-  createSessionForUser(userId: string, ctx: RequestContext, knownUser?: PublicUser<TUser>): Promise<AuthSession>
+  createSessionForUser(userId: string, ctx: RequestContext, knownUser?: PublicUser<TUser>, options?: OpenSessionOptions): Promise<AuthSession>
   signOut(ctx: RequestContext): Promise<void>
   setResolvedUser(ctx: RequestContext, pub: PublicUser<TUser>): void
   getUser(ctx: { locals: PrunelleLocals }): PublicUser<TUser> | undefined

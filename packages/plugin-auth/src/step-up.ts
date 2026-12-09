@@ -6,7 +6,7 @@ import type { AuthLimits } from './http'
 import type { SessionManager } from './session'
 import type { AuthSession, AuthStore, AuthUser, PublicUser } from './store'
 import type { TotpManager } from './totp'
-import { FRESH_SIGNIN_MS, refuse, REAUTH_REQUIRED } from './account'
+import { FRESH_SIGNIN_MS, refuse, REAUTH_REQUIRED, refusedWhileActing } from './account'
 import { verifyPassword } from './crypto'
 import { fail, isPasswordTooLong, respondAuthError } from './http'
 import { lockKey } from './routes'
@@ -63,6 +63,8 @@ export function createStepUp<TUser extends AuthUser>(deps: StepUpDeps<TUser>): S
     const resolved = await sessions.resolve(ctx)
     if (!resolved)
       return fail(ctx, 401, 'Authentication required')
+    if (resolved.session.impersonatorId !== undefined)
+      return refusedWhileActing(ctx)
     const userId = resolved.user.id
     const code = body.code?.trim() || undefined
     const password = body.currentPassword || undefined

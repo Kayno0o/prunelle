@@ -334,7 +334,7 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
     const resolved = await sessions.resolve(ctx)
     return ctx.json({
       user: resolved?.user ?? null,
-      session: resolved ? { id: resolved.session.id, expiresAt: resolved.session.expiresAt } : null,
+      session: resolved ? { id: resolved.session.id, expiresAt: resolved.session.expiresAt, ...resolved.session.impersonatorId !== undefined ? { impersonatorId: resolved.session.impersonatorId } : {} } : null,
     })
   })
 
