@@ -30,8 +30,8 @@ export interface OAuthRouteDeps<TUser extends AuthUser = AuthUser> {
   route: (method: string, path: string, handler: (ctx: RequestContext) => Response | Promise<Response>) => void
   store: AuthStore<TUser>
   providers: ReadonlyMap<string, OAuthProvider>
-  /** The app's signing secret, resolved at first use. */
-  secret: () => string
+  /** The app's signing secrets, current first, resolved at first use. */
+  secrets: () => readonly string[]
   site: string | undefined
   basePath: string
   stateCookieName: string
@@ -187,7 +187,7 @@ function respondOAuthError(ctx: RequestContext, messages: AuthFormMessages, code
 }
 
 export function registerOAuthRoutes<TUser extends AuthUser = AuthUser>(deps: OAuthRouteDeps<TUser>): void {
-  const { route, providers, secret, basePath, stateCookieName, defaultRedirect, limitIp, messages } = deps
+  const { route, providers, secrets, basePath, stateCookieName, defaultRedirect, limitIp, messages } = deps
   const stateCookie = createScopedCookie(stateCookieName, deps.isSecureCookie)
   const callbackUrlFor = (ctx: RequestContext, provider: OAuthProvider): string | undefined => {
     const origin = deps.mailedLinkOrigin(ctx.url)
@@ -217,7 +217,7 @@ export function registerOAuthRoutes<TUser extends AuthUser = AuthUser>(deps: OAu
     const verifier = provider.pkce !== false ? randomToken(32) : undefined
     const redirectTarget = safeRedirect(ctx.url.searchParams.get('redirect') ?? ctx.url.searchParams.get('next'), defaultRedirect)
 
-    const cookieVal = signJson(secret(), 'oauth', {
+    const cookieVal = signJson(secrets()[0]!, 'oauth', {
       provider: provider.id,
       state,
       verifier,
@@ -255,7 +255,7 @@ export function registerOAuthRoutes<TUser extends AuthUser = AuthUser>(deps: OAu
     const rawCookie = stateCookie.read(ctx)
     stateCookie.clear(ctx)
 
-    const saved = rawCookie ? verifyJson<OAuthStateCookie>(secret(), 'oauth', rawCookie) : undefined
+    const saved = rawCookie ? verifyJson<OAuthStateCookie>(secrets(), 'oauth', rawCookie) : undefined
     const stateValid = saved !== undefined && saved.exp > Date.now() && saved.provider === provider.id && returnedState !== null && safeEqual(saved.state, returnedState)
 
     if (!code && oauthError)

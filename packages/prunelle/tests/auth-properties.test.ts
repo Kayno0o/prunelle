@@ -262,12 +262,12 @@ describe('signed auth cookies bind each payload to its purpose and secret (72d9a
 
   test('encryptSecret/decryptSecret round-trips with unique IVs and rejects wrong secrets', async () => {
     await fc.assert(fc.asyncProperty(secretArb, secretArb, fc.string({ minLength: 1, maxLength: 40 }), async (s1, s2, plaintext) => {
-      const c1 = await encryptSecret(s1, plaintext)
-      const c2 = await encryptSecret(s1, plaintext)
+      const c1 = await encryptSecret(s1, plaintext, 'u1')
+      const c2 = await encryptSecret(s1, plaintext, 'u1')
       expect(c1).not.toBe(c2)
-      expect(await decryptSecret(s1, c1)).toBe(plaintext)
+      expect(await decryptSecret(s1, c1, 'u1')).toBe(plaintext)
       if (s2 !== s1)
-        await expect(decryptSecret(s2, c1)).rejects.toThrow()
+        await expect(decryptSecret(s2, c1, 'u1')).rejects.toThrow()
     }), { numRuns: 20 })
   })
 })
@@ -550,7 +550,7 @@ describe('passkey challenges are single-use under concurrency, UV is required by
     const pm = createPasskeyManager({
       store,
       sessions: makeSessionManager(store),
-      secret: () => TEST_SECRET,
+      secrets: () => [TEST_SECRET],
       challengeCookieName: 'pk_chal',
       getSite: () => TEST_ORIGIN,
       isSecureCookie: () => false,
@@ -596,7 +596,7 @@ describe('passkey challenges are single-use under concurrency, UV is required by
           const pm = createPasskeyManager({
             store,
             sessions: makeSessionManager(store),
-            secret: () => TEST_SECRET,
+            secrets: () => [TEST_SECRET],
             challengeCookieName: 'pk_chal',
             getSite: () => TEST_ORIGIN,
             isSecureCookie: () => false,
@@ -669,7 +669,7 @@ describe('passkey challenges are single-use under concurrency, UV is required by
             const pm = createPasskeyManager({
               store,
               sessions: makeSessionManager(store),
-              secret: () => TEST_SECRET,
+              secrets: () => [TEST_SECRET],
               challengeCookieName: 'pk_chal',
               getSite: () => TEST_ORIGIN,
               isSecureCookie: () => false,
@@ -733,7 +733,7 @@ describe('passkey challenges are single-use under concurrency, UV is required by
     const pm = createPasskeyManager({
       store,
       sessions: makeSessionManager(store),
-      secret: () => TEST_SECRET,
+      secrets: () => [TEST_SECRET],
       challengeCookieName: 'pk_chal',
       getSite: () => TEST_ORIGIN,
       isSecureCookie: () => false,
@@ -797,7 +797,7 @@ describe('passkey challenges are single-use under concurrency, UV is required by
         const pm = createPasskeyManager({
           store,
           sessions: makeSessionManager(store),
-          secret: () => TEST_SECRET,
+          secrets: () => [TEST_SECRET],
           challengeCookieName: 'pk_chal',
           getSite: () => TEST_ORIGIN,
           isSecureCookie: () => false,
@@ -896,7 +896,7 @@ describe('TOTP step advancement is atomic under concurrency and recovery codes a
           const makeMgr = (secret: string) => createTotpManager({
             store,
             sessions: makeSessionManager(store),
-            secret: () => secret,
+            secrets: () => [secret],
             twoFactorCookieName: '2fa',
             getDefaultIssuer: () => 'Test',
             isSecureCookie: () => false,
@@ -931,7 +931,7 @@ describe('TOTP step advancement is atomic under concurrency and recovery codes a
 
           // Keyed recovery code hash depends on the app secret: re-encrypt the TOTP record under s2 while keeping TEST_SECRET's recovery code hashes.
           const totpRec = (await store.getTotp!('u1'))!
-          await store.setTotp!({ ...totpRec, encryptedSecret: await encryptSecret(s2, secret) })
+          await store.setTotp!({ ...totpRec, encryptedSecret: await encryptSecret(s2, secret, 'u1') })
           expect((await wrongSecretMgr.verifyTotp('u1', recoveryCodes[1]!)).valid).toBe(false)
         }
         finally {

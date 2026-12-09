@@ -78,8 +78,8 @@ export interface AssertionVerifyInput {
 export interface PasskeyManagerDeps<TUser extends AuthUser = AuthUser> {
   store: AuthStore<TUser>
   sessions: SessionManager<TUser>
-  /** The app's signing secret, resolved at first use. */
-  secret: () => string
+  /** The app's signing secrets, current first, resolved at first use. */
+  secrets: () => readonly string[]
   challengeCookieName: string
   getSite: () => string | undefined
   options?: PasskeyOptions | undefined
@@ -320,7 +320,7 @@ function decoyCredentialId(secret: string, email: string, index = 0): string {
 }
 
 export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: PasskeyManagerDeps<TUser>): PasskeyManager {
-  const { store, sessions, secret, challengeCookieName, getSite, options, isSecureCookie } = deps
+  const { store, sessions, secrets, challengeCookieName, getSite, options, isSecureCookie } = deps
   const challengeCookie = createScopedCookie(challengeCookieName, isSecureCookie)
   const userVerificationFor = (purpose: 'register' | 'login' | '2fa'): PasskeyUserVerification =>
     options?.userVerification ?? (purpose === '2fa' ? 'preferred' : 'required')
@@ -347,7 +347,7 @@ export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: Pa
       ...(userId !== undefined ? { userId } : {}),
       exp,
     }
-    challengeCookie.set(ctx, signJson(secret(), 'webauthn', payload), Math.floor(CHALLENGE_TTL_MS / 1000))
+    challengeCookie.set(ctx, signJson(secrets()[0]!, 'webauthn', payload), Math.floor(CHALLENGE_TTL_MS / 1000))
     return challenge
   }
 
@@ -356,7 +356,7 @@ export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: Pa
     challengeCookie.clear(ctx)
     if (!raw)
       throw passkeyError(400, 'Missing passkey challenge')
-    const payload = verifyJson<ChallengeCookiePayload>(secret(), 'webauthn', raw)
+    const payload = verifyJson<ChallengeCookiePayload>(secrets(), 'webauthn', raw)
     const now = Date.now()
     if (!payload || payload.exp <= now || payload.purpose !== purpose)
       throw passkeyError(400, 'Invalid or expired passkey challenge')
@@ -436,7 +436,7 @@ export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: Pa
         const list = user ? await sessions.observeAsync(ps.listPasskeys(user.id)) : []
         const ids = list.map(p => p.id)
         for (let index = 0; ids.length < LOGIN_ENTRIES; index++)
-          ids.push(decoyCredentialId(secret(), opts.email, index))
+          ids.push(decoyCredentialId(secrets()[0]!, opts.email, index))
         allowCredentials = ids.map(id => ({ type: 'public-key', id }))
       }
 

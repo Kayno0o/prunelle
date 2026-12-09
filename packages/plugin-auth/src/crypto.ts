@@ -51,31 +51,58 @@ async function deriveAesKey(masterSecret: string): Promise<CryptoKey> {
   )
 }
 
-export async function encryptSecret(masterSecret: string, plaintext: string): Promise<string> {
+// Names the secret a ciphertext was made under, without revealing it, so a rotation finds the right key.
+function keyId(masterSecret: string): string {
+  return sha256Hex(`prunelle-auth-key-id:${masterSecret}`).slice(0, 8)
+}
+
+/** `v2.<key id>.<iv>.<ciphertext>`: the user id is the AES-GCM additional data, so a ciphertext copied to another user's row does not open. */
+export async function encryptSecret(masterSecret: string, plaintext: string, userId: string): Promise<string> {
   const key = await deriveAesKey(masterSecret)
   const iv = new Uint8Array(12)
   crypto.getRandomValues(iv)
   const ct = await crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv },
+    { name: 'AES-GCM', iv, additionalData: UTF8_ENCODER.encode(userId) },
     key,
     UTF8_ENCODER.encode(plaintext),
   )
-  return `v1.${toBase64Url(iv)}.${toBase64Url(new Uint8Array(ct))}`
+  return `v2.${keyId(masterSecret)}.${toBase64Url(iv)}.${toBase64Url(new Uint8Array(ct))}`
 }
 
-export async function decryptSecret(masterSecret: string, encoded: string): Promise<string> {
+/** The plaintext of `encoded` under whichever of `masterSecrets` made it (the key id names it; a 0.11 `v1` value has none, so each is tried). */
+export async function decryptSecret(masterSecrets: string | readonly string[], encoded: string, userId: string): Promise<string> {
+  const secrets = typeof masterSecrets === 'string' ? [masterSecrets] : masterSecrets
   const parts = encoded.split('.')
+  if (parts[0] === 'v2' && parts.length === 4 && parts[1] && parts[2] && parts[3]) {
+    const master = secrets.find(candidate => keyId(candidate) === parts[1])
+    if (master === undefined)
+      throw new Error(`prunelle: a TOTP seed was encrypted under a secret that is no longer in \`secret\` (key ${parts[1]}): add the old secret after the current one, or to AUTH_SECRET_PREVIOUS, until its users have signed in once`)
+    return UTF8_DECODER.decode(await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: new Uint8Array(fromBase64Url(parts[2])), additionalData: UTF8_ENCODER.encode(userId) },
+      await deriveAesKey(master),
+      new Uint8Array(fromBase64Url(parts[3])),
+    ))
+  }
   if (parts.length !== 3 || parts[0] !== 'v1' || !parts[1] || !parts[2])
     throw new Error('prunelle: invalid encrypted secret format')
-  const key = await deriveAesKey(masterSecret)
-  const iv = fromBase64Url(parts[1])
-  const ct = fromBase64Url(parts[2])
-  const plain = await crypto.subtle.decrypt(
-    { name: 'AES-GCM', iv: new Uint8Array(iv) },
-    key,
-    new Uint8Array(ct),
-  )
-  return UTF8_DECODER.decode(plain)
+  for (const master of secrets) {
+    try {
+      return UTF8_DECODER.decode(await crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: new Uint8Array(fromBase64Url(parts[1])) },
+        await deriveAesKey(master),
+        new Uint8Array(fromBase64Url(parts[2])),
+      ))
+    }
+    catch {
+      continue
+    }
+  }
+  throw new Error('prunelle: a TOTP seed stored by 0.11 opens under none of `secret`: add the secret it was made under after the current one, or to AUTH_SECRET_PREVIOUS')
+}
+
+/** Whether `encoded` was not made under `masterSecret` with the user bound in, so its next use should write it again. */
+export function needsReencryption(masterSecret: string, encoded: string): boolean {
+  return !encoded.startsWith(`v2.${keyId(masterSecret)}.`)
 }
 
 export function pkceChallenge(verifier: string): string {
@@ -94,8 +121,13 @@ export function signJson(secret: string, purpose: SignedPurpose, payload: unknow
 }
 
 /** The value a `signJson` token for `purpose` carries, or undefined when its signature does not match. */
-export function verifyJson<T>(secret: string, purpose: SignedPurpose, token: string): T | undefined {
-  const encoded = verifyPayload(`auth-${purpose}`, token, secret)
+export function verifyJson<T>(secrets: string | readonly string[], purpose: SignedPurpose, token: string): T | undefined {
+  let encoded: string | undefined
+  for (const secret of typeof secrets === 'string' ? [secrets] : secrets) {
+    encoded = verifyPayload(`auth-${purpose}`, token, secret)
+    if (encoded !== undefined)
+      break
+  }
   if (encoded === undefined)
     return undefined
   try {

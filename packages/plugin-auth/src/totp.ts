@@ -5,7 +5,7 @@ import type { RequestContext } from 'prunelle/server'
 import type { SessionManager } from './session'
 import type { AuthStore, AuthUser, RecoveryCodeRecord } from './store'
 import { safeEqual, wantsJson } from 'prunelle/server'
-import { decryptSecret, encryptSecret, randomToken, sha256Hex, signJson, verifyJson } from './crypto'
+import { decryptSecret, encryptSecret, needsReencryption, randomToken, sha256Hex, signJson, verifyJson } from './crypto'
 import { createScopedCookie } from './session-cookie'
 import { createKeyedLock } from './store-ext'
 
@@ -153,8 +153,8 @@ function generateRecoveryCodeBatch(userId: string, secret: string): { plain: str
 export interface TotpManagerDeps<TUser extends AuthUser = AuthUser> {
   store: AuthStore<TUser>
   sessions: SessionManager<TUser>
-  /** The app's signing secret, resolved at first use. */
-  secret: () => string
+  /** The app's secrets, current first, resolved at first use: the current one makes, each one opens what it made. */
+  secrets: () => readonly string[]
   twoFactorCookieName: string
   getDefaultIssuer: () => string
   isSecureCookie: (ctx: RequestContext) => boolean
@@ -205,7 +205,7 @@ export function respondTwoFactorChallenge(
 }
 
 function createPendingCookieHelpers(
-  secret: () => string,
+  secrets: () => readonly string[],
   twoFactorCookieName: string,
   isSecureCookie: (ctx: RequestContext) => boolean,
 ): Pick<TotpManager, 'issuePendingCookie' | 'readPendingCookie' | 'clearPendingCookie'> {
@@ -218,14 +218,14 @@ function createPendingCookieHelpers(
         methods,
         exp: Date.now() + PENDING_2FA_TTL_MS,
       }
-      cookie.set(ctx, signJson(secret(), '2fa', payload), Math.floor(PENDING_2FA_TTL_MS / 1000))
+      cookie.set(ctx, signJson(secrets()[0]!, '2fa', payload), Math.floor(PENDING_2FA_TTL_MS / 1000))
     },
 
     readPendingCookie(ctx) {
       const raw = cookie.read(ctx)
       if (!raw)
         return undefined
-      const parsed = verifyJson<PendingTwoFactor>(secret(), '2fa', raw)
+      const parsed = verifyJson<PendingTwoFactor>(secrets(), '2fa', raw)
       if (!parsed || parsed.exp <= Date.now() || !parsed.userId)
         return undefined
       return parsed
@@ -238,7 +238,7 @@ function createPendingCookieHelpers(
 }
 
 export function createTotpManager<TUser extends AuthUser = AuthUser>(deps: TotpManagerDeps<TUser>): TotpManager {
-  const { store, sessions, secret, twoFactorCookieName, getDefaultIssuer, isSecureCookie, totpEnabled, passkeysEnabled } = deps
+  const { store, sessions, secrets, twoFactorCookieName, getDefaultIssuer, isSecureCookie, totpEnabled, passkeysEnabled } = deps
   const withUserLock = createKeyedLock()
 
   async function tryConsumeRecoveryCode(userId: string, rawCode: string): Promise<boolean> {
@@ -248,8 +248,8 @@ export function createTotpManager<TUser extends AuthUser = AuthUser>(deps: TotpM
       return false
     const records = await sessions.observeAsync(ts.listRecoveryCodes(userId))
     for (const rec of records) {
-      const candidate = recoveryCodeHash(secret(), rec.salt, normalized)
-      if (safeEqual(candidate, rec.codeHash)) {
+      // A code made before a rotation is keyed with a retired secret, so each one is tried.
+      if (secrets().some(secret => safeEqual(recoveryCodeHash(secret, rec.salt, normalized), rec.codeHash))) {
         const consumed = await sessions.observeAsync(ts.consumeRecoveryCode(rec.id))
         if (consumed)
           return true
@@ -274,16 +274,35 @@ export function createTotpManager<TUser extends AuthUser = AuthUser>(deps: TotpM
     })
   }
 
+  // A seed made under a retired secret, or by 0.11 without the user bound in, is written again under the current one the first time it is used; a failure leaves it as it was, still readable.
+  async function reencryptSeed(ts: ReturnType<typeof requireTotpStore>, userId: string, stored: string, plainSecret: string): Promise<void> {
+    if (!needsReencryption(secrets()[0]!, stored))
+      return
+    try {
+      const encryptedSecret = await encryptSecret(secrets()[0]!, plainSecret, userId)
+      await withUserLock(userId, async () => {
+        const latest = await sessions.observeAsync(ts.getTotp(userId))
+        if (latest?.encryptedSecret === stored)
+          await sessions.observeAsync(ts.setTotp({ ...latest, encryptedSecret, updatedAt: Date.now() }))
+      })
+    }
+    catch (err) {
+      console.error('[prunelle/auth] could not write a TOTP seed again under the current secret:', err)
+    }
+  }
+
   async function verifyTotp(userId: string, code: string): Promise<{ valid: boolean, method?: 'totp' | 'recovery' | undefined }> {
     const ts = requireTotpStore(store)
     const record = await sessions.observeAsync(ts.getTotp(userId))
     if (!record || !record.enabled)
       return { valid: false }
 
-    const plainSecret = await decryptSecret(secret(), record.encryptedSecret)
+    const plainSecret = await decryptSecret(secrets(), record.encryptedSecret, userId)
     const matchedStep = matchTotpStep(plainSecret, code, Date.now(), record.lastUsedStep)
     if (matchedStep !== undefined) {
       const claimed = await claimTotpStep(userId, record.encryptedSecret, matchedStep)
+      if (claimed)
+        await reencryptSeed(ts, userId, record.encryptedSecret, plainSecret)
       return claimed ? { valid: true, method: 'totp' } : { valid: false }
     }
 
@@ -304,7 +323,7 @@ export function createTotpManager<TUser extends AuthUser = AuthUser>(deps: TotpM
         throw new Error('prunelle: TOTP is already enabled for this account')
 
       const base32Secret = generateTotpSecret()
-      const encryptedSecret = await encryptSecret(secret(), base32Secret)
+      const encryptedSecret = await encryptSecret(secrets()[0]!, base32Secret, userId)
       const now = Date.now()
       await sessions.observeAsync(ts.setTotp({
         userId,
@@ -328,12 +347,12 @@ export function createTotpManager<TUser extends AuthUser = AuthUser>(deps: TotpM
       if (record.enabled)
         throw new Error('prunelle: TOTP is already enabled for this account')
 
-      const plainSecret = await decryptSecret(secret(), record.encryptedSecret)
+      const plainSecret = await decryptSecret(secrets(), record.encryptedSecret, userId)
       const matchedStep = matchTotpStep(plainSecret, code, Date.now())
       if (matchedStep === undefined)
         throw new Error('prunelle: invalid TOTP verification code')
 
-      const { plain, records } = generateRecoveryCodeBatch(userId, secret())
+      const { plain, records } = generateRecoveryCodeBatch(userId, secrets()[0]!)
       const confirmed = { ...record, enabled: true, lastUsedStep: matchedStep, updatedAt: Date.now() }
       if (store.enableTotp) {
         await sessions.observeAsync(store.enableTotp(confirmed, records))
@@ -365,7 +384,7 @@ export function createTotpManager<TUser extends AuthUser = AuthUser>(deps: TotpM
       const record = await sessions.observeAsync(ts.getTotp(userId))
       if (!record || !record.enabled)
         throw new Error('prunelle: TOTP is not enabled for this account')
-      const { plain, records } = generateRecoveryCodeBatch(userId, secret())
+      const { plain, records } = generateRecoveryCodeBatch(userId, secrets()[0]!)
       await sessions.observeAsync(ts.setRecoveryCodes(userId, records))
       return plain
     },
@@ -385,6 +404,6 @@ export function createTotpManager<TUser extends AuthUser = AuthUser>(deps: TotpM
       return methods
     },
 
-    ...createPendingCookieHelpers(secret, twoFactorCookieName, isSecureCookie),
+    ...createPendingCookieHelpers(secrets, twoFactorCookieName, isSecureCookie),
   }
 }

@@ -88,7 +88,7 @@ describe('@prunellejs/auth — TOTP Second Factor & Recovery Codes (#16)', () =>
         const storedTotp = await store.getTotp!(user.id)
         expect(storedTotp).toBeDefined()
         expect(storedTotp!.enabled).toBe(false)
-        expect(storedTotp!.encryptedSecret.startsWith('v1.')).toBe(true)
+        expect(storedTotp!.encryptedSecret.startsWith('v2.')).toBe(true)
         expect(storedTotp!.encryptedSecret).not.toContain(setupJson.secret)
         if (db) {
           const row = db.query<{ encrypted_secret: string }, [string]>('SELECT encrypted_secret FROM prunelle_auth_totp WHERE user_id = ?').get(user.id)

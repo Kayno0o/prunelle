@@ -40,7 +40,7 @@ export interface AuthWiring<TUser extends AuthUser> {
   orgsEnabled: boolean
   account: AccountService<TUser>
   providers: OAuthRouteDeps<TUser>['providers']
-  secret: OAuthRouteDeps<TUser>['secret']
+  secrets: OAuthRouteDeps<TUser>['secrets']
   site: string | undefined
   oauthCookieName: string
   twoFactorRedirect: string
@@ -115,7 +115,7 @@ export function registerServerRoutes<TUser extends AuthUser>(api: ServerPluginAP
     route: (method, path, handler) => api.route(method, path, handler),
     store,
     providers: w.providers,
-    secret: w.secret,
+    secrets: w.secrets,
     site: w.site,
     basePath,
     stateCookieName: w.oauthCookieName,

@@ -27,7 +27,7 @@ import type {
 } from './store'
 import type { TotpOptions } from './totp'
 import { definePlugin, USER_DATA_SERVICE } from 'prunelle/config'
-import { deriveKey, isHttpsRequest, nodeEnv, SHARED_STORE, startSecret } from 'prunelle/server'
+import { isHttpsRequest, nodeEnv, SHARED_STORE } from 'prunelle/server'
 import { unverifiedClaimer } from './claim'
 import { authCookieList } from './cookie-list'
 import { authProcessingList } from './processing-list'
@@ -41,6 +41,7 @@ import { createInactivityPurge, inactivityPeriod, inactivityProblems, warnIfAcco
 import { createPasskeyManager } from './passkeys'
 import { createPasswordService } from './password'
 import { holdsRole, roleGrants } from './roles'
+import { configuredSecrets, lazySecrets, secretProblem } from './secrets'
 import { SPA_SKIP_PATHS_SERVICE, spaSkipPaths } from './spa-skip'
 import { authFormMessages, readFormMessage } from './form-messages'
 
@@ -120,7 +121,6 @@ export { buildOtpauthUrl, generateTotpCode, generateTotpSecret } from './totp'
 export type { TotpOptions, TwoFactorMethod } from './totp'
 
 const DEFAULT_PRUNE_INTERVAL_MS = 15 * 60 * 1000
-const MIN_PROD_SECRET_BYTES = 32
 const DEFAULT_MAX_PASSWORD_LENGTH = 1024
 
 
@@ -168,11 +168,12 @@ export interface AuthOptions<TUser extends AuthUser = AuthUser> {
   /** Default custom fields merged into users created by signup, magic-link, or OAuth flows. */
   defaultUserFields?: Omit<TUser, keyof AuthUser> | (() => Omit<TUser, keyof AuthUser>) | undefined
   /**
-   * Secret used to sign short-lived OAuth state/PKCE cookies.
+   * Secret used to sign short-lived OAuth state/PKCE cookies, encrypt TOTP seeds and key recovery code hashes.
    * Defaults to `AUTH_SECRET` env, or a random per-process key in development.
    * In `NODE_ENV=production`, a non-empty secret of at least 32 UTF-8 bytes is required.
+   * A list rotates it: the current secret first, then the ones it replaces, which still open what they made (`AUTH_SECRET_PREVIOUS`, comma separated, adds to it). A TOTP seed is written again under the current one when it is used.
    */
-  secret?: string | undefined
+  secret?: string | readonly string[] | undefined
   /** Route prefix (default: '/auth'). */
   basePath?: string | undefined
   /** Session cookie name (default: 'pru_session'). Over https the cookie is sent as `__Host-<name>`. */
@@ -402,38 +403,6 @@ function isSecureRequest(ctx: RequestContext, trustProxy: Parameters<typeof isHt
   return ctx.url.protocol === 'https:' || isHttpsRequest(ctx.request, trustProxy) || httpsSite
 }
 
-function configuredSecret(optionSecret: string | undefined): string | undefined {
-  const envSecret = process.env.AUTH_SECRET
-  return optionSecret ?? (envSecret !== undefined && envSecret.trim().length > 0 ? envSecret : undefined)
-}
-
-// What production refuses in a secret; anywhere else a missing one is a key made at start.
-function secretProblem(configured: string | undefined): string | undefined {
-  if (configured === undefined)
-    return `no \`secret\`, so TOTP seeds are encrypted, and the two-factor, passkey and OAuth cookies signed, with a key made at each start, and after a restart no one with two-factor sign-in can sign in: set \`AUTH_SECRET\` to ${MIN_PROD_SECRET_BYTES} random bytes or more (\`openssl rand -base64 32\`), or pass \`secret\` to \`createAuth()\`.`
-  const bytes = Buffer.byteLength(configured, 'utf8')
-  return bytes < MIN_PROD_SECRET_BYTES ? `\`secret\` is ${bytes} bytes, too short to resist guessing: give it ${MIN_PROD_SECRET_BYTES} random bytes or more (\`openssl rand -base64 32\`).` : undefined
-}
-
-// The secret, resolved at first use rather than when prunelle.config.ts imports the app's auth: a build signs nothing, and a production start refuses a missing one through `requires`.
-function lazySecret(optionSecret: string | undefined): () => string {
-  if (optionSecret !== undefined && optionSecret.trim().length === 0)
-    throw new Error('prunelle: @prunellejs/auth `secret` is empty: give it 32 random bytes or more, or leave it out and set `AUTH_SECRET`.')
-  let resolved: string | undefined
-  return () => {
-    if (resolved !== undefined)
-      return resolved
-    const configured = configuredSecret(optionSecret)
-    const problem = nodeEnv() === 'production' ? secretProblem(configured) : undefined
-    if (problem !== undefined)
-      throw new Error(`prunelle: @prunellejs/auth: ${problem}`)
-    // startSecret() outlives a config reload in `prunelle dev` and is shared by the workers of one start, so a seed or cookie made before still checks.
-    resolved = configured ?? deriveKey('auth-secret', startSecret()).toString('hex')
-    return resolved
-  }
-}
-
-
 function pruneStore<TUser extends AuthUser>(store: AuthStore<TUser>, options: PruneOptions | undefined, sessions: SessionManager<TUser>): void {
   try {
     void Promise.resolve(store.pruneExpired?.(options)).catch(reportSessionFailure('could not prune expired sessions and tokens'))
@@ -498,7 +467,7 @@ function buildAuthServices<TUser extends AuthUser>(cfg: {
   options: AuthOptions<TUser>
   store: AuthStore<TUser>
   sessions: SessionManager<TUser>
-  secret: () => string
+  secrets: () => readonly string[]
   basePath: string
   cookieName: string
   defaultRedirect: string
@@ -511,7 +480,7 @@ function buildAuthServices<TUser extends AuthUser>(cfg: {
   getSite: () => string | undefined
   isSecureCookie: (ctx: RequestContext) => boolean
 }) {
-  const { options, store, sessions, secret, basePath, cookieName, defaultRedirect, tokenTtlMs, minPasswordLength, maxPasswordLength, requireEmailVerification, period, deliverMail, getSite, isSecureCookie } = cfg
+  const { options, store, sessions, secrets, basePath, cookieName, defaultRedirect, tokenTtlMs, minPasswordLength, maxPasswordLength, requireEmailVerification, period, deliverMail, getSite, isSecureCookie } = cfg
   const totpEnabled = options.totp !== undefined && options.totp !== false
   const totpOptions = typeof options.totp === 'object' ? options.totp : undefined
   const passkeysEnabled = options.passkeys !== undefined && options.passkeys !== false
@@ -522,7 +491,7 @@ function buildAuthServices<TUser extends AuthUser>(cfg: {
   const totp = createTotpManager({
     store,
     sessions,
-    secret,
+    secrets,
     twoFactorCookieName: `${cookieName}_2fa`,
     getDefaultIssuer: () => {
       const site = getSite()
@@ -543,7 +512,7 @@ function buildAuthServices<TUser extends AuthUser>(cfg: {
       return site === undefined ? undefined : new URL(defaultRedirect, site).href
     },
   })
-  const passkeys = createPasskeyManager({ store, sessions, secret, challengeCookieName: `${cookieName}_webauthn`, getSite, options: passkeyOptions, isSecureCookie })
+  const passkeys = createPasskeyManager({ store, sessions, secrets, challengeCookieName: `${cookieName}_webauthn`, getSite, options: passkeyOptions, isSecureCookie })
   const orgs = createOrgManager({
     store,
     sessions,
@@ -560,7 +529,7 @@ function buildAuthServices<TUser extends AuthUser>(cfg: {
 }
 
 export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptions<TUser> = {}): Auth<TUser> {
-  const secret = lazySecret(options.secret)
+  const secrets = lazySecrets(options.secret)
   const deferred = options.store === undefined ? deferredAuthStore<TUser>() : undefined
   const store = options.store ?? deferred!.store
   const basePath = (options.basePath ?? '/auth').replace(/\/$/, '')
@@ -597,7 +566,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
 
   const sessions = createSessionManager({ store, cookieName, ...sessionConfig(options), getTrustProxy: () => trustProxy, isSecureCookie })
   const { totpEnabled, passkeysEnabled, orgsEnabled, twoFactorRedirect, totp, account, inactivity, passkeys, orgs, links, password } = buildAuthServices({
-    options, store, sessions, secret, basePath, cookieName, defaultRedirect, tokenTtlMs, minPasswordLength, maxPasswordLength, requireEmailVerification, period, deliverMail, getSite: () => site, isSecureCookie,
+    options, store, sessions, secrets, basePath, cookieName, defaultRedirect, tokenTtlMs, minPasswordLength, maxPasswordLength, requireEmailVerification, period, deliverMail, getSite: () => site, isSecureCookie,
   })
   const { issueLink, sendVerificationEmail, sendMagicLink, consumeLink } = links
 
@@ -633,7 +602,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     // Its daily purge of inactive accounts runs on the scheduler `@prunellejs/jobs` provides.
     after: ['@prunellejs/jobs'],
     providesLocals: orgsEnabled ? ['user', 'session', 'org', 'orgMembership'] : ['user', 'session'],
-    requires: ctx => [storeProblem(options.store, ctx), requireEmailVerification && deliverMail === undefined ? NO_MAILER : undefined, secretProblem(configuredSecret(options.secret)), ...inactivityProblems(period, options.store, deliverMail !== undefined, site ?? ctx.site)].filter(line => line !== undefined),
+    requires: ctx => [storeProblem(options.store, ctx), requireEmailVerification && deliverMail === undefined ? NO_MAILER : undefined, secretProblem(configuredSecrets(options.secret)), ...inactivityProblems(period, options.store, deliverMail !== undefined, site ?? ctx.site)].filter(line => line !== undefined),
     check: authChecks(store, options.inactivity),
     ...authDeclarations(options, { cookieName, basePath, providers: [...providers.keys()], sendsMail: deliverMail !== undefined, requireEmailVerification, inactivity: period, hasTotp: totpEnabled, hasPasskeys: passkeysEnabled }),
     build: ctx => ctx.provide(SPA_SKIP_PATHS_SERVICE, spaSkipPaths(basePath)),
@@ -674,7 +643,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
 
       registerServerRoutes(api, {
         options, basePath, authRouteOpts, getTrustProxy: () => trustProxy, hasMailTransport: deliverMail !== undefined,
-        store, sessions, totp, passkeys, orgs, password, totpEnabled, passkeysEnabled, orgsEnabled, account, providers, secret, site, oauthCookieName,
+        store, sessions, totp, passkeys, orgs, password, totpEnabled, passkeysEnabled, orgsEnabled, account, providers, secrets, site, oauthCookieName,
         twoFactorRedirect, defaultRedirect, minPasswordLength, maxPasswordLength, messages, requireEmailVerification, isSecureCookie,
         mailedLinkOrigin, createUser, insertUser, claimUnverified, issueLink, consumeLink, sendMagicLink,
       })
