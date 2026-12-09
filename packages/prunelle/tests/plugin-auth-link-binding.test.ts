@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { createAuth } from '../../plugin-auth/src/index'
+import { createAuth, memoryAuthStore } from '../../plugin-auth/src/index'
 import type { AuthMailPayload } from '../../plugin-auth/src/index'
 import { testApp } from '../src/test/index'
 import { useTempFixtures } from './helpers/fixtures'
@@ -108,6 +108,72 @@ test('#535 a link made without a request, or by 0.11, has no browser to be bound
     const url = await auth.sendMagicLink('alice@example.com', 'http://localhost')
     const token = new URL(url).searchParams.get('token')!
     expect(hasSession(await app.post('/auth/magic-link/verify', { token }, JSON_HEADERS))).toBe(true)
+  }
+  finally {
+    await app.dispose()
+    auth.dispose()
+  }
+})
+
+test('#535 a spent link opened from another browser gets the plain page on GET and a 400 on POST', async () => {
+  const { auth, app, mails, linkPath, hasSession } = await setup()
+  try {
+    await app.post('/auth/magic-link', { email: 'alice@example.com' }, JSON_HEADERS)
+    const path = linkPath(mails.at(-1)!)
+    const token = new URL(`http://localhost${path}`).searchParams.get('token')!
+    expect(hasSession(await app.post('/auth/magic-link/verify', { token }, JSON_HEADERS))).toBe(true)
+    app.clearCookies()
+
+    const page = await (await app.get(path)).text()
+    expect(page).not.toContain('another browser')
+    expect(page).not.toContain('alice@example.com')
+    const spent = await app.post('/auth/magic-link/verify', { token }, JSON_HEADERS)
+    expect(spent.status).toBe(400)
+    expect(hasSession(spent)).toBe(false)
+  }
+  finally {
+    await app.dispose()
+    auth.dispose()
+  }
+})
+
+test('#535 an expired link opened from another browser gets the plain page on GET and a 400 on POST', async () => {
+  const mails: AuthMailPayload[] = []
+  const auth = createAuth({ secret: SECRET, site: 'http://localhost', tokenTtlSeconds: 1, rateLimit: false, sendMail: (mail) => { mails.push(mail) } })
+  const app = await testApp({ root: minimalApp(), plugins: [auth] })
+  try {
+    await auth.createUser({ email: 'alice@example.com', password: PASSWORD, emailVerified: true })
+    await app.post('/auth/magic-link', { email: 'alice@example.com' }, JSON_HEADERS)
+    const url = new URL(mails.at(-1)!.url)
+    const path = `${url.pathname}${url.search}`
+    app.clearCookies()
+    await Bun.sleep(1_100)
+
+    const page = await (await app.get(path)).text()
+    expect(page).not.toContain('another browser')
+    expect((await app.post('/auth/magic-link/verify', { token: url.searchParams.get('token')! }, JSON_HEADERS)).status).toBe(400)
+  }
+  finally {
+    await app.dispose()
+    auth.dispose()
+  }
+})
+
+test('#535 a store without hasToken still shows the other-browser page, for any link', async () => {
+  const mails: AuthMailPayload[] = []
+  const store = memoryAuthStore()
+  delete store.hasToken
+  const auth = createAuth({ secret: SECRET, site: 'http://localhost', store, rateLimit: false, sendMail: (mail) => { mails.push(mail) } })
+  const app = await testApp({ root: minimalApp(), plugins: [auth] })
+  try {
+    await auth.createUser({ email: 'alice@example.com', password: PASSWORD, emailVerified: true })
+    await app.post('/auth/magic-link', { email: 'alice@example.com' }, JSON_HEADERS)
+    const url = new URL(mails.at(-1)!.url)
+    const path = `${url.pathname}${url.search}`
+    app.clearCookies()
+    expect(await (await app.get(path)).text()).toContain('another browser')
+    await app.post('/auth/magic-link/verify', { token: url.searchParams.get('token')!, confirm: 'other-browser' }, JSON_HEADERS)
+    expect(await (await app.get(path)).text()).toContain('another browser')
   }
   finally {
     await app.dispose()
