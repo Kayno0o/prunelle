@@ -92,7 +92,7 @@ function seedUser(store: AuthStore, id: string, email: string, extra?: Partial<A
 
 // Wraps a built-in store so every method returns a Promise, and optionally drops optional atomic methods to exercise fallback locks.
 function wrapAsyncStore(inner: AuthStore, dropAtomic = false): AuthStore {
-  const omit = new Set(dropAtomic ? ['advanceTotpStep', 'removeOrgMemberIfNotLastOwner', 'updateOrgMemberRoleIfNotLastOwner'] : [])
+  const omit = new Set(dropAtomic ? ['advanceTotpStep', 'advancePasskeyUsage', 'removeOrgMemberIfNotLastOwner', 'updateOrgMemberRoleIfNotLastOwner', 'deleteUserIfNotLastOwner'] : [])
   const out: Record<string, unknown> = {}
   for (const key of Object.keys(inner) as Array<keyof AuthStore>) {
     if (omit.has(key))
@@ -158,8 +158,8 @@ function encodeCanonicalDer(r: Uint8Array, s: Uint8Array): Uint8Array {
 
 interface TestAuthenticator {
   credentialId: string
-  createRegistration(challenge: string, signCount: number, uv: boolean): { id: string, rawId: string, response: { clientDataJSON: string, attestationObject: string } }
-  createAssertion(challenge: string, signCount: number, uv?: boolean): Promise<{ id: string, rawId: string, response: { clientDataJSON: string, authenticatorData: string, signature: string } }>
+  createRegistration(challenge: string, signCount: number, uv: boolean, clientDataExtra?: Record<string, unknown>): { id: string, rawId: string, response: { clientDataJSON: string, attestationObject: string } }
+  createAssertion(challenge: string, signCount: number, uv?: boolean, clientDataExtra?: Record<string, unknown>): Promise<{ id: string, rawId: string, response: { clientDataJSON: string, authenticatorData: string, signature: string } }>
 }
 
 async function createTestAuthenticator(): Promise<TestAuthenticator> {
@@ -178,8 +178,8 @@ async function createTestAuthenticator(): Promise<TestAuthenticator> {
 
   return {
     credentialId,
-    createRegistration(challenge, signCount, uv) {
-      const clientData = new TextEncoder().encode(JSON.stringify({ type: 'webauthn.create', challenge, origin: TEST_ORIGIN }))
+    createRegistration(challenge, signCount, uv, clientDataExtra) {
+      const clientData = new TextEncoder().encode(JSON.stringify({ type: 'webauthn.create', challenge, origin: TEST_ORIGIN, ...clientDataExtra }))
       const counter = new Uint8Array(4)
       new DataView(counter.buffer).setUint32(0, signCount, false)
       const credLen = new Uint8Array(2)
@@ -196,8 +196,8 @@ async function createTestAuthenticator(): Promise<TestAuthenticator> {
         response: { clientDataJSON: toBase64Url(clientData), attestationObject: toBase64Url(attestation) },
       }
     },
-    async createAssertion(challenge, signCount, uv = true) {
-      const clientData = new TextEncoder().encode(JSON.stringify({ type: 'webauthn.get', challenge, origin: TEST_ORIGIN }))
+    async createAssertion(challenge, signCount, uv = true, clientDataExtra) {
+      const clientData = new TextEncoder().encode(JSON.stringify({ type: 'webauthn.get', challenge, origin: TEST_ORIGIN, ...clientDataExtra }))
       const counter = new Uint8Array(4)
       new DataView(counter.buffer).setUint32(0, signCount, false)
       const authData = concatBytes(rpIdHash, new Uint8Array([uv ? 0x05 : 0x01]), counter)
@@ -515,28 +515,27 @@ describe('DER ECDSA and WebAuthn CBOR/COSE/authData parsers reject every non-can
       expect(() => parseAuthenticatorData(hugeCredId)).toThrow(/credential ID length/)
     }), { numRuns: 30 })
 
-    // 4. Off-curve P-256 point: y^2 != x^3 - 3x + b (mod p)
+    // 4. Off-curve P-256 point: y^2 != x^3 - 3x + b (mod p) — rejected in JS before BoringSSL so CryptoHasher stays clean (#523)
     const p256P = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFFn
     const p256B = 0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604Bn
+    const zero32 = new Uint8Array(32)
+    const max32 = new Uint8Array(32).fill(0xFF) // >= P256_P (out of field range)
+    for (const [xb, yb] of [[zero32, zero32], [max32, zero32], [zero32, max32]] as const) {
+      expect(() => coseKeyToJwk(new Map<unknown, unknown>([[1, 2], [3, COSE_ALG_ES256], [-1, 1], [-2, xb], [-3, yb]]))).toThrow()
+      await expect(importPasskeyKey({ kty: 'EC', crv: 'P-256', x: toBase64Url(xb), y: toBase64Url(yb), ext: true }, COSE_ALG_ES256)).rejects.toThrow()
+      expect(new Bun.CryptoHasher('sha256', 'key').update('hello').digest('hex')).toHaveLength(64)
+    }
     await fc.assert(fc.asyncProperty(fc.uint8Array({ minLength: 32, maxLength: 32 }), fc.uint8Array({ minLength: 32, maxLength: 32 }), async (xb, yb) => {
-      const x = BigInt(`0x${Buffer.from(xb).toString('hex')}`) % p256P
-      const y = BigInt(`0x${Buffer.from(yb).toString('hex')}`) % p256P
+      const x = BigInt(`0x${Buffer.from(xb).toString('hex')}`)
+      const y = BigInt(`0x${Buffer.from(yb).toString('hex')}`)
+      const inField = x < p256P && y < p256P
       const lhs = (y * y) % p256P
-      const rhs = (((x * x) % p256P) * x - 3n * x + p256B + 3n * p256P) % p256P
-      fc.pre(lhs !== rhs)
+      const rhs = ((((x * x) % p256P) * x - 3n * x + p256B) % p256P + p256P) % p256P
+      fc.pre(!inField || lhs !== rhs)
       const jwk: JsonWebKey = { kty: 'EC', crv: 'P-256', x: toBase64Url(xb), y: toBase64Url(yb), ext: true }
-      try {
-        await expect(importPasskeyKey(jwk, COSE_ALG_ES256)).rejects.toThrow()
-      }
-      finally {
-        // Bun 1.4.5 leaves ERR_OSSL_EC_POINT_IS_NOT_ON_CURVE on BoringSSL's error queue after an off-curve JWK import; drain it so later HMAC calls stay clean.
-        try {
-          new Bun.CryptoHasher('sha256', 'drain').update('').digest()
-        }
-        catch (err) {
-          void err
-        }
-      }
+      await expect(importPasskeyKey(jwk, COSE_ALG_ES256)).rejects.toThrow()
+      // Must NOT leave ERR_OSSL_EC_POINT_IS_NOT_ON_CURVE on BoringSSL's thread error queue.
+      expect(new Bun.CryptoHasher('sha256', 'key').update('hello').digest('hex')).toHaveLength(64)
     }), { numRuns: 20 })
   })
 })
@@ -721,6 +720,150 @@ describe('passkey challenges are single-use under concurrency, UV is required by
           }
         },
       ), { numRuns: 5 })
+    }
+  })
+
+  test('rejects crossOrigin: true and non-boolean crossOrigin on registration and assertion while allowing crossOrigin: false (#524)', async () => {
+    const authn = await createTestAuthenticator()
+    const store = memoryAuthStore()
+    seedUser(store, 'u1', 'alice@example.com')
+    const pm = createPasskeyManager({
+      store,
+      sessions: makeSessionManager(store),
+      secret: () => TEST_SECRET,
+      challengeCookieName: 'pk_chal',
+      getSite: () => TEST_ORIGIN,
+      isSecureCookie: () => false,
+    })
+
+    for (const badCrossOrigin of [true, 'false', 1, null]) {
+      const regOpt = makeCtx(TEST_ORIGIN)
+      const opts = await pm.createRegisterOptions(regOpt.ctx, { id: 'u1', email: 'alice@example.com' })
+      const regCtx = makeCtx(TEST_ORIGIN, { cookies: cookiePairFromStore(regOpt.cookieStore, 'pk_chal') })
+      try {
+        await pm.verifyRegistration(regCtx.ctx, 'u1', authn.createRegistration(opts.challenge as string, 1, true, { crossOrigin: badCrossOrigin }))
+        throw new Error('expected crossOrigin rejection')
+      }
+      catch (err) {
+        expect((err as PasskeyError).status).toBe(400)
+      }
+    }
+
+    // Explicit crossOrigin: false succeeds for registration.
+    const okRegOpt = makeCtx(TEST_ORIGIN)
+    const okRegOpts = await pm.createRegisterOptions(okRegOpt.ctx, { id: 'u1', email: 'alice@example.com' })
+    const okRegCtx = makeCtx(TEST_ORIGIN, { cookies: cookiePairFromStore(okRegOpt.cookieStore, 'pk_chal') })
+    await pm.verifyRegistration(okRegCtx.ctx, 'u1', authn.createRegistration(okRegOpts.challenge as string, 1, true, { crossOrigin: false }))
+
+    for (const badCrossOrigin of [true, 'false', 0, {}]) {
+      const opt = makeCtx(TEST_ORIGIN)
+      const aOpts = await pm.createAssertionOptions(opt.ctx, 'login', { email: 'alice@example.com' })
+      const assertion = await authn.createAssertion(aOpts.challenge as string, 2, true, { crossOrigin: badCrossOrigin })
+      const verifyCtx = makeCtx(TEST_ORIGIN, { cookies: cookiePairFromStore(opt.cookieStore, 'pk_chal') })
+      try {
+        await pm.verifyAssertion(verifyCtx.ctx, 'login', assertion)
+        throw new Error('expected crossOrigin rejection')
+      }
+      catch (err) {
+        expect((err as PasskeyError).status).toBe(400)
+      }
+    }
+
+    // Explicit crossOrigin: false succeeds for assertion.
+    const okOpt = makeCtx(TEST_ORIGIN)
+    const okOpts = await pm.createAssertionOptions(okOpt.ctx, 'login', { email: 'alice@example.com' })
+    const okAssertion = await authn.createAssertion(okOpts.challenge as string, 2, true, { crossOrigin: false })
+    const okVerifyCtx = makeCtx(TEST_ORIGIN, { cookies: cookiePairFromStore(okOpt.cookieStore, 'pk_chal') })
+    const res = await pm.verifyAssertion(okVerifyCtx.ctx, 'login', okAssertion)
+    expect(res.userId).toBe('u1')
+  })
+
+  test('concurrent assertions with equal or out-of-order signCount never replay or regress the stored counter (#524)', async () => {
+    const authn = await createTestAuthenticator()
+    const builders: Array<() => AuthStore> = [
+      () => memoryAuthStore(),
+      () => sqliteAuthStore(':memory:'),
+      () => wrapAsyncStore(memoryAuthStore(), true),
+    ]
+
+    for (const build of builders) {
+      const store = build()
+      try {
+        const now = Date.now()
+        await store.createUser({ id: 'u1', email: 'alice@example.com', roles: ['user'], emailVerified: true, createdAt: now, updatedAt: now })
+        const pm = createPasskeyManager({
+          store,
+          sessions: makeSessionManager(store),
+          secret: () => TEST_SECRET,
+          challengeCookieName: 'pk_chal',
+          getSite: () => TEST_ORIGIN,
+          isSecureCookie: () => false,
+        })
+
+        const regOpt = makeCtx(TEST_ORIGIN)
+        const rOpts = await pm.createRegisterOptions(regOpt.ctx, { id: 'u1', email: 'alice@example.com' })
+        await pm.verifyRegistration(
+          makeCtx(TEST_ORIGIN, { cookies: cookiePairFromStore(regOpt.cookieStore, 'pk_chal') }).ctx,
+          'u1',
+          authn.createRegistration(rOpts.challenge as string, 1, true),
+        )
+
+        const prepareAssertion = async (count: number) => {
+          const opt = makeCtx(TEST_ORIGIN)
+          const o = await pm.createAssertionOptions(opt.ctx, 'login', { email: 'alice@example.com' })
+          const cookie = cookiePairFromStore(opt.cookieStore, 'pk_chal')
+          const assertion = await authn.createAssertion(o.challenge as string, count, true)
+          return () => pm.verifyAssertion(makeCtx(TEST_ORIGIN, { cookies: cookie }).ctx, 'login', assertion)
+        }
+
+        // 1. Concurrent equal signCount (5 vs 5) with distinct challenges: at most 1 may succeed.
+        const [eqA, eqB, eqC] = await Promise.all([prepareAssertion(5), prepareAssertion(5), prepareAssertion(5)])
+        const eqResults = await Promise.allSettled([eqA(), eqB(), eqC()])
+        expect(eqResults.filter(r => r.status === 'fulfilled')).toHaveLength(1)
+        const eqRejected = eqResults.filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+        expect(eqRejected).toHaveLength(2)
+        for (const r of eqRejected)
+          expect((r.reason as PasskeyError).status).toBe(401)
+        expect((await store.getPasskey!(authn.credentialId))?.signCount).toBe(5)
+
+        // 2. Concurrent out-of-order signCount (20 vs 10): counter must end at 20, never regress to 10.
+        const [hi, lo] = await Promise.all([prepareAssertion(20), prepareAssertion(10)])
+        const race = await Promise.allSettled([hi(), lo()])
+        expect(race[0].status).toBe('fulfilled')
+        expect((await store.getPasskey!(authn.credentialId))?.signCount).toBe(20)
+        if (race[1].status === 'rejected')
+          expect((race[1].reason as PasskeyError).status).toBe(401)
+
+        // 3. Counter-less authenticator (signCount = 0 -> 0) stays allowed concurrently, then transitioning 0 -> 5 blocks 0.
+        const zeroAuthn = await createTestAuthenticator()
+        const zRegOpt = makeCtx(TEST_ORIGIN)
+        const zROpts = await pm.createRegisterOptions(zRegOpt.ctx, { id: 'u1', email: 'alice@example.com' })
+        await pm.verifyRegistration(
+          makeCtx(TEST_ORIGIN, { cookies: cookiePairFromStore(zRegOpt.cookieStore, 'pk_chal') }).ctx,
+          'u1',
+          zeroAuthn.createRegistration(zROpts.challenge as string, 0, true),
+        )
+        const prepareZero = async (count: number) => {
+          const opt = makeCtx(TEST_ORIGIN)
+          const o = await pm.createAssertionOptions(opt.ctx, 'login', { email: 'alice@example.com' })
+          const cookie = cookiePairFromStore(opt.cookieStore, 'pk_chal')
+          const assertion = await zeroAuthn.createAssertion(o.challenge as string, count, true)
+          return () => pm.verifyAssertion(makeCtx(TEST_ORIGIN, { cookies: cookie }).ctx, 'login', assertion)
+        }
+        const [z1, z2] = await Promise.all([prepareZero(0), prepareZero(0)])
+        const zRes = await Promise.allSettled([z1(), z2()])
+        expect(zRes.filter(r => r.status === 'fulfilled')).toHaveLength(2)
+        expect((await store.getPasskey!(zeroAuthn.credentialId))?.signCount).toBe(0)
+
+        const [zFive, zZero] = await Promise.all([prepareZero(5), prepareZero(0)])
+        const zMix = await Promise.allSettled([zFive(), zZero()])
+        expect(zMix[0].status).toBe('fulfilled')
+        expect((await store.getPasskey!(zeroAuthn.credentialId))?.signCount).toBe(5)
+        await expect((await prepareZero(0))()).rejects.toMatchObject({ status: 401 })
+      }
+      finally {
+        await store.close?.()
+      }
     }
   })
 })
@@ -1424,6 +1567,84 @@ describe('org last-owner preservation, invite rollback on failure, and concurren
     }
     finally {
       store.close?.()
+    }
+  })
+
+  test('deleteUser resists org-membership TOCTOU races during onDeleteUser across memory, SQLite, and async fallback stores (#525)', async () => {
+    const builders: Array<() => AuthStore> = [
+      () => memoryAuthStore(),
+      () => sqliteAuthStore(':memory:'),
+      () => wrapAsyncStore(memoryAuthStore(), true),
+    ]
+
+    for (const build of builders) {
+      const store = build()
+      try {
+        const sessions = makeSessionManager(store)
+        const orgs = createOrgManager({ store, sessions, basePath: '/api/auth', defaultRedirect: '/' })
+        const now = Date.now()
+        const mkUser = (id: string) => store.createUser({ id, email: `${id}@example.com`, roles: ['user'], emailVerified: true, createdAt: now, updatedAt: now })
+
+        // Race 1a: Solo owner deleteUser when a new non-owner member joins while onDeleteUser awaits -> refuse with 409 and keep org + user.
+        await mkUser('r1a-alice')
+        await mkUser('r1a-bob')
+        const org1a = await orgs.createOrg('r1a-alice', { name: 'Race1a' })
+        const acc1a = createAccountService(store, sessions, {
+          async onDeleteUser() {
+            await orgs.addOrgMember(org1a.id, 'r1a-bob', 'member')
+          },
+        })
+        await expect(acc1a.deleteUser('r1a-alice')).rejects.toMatchObject({ status: 409 })
+        expect(await orgs.getOrg(org1a.id)).toBeDefined()
+        expect(await store.getUserById('r1a-alice')).toBeDefined()
+        expect((await orgs.listOrgMembers(org1a.id)).filter(m => m.role === 'owner')).toHaveLength(1)
+
+        // Race 1b: Solo owner deleteUser when a new co-owner joins while onDeleteUser awaits -> delete user, keep org with co-owner.
+        await mkUser('r1b-alice')
+        await mkUser('r1b-bob')
+        const org1b = await orgs.createOrg('r1b-alice', { name: 'Race1b' })
+        const acc1b = createAccountService(store, sessions, {
+          async onDeleteUser() {
+            await orgs.addOrgMember(org1b.id, 'r1b-bob', 'owner')
+          },
+        })
+        await acc1b.deleteUser('r1b-alice')
+        expect(await store.getUserById('r1b-alice')).toBeUndefined()
+        expect(await orgs.getOrg(org1b.id)).toBeDefined()
+        expect((await orgs.listOrgMembers(org1b.id)).map(m => ({ u: m.userId, r: m.role }))).toEqual([{ u: 'r1b-bob', r: 'owner' }])
+
+        // Race 2: Non-owner member promoted to sole owner while onDeleteUser awaits -> refuse with 409, never leave an ownerless org.
+        await mkUser('r2-alice')
+        await mkUser('r2-bob')
+        const org2 = await orgs.createOrg('r2-bob', { name: 'Race2' })
+        await orgs.addOrgMember(org2.id, 'r2-alice', 'member')
+        const acc2 = createAccountService(store, sessions, {
+          async onDeleteUser() {
+            await orgs.updateOrgMemberRole(org2.id, 'r2-alice', 'owner')
+            await orgs.updateOrgMemberRole(org2.id, 'r2-bob', 'member')
+          },
+        })
+        await expect(acc2.deleteUser('r2-alice')).rejects.toMatchObject({ status: 409 })
+        expect(await store.getUserById('r2-alice')).toBeDefined()
+        expect((await orgs.listOrgMembers(org2.id)).filter(m => m.role === 'owner')).toHaveLength(1)
+
+        // Race 3: Co-owner deletes the org while onDeleteUser throws -> original error propagates cleanly (never masked by missingParent).
+        await mkUser('r3-alice')
+        await mkUser('r3-bob')
+        const org3 = await orgs.createOrg('r3-alice', { name: 'Race3' })
+        await orgs.addOrgMember(org3.id, 'r3-bob', 'owner')
+        const acc3 = createAccountService(store, sessions, {
+          async onDeleteUser() {
+            await orgs.deleteOrg(org3.id)
+            throw new Error('original onDeleteUser failure')
+          },
+        })
+        await expect(acc3.deleteUser('r3-alice')).rejects.toThrow('original onDeleteUser failure')
+        expect(await store.getUserById('r3-alice')).toBeDefined()
+      }
+      finally {
+        await store.close?.()
+      }
     }
   })
 

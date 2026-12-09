@@ -1,13 +1,52 @@
 // Pure TypeScript + Web Crypto WebAuthn L2 primitives: minimal CBOR decoder,
 // authenticatorData parser, COSE-to-JWK converter (ES256, RS256, EdDSA), and DER ECDSA verification.
 
-import { sha256Bytes, toBase64Url } from './crypto'
+import { fromBase64Url, sha256Bytes, toBase64Url } from './crypto'
 
 const MAX_CBOR_DEPTH = 16
 const UTF8_DECODER = new TextDecoder()
 // WebAuthn L2 caps a credential ID at 1023 bytes; a 2048-bit RSA modulus is 256.
 const MAX_CREDENTIAL_ID_BYTES = 1023
 const MIN_RSA_MODULUS_BYTES = 256
+// NIST P-256 (secp256r1) curve parameters: y^2 = x^3 - 3x + b (mod p).
+// Only ES256 (P-256, COSE alg -7 / crv 1) is supported for EC keys; P-384 and P-521 are not accepted.
+const P256_P = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFFn
+const P256_B = 0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604Bn
+const BASE64URL_RE = /^[A-Za-z0-9_-]+$/
+
+function bytesToBigInt(bytes: Uint8Array): bigint {
+  let value = 0n
+  for (let i = 0; i < bytes.length; i++)
+    value = (value << 8n) | BigInt(bytes[i]!)
+  return value
+}
+
+// Validates P-256 curve membership in JS so off-curve points never reach BoringSSL's EC import path (#523).
+function isOnP256Curve(xBytes: Uint8Array, yBytes: Uint8Array): boolean {
+  if (xBytes.length !== 32 || yBytes.length !== 32)
+    return false
+  const x = bytesToBigInt(xBytes)
+  const y = bytesToBigInt(yBytes)
+  if (x >= P256_P || y >= P256_P)
+    return false
+  const lhs = (y * y) % P256_P
+  const rhs = ((((x * x) % P256_P) * x - 3n * x + P256_B) % P256_P + P256_P) % P256_P
+  return lhs === rhs
+}
+
+function assertValidP256Jwk(jwk: JsonWebKey): void {
+  if (
+    jwk.kty !== 'EC'
+    || jwk.crv !== 'P-256'
+    || typeof jwk.x !== 'string'
+    || typeof jwk.y !== 'string'
+    || !BASE64URL_RE.test(jwk.x)
+    || !BASE64URL_RE.test(jwk.y)
+    || !isOnP256Curve(fromBase64Url(jwk.x), fromBase64Url(jwk.y))
+  ) {
+    throw new Error('prunelle: ES256 passkey public key is not a valid P-256 curve point')
+  }
+}
 
 export const COSE_ALG_ES256 = -7
 export const COSE_ALG_RS256 = -257
@@ -204,7 +243,7 @@ export function coseKeyToJwk(cose: Map<unknown, unknown>): { algorithm: number, 
     const crv = cose.get(-1)
     const x = cose.get(-2)
     const y = cose.get(-3)
-    if (crv !== 1 || !(x instanceof Uint8Array) || !(y instanceof Uint8Array) || x.length !== 32 || y.length !== 32)
+    if (crv !== 1 || !(x instanceof Uint8Array) || !(y instanceof Uint8Array) || !isOnP256Curve(x, y))
       throw new Error('prunelle: invalid ES256 COSE public key')
     return {
       algorithm: COSE_ALG_ES256,
@@ -318,13 +357,15 @@ export async function verifyWebAuthnSignature(
   return crypto.subtle.verify({ name: 'Ed25519' }, key, new Uint8Array(signature), new Uint8Array(signedData))
 }
 
-/** Imports a passkey's public key for verifying, which throws on an EC point off the curve, so registration can refuse it up front. */
-export function importPasskeyKey(jwk: JsonWebKey, algorithm: number): Promise<CryptoKey> {
-  if (algorithm === COSE_ALG_ES256)
-    return crypto.subtle.importKey('jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'])
+/** Validates and imports a passkey's public key for verifying, rejecting off-curve P-256 points in JS before calling Web Crypto so BoringSSL's error queue stays clean. */
+export async function importPasskeyKey(jwk: JsonWebKey, algorithm: number): Promise<CryptoKey> {
+  if (algorithm === COSE_ALG_ES256) {
+    assertValidP256Jwk(jwk)
+    return await crypto.subtle.importKey('jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'])
+  }
   if (algorithm === COSE_ALG_RS256)
-    return crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify'])
+    return await crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify'])
   if (algorithm === COSE_ALG_EDDSA)
-    return crypto.subtle.importKey('jwk', jwk, { name: 'Ed25519' }, false, ['verify'])
+    return await crypto.subtle.importKey('jwk', jwk, { name: 'Ed25519' }, false, ['verify'])
   throw new Error(`prunelle: unsupported passkey algorithm ${algorithm}`)
 }

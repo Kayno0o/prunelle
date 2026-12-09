@@ -141,6 +141,8 @@ export interface AuthStoreExt {
   listPasskeys?(userId: string): PasskeyRecord[] | Promise<PasskeyRecord[]>
   createPasskey?(record: PasskeyRecord): void | Promise<void>
   updatePasskeyUsage?(credentialId: string, signCount: number, lastUsedAt: number): void | Promise<void>
+  /** Atomically verifies and advances a passkey's signature counter (allowing `0 -> 0` for counter-less authenticators, otherwise requiring strict increase); returns `true` when updated. */
+  advancePasskeyUsage?(credentialId: string, signCount: number, lastUsedAt: number): boolean | Promise<boolean>
   deletePasskey?(userId: string, credentialId: string): boolean | Promise<boolean>
   deleteUserPasskeys?(userId: string): void | Promise<void>
 
@@ -173,9 +175,14 @@ export function toPasskeySummary(record: PasskeyRecord): PasskeySummary {
   }
 }
 
+export type DeleteUserOrgsPlan
+  = | { status: 'ok', soloOrgIds: string[] }
+    | { status: 'last-owner', orgName: string }
+
 export interface MemoryStoreExtHooks {
   methods: Required<AuthStoreExt>
   exportUserExt: (userId: string, email: string, now: number) => UserExportExt
+  prepareDeleteUserOrgs: (userId: string) => DeleteUserOrgsPlan
   deleteUserExt: (userId: string, email: string | undefined) => void
   pruneExpiredExt: (now: number) => void
 }
@@ -271,6 +278,14 @@ function buildMemoryTotpPasskeyMethods(state: MemoryExtState, userExists: (userI
         rec.signCount = signCount
         rec.lastUsedAt = lastUsedAt
       }
+    },
+    advancePasskeyUsage(credentialId: string, signCount: number, lastUsedAt: number): boolean {
+      const rec = state.passkeys.get(credentialId)
+      if (!rec || (rec.signCount > 0 ? signCount <= rec.signCount : signCount < 0))
+        return false
+      rec.signCount = signCount
+      rec.lastUsedAt = lastUsedAt
+      return true
     },
     deletePasskey(userId: string, credentialId: string): boolean {
       const rec = state.passkeys.get(credentialId)
@@ -493,6 +508,30 @@ export function createMemoryStoreExt(userExists: (userId: string) => boolean): M
         organizations,
         ...userInvitationsExport(live, email.trim().toLowerCase(), userId),
       }
+    },
+    prepareDeleteUserOrgs(userId) {
+      const soloOrgIds: string[] = []
+      for (const m of state.orgMembers.values()) {
+        if (m.userId !== userId || m.role !== 'owner')
+          continue
+        const org = state.orgs.get(m.orgId)
+        if (!org)
+          continue
+        let total = 0
+        let owners = 0
+        for (const member of state.orgMembers.values()) {
+          if (member.orgId !== m.orgId)
+            continue
+          total++
+          if (member.role === 'owner')
+            owners++
+        }
+        if (total === 1)
+          soloOrgIds.push(m.orgId)
+        else if (owners <= 1)
+          return { status: 'last-owner', orgName: org.name }
+      }
+      return { status: 'ok', soloOrgIds }
     },
     deleteUserExt(userId, email) {
       state.totp.delete(userId)

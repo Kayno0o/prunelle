@@ -2,7 +2,7 @@
 // Every method is asynchronous; the checks that must be one step (a verification landing first, the last owner, a TOTP step) are one statement or one transaction.
 
 import type { SQL } from 'bun'
-import type { AuthStore, AuthUser, TokenKind, UserExport } from './store'
+import type { AuthStore, AuthUser, DeleteUserResult, TokenKind, UserExport } from './store'
 import { postgresStoreExt, POSTGRES_EXT_SCHEMA } from './postgres-ext'
 import type { OAuthRow, SessionRow } from './postgres-sessions'
 import { postgresSessionMethods, toSession } from './postgres-sessions'
@@ -228,6 +228,18 @@ export function postgresAuthStore(source: string | SQL): PostgresAuthStore {
     }),
     updateUser: async (id, patch) => using(async sql => sql.begin(async tx => patchUserIn(tx, id, patch))),
     deleteUser: async userId => using(async sql => sql.begin(async tx => deleteUserIn(tx, userId))),
+    deleteUserIfNotLastOwner: async userId => using(async sql => sql.begin(async (tx): Promise<DeleteUserResult> => {
+      const [user]: UserRow[] = await tx`select email from prunelle_auth_users where id = ${userId} for update`
+      if (!user)
+        return { status: 'deleted' }
+      const plan = await ext.prepareDeleteUserOrgsIn(tx, userId)
+      if (plan.status === 'last-owner')
+        return plan
+      for (const orgId of plan.soloOrgIds)
+        await tx`delete from prunelle_auth_orgs where id = ${orgId}`
+      await deleteUserIn(tx, userId)
+      return { status: 'deleted' }
+    })),
     updateUserIfUnverified: async (id, updatedAt, patch) => using(async sql => sql.begin(async tx => await patchUserIn(tx, id, patch, { updatedAt }) !== undefined)),
     deleteUserIfUnverified: async (id, updatedAt) => using(async sql => sql.begin(async (tx) => {
       const [row]: UserRow[] = await tx`select * from prunelle_auth_users where id = ${id} for update`

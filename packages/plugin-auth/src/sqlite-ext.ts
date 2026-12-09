@@ -4,6 +4,7 @@
 import type { Database, Statement } from 'bun:sqlite'
 import type {
   AuthStoreExt,
+  DeleteUserOrgsPlan,
   Organization,
   OrgInvitation,
   OrgMembership,
@@ -235,6 +236,7 @@ interface ExtQueries {
   listPasskeys: Statement<PasskeyRow, [string]>
   insertPasskey: Statement<null, [string, string, string, number, number, string | null, string | null, string | null, number, number | null]>
   updatePasskeyUsage: Statement<null, [number, number, string]>
+  advancePasskeyUsage: Statement<{ id: string }, [number, number, string, number, number]>
   delPasskey: Statement<PasskeyRow, [string, string]>
   delUserPasskeys: Statement<null, [string]>
   insertOrg: Statement<null, [string, string, string, number, number]>
@@ -243,6 +245,7 @@ interface ExtQueries {
   delOrg: Statement<null, [string]>
   getMember: Statement<OrgMemberRow, [string, string]>
   countOrgOwners: Statement<{ count: number }, [string]>
+  countOrgMembers: Statement<{ total: number, owners: number }, [string]>
   listMembers: Statement<OrgMemberRow, [string]>
   listUserOrgs: Statement<UserOrgJoinRow, [string]>
   insertMember: Statement<null, [string, string, string, number]>
@@ -273,6 +276,7 @@ function prepareExtQueries(db: Database): ExtQueries {
     listPasskeys: db.query('SELECT * FROM prunelle_auth_passkeys WHERE user_id = ? ORDER BY created_at ASC'),
     insertPasskey: db.query('INSERT INTO prunelle_auth_passkeys (id, user_id, public_key_jwk, algorithm, sign_count, transports, name, aaguid, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
     updatePasskeyUsage: db.query('UPDATE prunelle_auth_passkeys SET sign_count = ?, last_used_at = ? WHERE id = ?'),
+    advancePasskeyUsage: db.query('UPDATE prunelle_auth_passkeys SET sign_count = ?, last_used_at = ? WHERE id = ? AND ((sign_count = 0 AND ? >= 0) OR (sign_count > 0 AND sign_count < ?)) RETURNING id'),
     delPasskey: db.query('DELETE FROM prunelle_auth_passkeys WHERE user_id = ? AND id = ? RETURNING *'),
     delUserPasskeys: db.query('DELETE FROM prunelle_auth_passkeys WHERE user_id = ?'),
     insertOrg: db.query('INSERT INTO prunelle_auth_orgs (id, slug, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)'),
@@ -281,6 +285,7 @@ function prepareExtQueries(db: Database): ExtQueries {
     delOrg: db.query('DELETE FROM prunelle_auth_orgs WHERE id = ?'),
     getMember: db.query('SELECT * FROM prunelle_auth_org_members WHERE org_id = ? AND user_id = ?'),
     countOrgOwners: db.query('SELECT COUNT(*) AS count FROM prunelle_auth_org_members WHERE org_id = ? AND role = \'owner\''),
+    countOrgMembers: db.query('SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN role = \'owner\' THEN 1 ELSE 0 END), 0) AS owners FROM prunelle_auth_org_members WHERE org_id = ?'),
     listMembers: db.query('SELECT * FROM prunelle_auth_org_members WHERE org_id = ? ORDER BY created_at ASC'),
     listUserOrgs: db.query('SELECT o.id, o.slug, o.name, o.created_at, o.updated_at, m.role, m.created_at AS joined_at FROM prunelle_auth_org_members m JOIN prunelle_auth_orgs o ON o.id = m.org_id WHERE m.user_id = ? ORDER BY m.created_at ASC'),
     insertMember: db.query('INSERT OR REPLACE INTO prunelle_auth_org_members (org_id, user_id, role, created_at) VALUES (?, ?, ?, ?)'),
@@ -301,6 +306,8 @@ function prepareExtQueries(db: Database): ExtQueries {
 export interface SqliteStoreExtHooks {
   methods: Required<AuthStoreExt>
   exportUserExt: (userId: string, email: string, now: number) => UserExportExt
+  prepareDeleteUserOrgs: (userId: string) => DeleteUserOrgsPlan
+  deleteSoloOrgs: (orgIds: readonly string[]) => void
   deleteUserExt: (userId: string, email: string | undefined) => void
   pruneExpiredExt: (now: number) => void
 }
@@ -312,7 +319,7 @@ function hasExistingExtTable(db: Database): boolean {
 
 function buildTotpAndPasskeyMethods(db: Database, ensure: () => ExtQueries): Pick<
   Required<AuthStoreExt>,
-  'getTotp' | 'setTotp' | 'advanceTotpStep' | 'deleteTotp' | 'listRecoveryCodes' | 'setRecoveryCodes' | 'consumeRecoveryCode' | 'deleteRecoveryCodes' | 'getPasskey' | 'listPasskeys' | 'createPasskey' | 'updatePasskeyUsage' | 'deletePasskey' | 'deleteUserPasskeys'
+  'getTotp' | 'setTotp' | 'advanceTotpStep' | 'deleteTotp' | 'listRecoveryCodes' | 'setRecoveryCodes' | 'consumeRecoveryCode' | 'deleteRecoveryCodes' | 'getPasskey' | 'listPasskeys' | 'createPasskey' | 'updatePasskeyUsage' | 'advancePasskeyUsage' | 'deletePasskey' | 'deleteUserPasskeys'
 > {
   return {
     getTotp(userId) {
@@ -372,6 +379,9 @@ function buildTotpAndPasskeyMethods(db: Database, ensure: () => ExtQueries): Pic
     },
     updatePasskeyUsage(credentialId, signCount, lastUsedAt) {
       ensure().updatePasskeyUsage.run(signCount, lastUsedAt, credentialId)
+    },
+    advancePasskeyUsage(credentialId, signCount, lastUsedAt) {
+      return ensure().advancePasskeyUsage.get(signCount, lastUsedAt, credentialId, signCount, signCount) !== null
     },
     deletePasskey(userId, credentialId) {
       return ensure().delPasskey.get(userId, credentialId) !== null
@@ -523,6 +533,31 @@ export function createSqliteStoreExt(db: Database): SqliteStoreExtHooks {
         organizations,
         ...userInvitationsExport(invites, normEmail, userId),
       }
+    },
+    prepareDeleteUserOrgs(userId) {
+      const q = ensureIfPresent()
+      if (!q)
+        return { status: 'ok', soloOrgIds: [] }
+      const soloOrgIds: string[] = []
+      for (const item of q.listUserOrgs.all(userId)) {
+        if (item.role !== 'owner')
+          continue
+        const counts = q.countOrgMembers.get(item.id)!
+        if (counts.total === 1)
+          soloOrgIds.push(item.id)
+        else if (counts.owners <= 1)
+          return { status: 'last-owner', orgName: item.name }
+      }
+      return { status: 'ok', soloOrgIds }
+    },
+    deleteSoloOrgs(orgIds) {
+      if (orgIds.length === 0)
+        return
+      const q = ensureIfPresent()
+      if (!q)
+        return
+      for (const orgId of orgIds)
+        q.delOrg.run(orgId)
     },
     deleteUserExt(userId, email) {
       const q = ensureIfPresent()

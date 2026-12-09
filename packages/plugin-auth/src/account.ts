@@ -6,7 +6,7 @@ import type { SessionManager } from './session'
 import type { AuthSession, AuthStore, AuthUser, PublicUser, UserExport } from './store'
 import { safeRedirect, wantsJson } from 'prunelle/server'
 import { fail, formPagePath } from './http'
-import { leaveOrgsForDeletion } from './orgs'
+import { assertCanDeleteUser, deleteUserWithOrgs } from './orgs'
 import { toPublicUser } from './store'
 
 /** How recent a sign-in must be to export or delete the account it opened. */
@@ -49,18 +49,10 @@ export function createAccountService<TUser extends AuthUser>(
       const user = await sessions.observeAsync(store.getUserById(userId))
       if (!user)
         return
-      const { deleted: orgIds, undo } = await leaveOrgsForDeletion(store, sessions, userId)
-      try {
-        await hooks.onDeleteUser?.(toPublicUser(user))
-        await userData()?.deleteUser(userId)
-      }
-      catch (err) {
-        await undo()
-        throw err
-      }
-      for (const orgId of orgIds)
-        await store.deleteOrg?.(orgId)
-      await sessions.observeAsync(store.deleteUser(userId))
+      await assertCanDeleteUser(store, sessions, userId)
+      await hooks.onDeleteUser?.(toPublicUser(user))
+      await userData()?.deleteUser(userId)
+      await deleteUserWithOrgs(store, sessions, userId)
     },
   }
 }

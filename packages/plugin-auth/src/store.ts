@@ -86,6 +86,10 @@ export interface UserExport<TUser extends AuthUser = AuthUser> extends UserExpor
   exportedAt: number
 }
 
+export type DeleteUserResult
+  = | { status: 'deleted' }
+    | { status: 'last-owner', orgName: string }
+
 export interface AuthStore<TUser extends AuthUser = AuthUser> extends AuthStoreExt {
   getUserById(id: string): TUser | undefined | Promise<TUser | undefined>
   getUserByEmail(email: string): TUser | undefined | Promise<TUser | undefined>
@@ -95,6 +99,8 @@ export interface AuthStore<TUser extends AuthUser = AuthUser> extends AuthStoreE
   createUser(user: TUser): TUser | Promise<TUser>
   updateUser(id: string, patch: Partial<Omit<TUser, 'id' | 'createdAt'>>): TUser | undefined | Promise<TUser | undefined>
   deleteUser(userId: string): void | Promise<void>
+  /** Atomically verifies the user is not the last owner of any multi-member org, deletes their solo orgs, and deletes the user in one transaction. */
+  deleteUserIfNotLastOwner?(userId: string): DeleteUserResult | Promise<DeleteUserResult>
   /** Applies `patch` only while the user is unverified and was last updated at `updatedAt`, in one step, so a verification landing first wins; `true` when it wrote. Optional: without it the sign-up rollback reads then writes, and can overwrite a verification landing in between. */
   updateUserIfUnverified?(id: string, updatedAt: number, patch: Partial<Omit<TUser, 'id' | 'createdAt' | 'email'>>): boolean | Promise<boolean>
   /** Deletes the user only while unverified and last updated at `updatedAt`, in one step; `true` when it deleted. Optional, like `updateUserIfUnverified`. */
@@ -316,7 +322,7 @@ function exportMemoryUser<TUser extends AuthUser>(
 function memoryUsers<TUser extends AuthUser>(
   state: MemoryState<TUser>,
   ext: ReturnType<typeof createMemoryStoreExt>,
-): Pick<AuthStore<TUser>, 'getUserById' | 'getUserByEmail' | 'getUserByUsername' | 'createUser' | 'updateUser' | 'deleteUser' | 'updateUserIfUnverified' | 'deleteUserIfUnverified'> {
+): Pick<AuthStore<TUser>, 'getUserById' | 'getUserByEmail' | 'getUserByUsername' | 'createUser' | 'updateUser' | 'deleteUser' | 'deleteUserIfNotLastOwner' | 'updateUserIfUnverified' | 'deleteUserIfUnverified'> {
   return {
     getUserById(userId) {
       return state.users.get(userId)
@@ -360,6 +366,17 @@ function memoryUsers<TUser extends AuthUser>(
     },
     deleteUser(userId) {
       deleteMemoryUser(state, ext, userId)
+    },
+    deleteUserIfNotLastOwner(userId) {
+      if (!state.users.has(userId))
+        return { status: 'deleted' }
+      const plan = ext.prepareDeleteUserOrgs(userId)
+      if (plan.status === 'last-owner')
+        return plan
+      for (const orgId of plan.soloOrgIds)
+        ext.methods.deleteOrg(orgId)
+      deleteMemoryUser(state, ext, userId)
+      return { status: 'deleted' }
     },
     updateUserIfUnverified(userId, updatedAt, patch) {
       const cur = state.users.get(userId)

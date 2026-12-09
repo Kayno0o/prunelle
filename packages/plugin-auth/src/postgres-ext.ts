@@ -3,6 +3,7 @@
 import type { SQL } from 'bun'
 import type {
   AuthStoreExt,
+  DeleteUserOrgsPlan,
   Organization,
   OrgInvitation,
   OrgMembership,
@@ -134,7 +135,7 @@ const toInvite = (row: InviteRow): OrgInvitation => ({
   createdAt: Number(row.created_at),
 })
 
-function totpAndPasskeys(using: Using): Required<Pick<AuthStoreExt, 'getTotp' | 'setTotp' | 'advanceTotpStep' | 'deleteTotp' | 'listRecoveryCodes' | 'setRecoveryCodes' | 'consumeRecoveryCode' | 'deleteRecoveryCodes' | 'getPasskey' | 'listPasskeys' | 'createPasskey' | 'updatePasskeyUsage' | 'deletePasskey' | 'deleteUserPasskeys'>> {
+function totpAndPasskeys(using: Using): Required<Pick<AuthStoreExt, 'getTotp' | 'setTotp' | 'advanceTotpStep' | 'deleteTotp' | 'listRecoveryCodes' | 'setRecoveryCodes' | 'consumeRecoveryCode' | 'deleteRecoveryCodes' | 'getPasskey' | 'listPasskeys' | 'createPasskey' | 'updatePasskeyUsage' | 'advancePasskeyUsage' | 'deletePasskey' | 'deleteUserPasskeys'>> {
   return {
     getTotp: async userId => using(async (sql) => {
       const [row]: TotpRow[] = await sql`select * from prunelle_auth_totp where user_id = ${userId}`
@@ -182,6 +183,10 @@ function totpAndPasskeys(using: Using): Required<Pick<AuthStoreExt, 'getTotp' | 
     }),
     updatePasskeyUsage: async (credentialId, signCount, lastUsedAt) => using(async (sql) => {
       await sql`update prunelle_auth_passkeys set sign_count = ${signCount}, last_used_at = ${lastUsedAt} where id = ${credentialId}`
+    }),
+    advancePasskeyUsage: async (credentialId, signCount, lastUsedAt) => using(async (sql) => {
+      const rows: unknown[] = await sql`update prunelle_auth_passkeys set sign_count = ${signCount}, last_used_at = ${lastUsedAt} where id = ${credentialId} and ((sign_count = 0 and ${signCount} >= 0) or (sign_count > 0 and sign_count < ${signCount})) returning id`
+      return rows.length > 0
     }),
     deletePasskey: async (userId, credentialId) => using(async (sql) => {
       const rows: unknown[] = await sql`delete from prunelle_auth_passkeys where user_id = ${userId} and id = ${credentialId} returning id`
@@ -296,6 +301,7 @@ function orgsAndInvites(using: Using): Required<Pick<AuthStoreExt, 'createOrg' |
 export interface PostgresStoreExt {
   methods: () => Required<AuthStoreExt>
   exportUserExt: (sql: SQL, userId: string, email: string, now: number) => Promise<UserExportExt>
+  prepareDeleteUserOrgsIn: (tx: SQL, userId: string) => Promise<DeleteUserOrgsPlan>
   deleteUserExt: (tx: SQL, userId: string, email: string | undefined) => Promise<void>
   pruneExpiredExt: (sql: SQL, now: number) => Promise<void>
 }
@@ -319,6 +325,24 @@ export function postgresStoreExt(using: Using): PostgresStoreExt {
         organizations: orgs.map(r => ({ orgId: r.id, slug: r.slug, name: r.name, role: r.role, joinedAt: Number(r.joined_at) })),
         ...userInvitationsExport(invites.map(toInvite), normEmail, userId),
       }
+    },
+    async prepareDeleteUserOrgsIn(tx, userId) {
+      const memberships: Array<{ org_id: string, name: string }> = await tx`select o.id as org_id, o.name from prunelle_auth_org_members m join prunelle_auth_orgs o on o.id = m.org_id where m.user_id = ${userId} order by o.id asc`
+      const soloOrgIds: string[] = []
+      for (const { org_id: orgId, name } of memberships) {
+        const [locked]: Array<{ id: string }> = await tx`select id from prunelle_auth_orgs where id = ${orgId} for update`
+        if (!locked)
+          continue
+        const [cur]: MemberRow[] = await tx`select * from prunelle_auth_org_members where org_id = ${orgId} and user_id = ${userId}`
+        if (!cur || cur.role !== 'owner')
+          continue
+        const [counts]: Array<{ total: Num, owners: Num }> = await tx`select count(*) as total, count(*) filter (where role = 'owner') as owners from prunelle_auth_org_members where org_id = ${orgId}`
+        if (Number(counts!.total) === 1)
+          soloOrgIds.push(orgId)
+        else if (Number(counts!.owners) <= 1)
+          return { status: 'last-owner', orgName: name }
+      }
+      return { status: 'ok', soloOrgIds }
     },
     async deleteUserExt(tx, userId, email) {
       await tx`delete from prunelle_auth_totp where user_id = ${userId}`

@@ -380,7 +380,8 @@ function warnIfStoreNotAtomic(store: AuthStore<AuthUser>, warn: (message: string
     'updateUserIfUnverified',
     'deleteUserIfUnverified',
     ...(store.setTotp ? ['advanceTotpStep'] as const : []),
-    ...(store.createOrg ? ['updateOrgMemberRoleIfNotLastOwner', 'removeOrgMemberIfNotLastOwner'] as const : []),
+    ...(store.createPasskey ? ['advancePasskeyUsage'] as const : []),
+    ...(store.createOrg ? ['updateOrgMemberRoleIfNotLastOwner', 'removeOrgMemberIfNotLastOwner', 'deleteUserIfNotLastOwner'] as const : []),
   ] as const
   const missing = methods.filter(name => typeof store[name] !== 'function')
   if (missing.length > 0)

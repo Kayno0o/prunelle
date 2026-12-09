@@ -62,33 +62,69 @@ export async function removeMemberUnlessLastOwner<TUser extends AuthUser>(store:
   })
 }
 
-/** What deleting a user does to their orgs: those they are the only member of go with them, and they leave the ones they own with others, refused with 409 where they are the last owner. Call `undo` if the deletion then fails. */
-export async function leaveOrgsForDeletion<TUser extends AuthUser>(store: AuthStore<TUser>, sessions: SessionManager<TUser>, userId: string): Promise<{ deleted: string[], undo: () => Promise<void> }> {
-  const deleted: string[] = []
-  const left: OrgMembership[] = []
-  const undo = async (): Promise<void> => {
-    for (const membership of left)
-      await store.addOrgMember?.(membership)
-  }
-  if (!store.listUserOrgMemberships || !store.listOrgMembers || !store.getOrgMember)
-    return { deleted, undo }
-  for (const { org, role } of await store.listUserOrgMemberships(userId)) {
+function lastOwnerAccountError(orgName: string): OrgError {
+  return orgError(409, `prunelle: this account is the last owner of "${orgName}": make another member owner, or delete the organization, before deleting the account`)
+}
+
+function withSortedLocks<T>(lock: ReturnType<typeof createKeyedLock>, keys: readonly string[], fn: () => Promise<T>): Promise<T> {
+  const next = (idx: number): Promise<T> => idx >= keys.length ? fn() : lock(keys[idx]!, () => next(idx + 1))
+  return next(0)
+}
+
+/** Non-mutating check run before `onDeleteUser`: refuses with 409 when the user is currently the last owner of any multi-member org. */
+export async function assertCanDeleteUser<TUser extends AuthUser>(store: AuthStore<TUser>, sessions: SessionManager<TUser>, userId: string): Promise<void> {
+  if (!store.listUserOrgMemberships || !store.listOrgMembers)
+    return
+  for (const { org, role } of await sessions.observeAsync(store.listUserOrgMemberships(userId))) {
     if (role !== 'owner')
       continue
-    if ((await store.listOrgMembers(org.id)).length === 1) {
-      deleted.push(org.id)
-      continue
-    }
-    const membership = await store.getOrgMember(org.id, userId)
-    const result = await removeMemberUnlessLastOwner(store, sessions, org.id, userId)
-    if (result === 'last-owner') {
-      await undo()
-      throw orgError(409, `prunelle: this account is the last owner of "${org.name}": make another member owner, or delete the organization, before deleting the account`)
-    }
-    if (result === 'removed' && membership)
-      left.push(membership)
+    const members = await sessions.observeAsync(store.listOrgMembers(org.id))
+    if (members.length > 1 && members.filter(m => m.role === 'owner').length <= 1)
+      throw lastOwnerAccountError(org.name)
   }
-  return { deleted, undo }
+}
+
+/** Atomically enforces org last-owner invariants, deletes solo orgs, and deletes the user; throws 409 if the user is the last owner of a multi-member org. */
+export async function deleteUserWithOrgs<TUser extends AuthUser>(store: AuthStore<TUser>, sessions: SessionManager<TUser>, userId: string): Promise<void> {
+  if (store.deleteUserIfNotLastOwner) {
+    const res = await sessions.observeAsync(store.deleteUserIfNotLastOwner(userId))
+    if (res.status === 'last-owner')
+      throw lastOwnerAccountError(res.orgName)
+    return
+  }
+  if (!store.listUserOrgMemberships || !store.listOrgMembers) {
+    await sessions.observeAsync(store.deleteUser(userId))
+    return
+  }
+  const lock = orgLockFor(store)
+  let lockedIds = (await sessions.observeAsync(store.listUserOrgMemberships(userId))).map(m => m.org.id).sort()
+  while (true) {
+    let retryIds: string[] | undefined
+    await withSortedLocks(lock, lockedIds, async () => {
+      const current = await sessions.observeAsync(store.listUserOrgMemberships!(userId))
+      const currentIds = current.map(m => m.org.id).sort()
+      if (currentIds.some(id => !lockedIds.includes(id))) {
+        retryIds = [...new Set([...lockedIds, ...currentIds])].sort()
+        return
+      }
+      const soloOrgIds: string[] = []
+      for (const { org, role } of current) {
+        if (role !== 'owner')
+          continue
+        const members = await sessions.observeAsync(store.listOrgMembers!(org.id))
+        if (members.length === 1)
+          soloOrgIds.push(org.id)
+        else if (members.filter(m => m.role === 'owner').length <= 1)
+          throw lastOwnerAccountError(org.name)
+      }
+      for (const orgId of soloOrgIds)
+        await sessions.observeAsync(store.deleteOrg?.(orgId))
+      await sessions.observeAsync(store.deleteUser(userId))
+    })
+    if (retryIds === undefined)
+      return
+    lockedIds = retryIds
+  }
 }
 
 export function slugifyOrgName(name: string): string {
@@ -381,21 +417,24 @@ export function createOrgManager<TUser extends AuthUser = AuthUser>(deps: OrgMan
     async addOrgMember(orgId, userId, role = 'member') {
       const os = requireOrgStore(store)
       const cleanRole = validateOrgRole(role)
-      const org = await sessions.observeAsync(os.getOrgById(orgId))
-      if (!org)
-        throw orgError(404, 'prunelle: organization not found')
-      const user = await sessions.observeAsync(store.getUserById(userId))
-      if (!user)
-        throw orgError(404, 'prunelle: user not found')
-      const existing = await sessions.observeAsync(os.getOrgMember(orgId, userId))
-      if (existing)
-        throw orgError(409, 'prunelle: user is already a member of this organization')
-      return await sessions.observeAsync(os.addOrgMember({
-        orgId,
-        userId,
-        role: cleanRole,
-        createdAt: Date.now(),
-      }))
+      const insert = async () => {
+        const org = await sessions.observeAsync(os.getOrgById(orgId))
+        if (!org)
+          throw orgError(404, 'prunelle: organization not found')
+        const user = await sessions.observeAsync(store.getUserById(userId))
+        if (!user)
+          throw orgError(404, 'prunelle: user not found')
+        const existing = await sessions.observeAsync(os.getOrgMember(orgId, userId))
+        if (existing)
+          throw orgError(409, 'prunelle: user is already a member of this organization')
+        return await sessions.observeAsync(os.addOrgMember({
+          orgId,
+          userId,
+          role: cleanRole,
+          createdAt: Date.now(),
+        }))
+      }
+      return store.deleteUserIfNotLastOwner ? insert() : withOrgLock(orgId, insert)
     },
 
     async updateOrgMemberRole(orgId, userId, role) {

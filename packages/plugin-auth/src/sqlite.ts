@@ -1,7 +1,7 @@
 // Zero-dependency production SQLite AuthStore built natively on `bun:sqlite`.
 // Works out-of-the-box in single-binary `prunelle build --compile` deployments.
 
-import type { AuthSession, AuthStore, AuthUser, OAuthAccount, TokenKind, UserExport, VerificationToken } from './store'
+import type { AuthSession, AuthStore, AuthUser, DeleteUserResult, OAuthAccount, TokenKind, UserExport, VerificationToken } from './store'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, resolve } from 'node:path'
 import { Database } from 'bun:sqlite'
@@ -211,14 +211,14 @@ function prepareCoreQueries(db: Database) {
   }
 }
 
-/** Deletes a user with its sessions, OAuth links, tokens and extension rows, in one transaction. */
+/** Deletes a user with its sessions, OAuth links, tokens and extension rows, in one transaction, plus a guarded variant that enforces org last-owner invariants atomically. */
 function userDeletion(
   db: Database,
   q: ReturnType<typeof prepareCoreQueries>,
   ext: ReturnType<typeof createSqliteStoreExt>,
   activity: SqliteActivity,
-): (userId: string) => void {
-  return db.transaction((userId: string) => {
+) {
+  function deleteBody(userId: string): void {
     const user = q.qUserById.get(userId)
     q.qDelUserSessions.run(userId)
     q.qDelUserOAuth.run(userId)
@@ -228,7 +228,20 @@ function userDeletion(
     ext.deleteUserExt(userId, user?.email)
     activity.deleteUser(userId)
     q.qDelUser.run(userId)
-  })
+  }
+  return {
+    delUserTx: db.transaction(deleteBody),
+    delUserIfNotLastOwnerTx: db.transaction((userId: string): DeleteUserResult => {
+      if (!q.qUserById.get(userId))
+        return { status: 'deleted' }
+      const plan = ext.prepareDeleteUserOrgs(userId)
+      if (plan.status === 'last-owner')
+        return plan
+      ext.deleteSoloOrgs(plan.soloOrgIds)
+      deleteBody(userId)
+      return { status: 'deleted' }
+    }),
+  }
 }
 
 /** A user's updates: a plain patch, and the sign-up rollback's conditional ones, whose compare and write run in one immediate transaction so a verification from another connection lands before or after, never between. */
@@ -371,7 +384,7 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
   const ext = createSqliteStoreExt(db)
   const activity = sqliteActivity(db)
 
-  const delUserTx = userDeletion(db, queries, ext, activity)
+  const { delUserTx, delUserIfNotLastOwnerTx } = userDeletion(db, queries, ext, activity)
   const { writeUserPatch, updateIfUnverifiedTx, deleteIfUnverifiedTx } = userWrites(db, queries, delUserTx)
 
   function listActiveSessions(userId: string): AuthSession[] {
@@ -430,6 +443,9 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
     },
     deleteUser(userId) {
       delUserTx(userId)
+    },
+    deleteUserIfNotLastOwner(userId) {
+      return delUserIfNotLastOwnerTx.immediate(userId)
     },
     updateUserIfUnverified(id, updatedAt, patch) {
       return updateIfUnverifiedTx.immediate(id, updatedAt, patch)

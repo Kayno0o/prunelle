@@ -9,6 +9,7 @@ import { linkOrigin } from './http'
 import { createScopedCookie } from './session-cookie'
 import { normalizeEmail, toPasskeySummary } from './store'
 import { AuthStoreConflict } from './store-errors'
+import { createKeyedLock } from './store-ext'
 import { COSE_ALG_EDDSA, COSE_ALG_ES256, COSE_ALG_RS256, coseKeyToJwk, decodeCborExact, importPasskeyKey, parseAuthenticatorData, verifyWebAuthnSignature } from './webauthn-crypto'
 
 export const CHALLENGE_TTL_MS = 5 * 60 * 1000
@@ -49,6 +50,7 @@ interface ClientDataPayload {
   type?: unknown
   challenge?: unknown
   origin?: unknown
+  crossOrigin?: unknown
 }
 
 export interface RegisterVerifyInput {
@@ -105,6 +107,36 @@ function requirePasskeyStore<TUser extends AuthUser>(store: AuthStore<TUser>) {
   }
 }
 
+const passkeyLocks = new WeakMap<object, ReturnType<typeof createKeyedLock>>()
+
+function passkeyLockFor(store: object): ReturnType<typeof createKeyedLock> {
+  let lock = passkeyLocks.get(store)
+  if (lock === undefined) {
+    lock = createKeyedLock()
+    passkeyLocks.set(store, lock)
+  }
+  return lock
+}
+
+async function claimPasskeyUsage<TUser extends AuthUser>(
+  store: AuthStore<TUser>,
+  sessions: SessionManager<TUser>,
+  credentialId: string,
+  signCount: number,
+  lastUsedAt: number,
+): Promise<boolean> {
+  if (store.advancePasskeyUsage)
+    return await sessions.observeAsync(store.advancePasskeyUsage(credentialId, signCount, lastUsedAt))
+  const ps = requirePasskeyStore(store)
+  return passkeyLockFor(store)(credentialId, async () => {
+    const latest = await sessions.observeAsync(ps.getPasskey(credentialId))
+    if (!latest || (latest.signCount > 0 ? signCount <= latest.signCount : signCount < 0))
+      return false
+    await sessions.observeAsync(ps.updatePasskeyUsage(credentialId, signCount, lastUsedAt))
+    return true
+  })
+}
+
 function parseClientData(clientDataB64: string, expectedType: string, expectedChallenge: string, expectedOrigin: string): Uint8Array {
   let bytes: Uint8Array
   let parsed: ClientDataPayload
@@ -115,12 +147,16 @@ function parseClientData(clientDataB64: string, expectedType: string, expectedCh
   catch {
     throw passkeyError(400, 'Invalid clientDataJSON')
   }
+  if (!parsed || typeof parsed !== 'object')
+    throw passkeyError(400, 'Invalid clientDataJSON')
   if (parsed.type !== expectedType)
     throw passkeyError(400, `Unexpected WebAuthn ceremony type: expected ${expectedType}`)
   if (typeof parsed.challenge !== 'string' || !safeEqual(parsed.challenge, expectedChallenge))
     throw passkeyError(400, 'WebAuthn challenge mismatch')
   if (typeof parsed.origin !== 'string' || parsed.origin !== expectedOrigin)
     throw passkeyError(400, 'WebAuthn origin mismatch')
+  if (parsed.crossOrigin !== undefined && parsed.crossOrigin !== false)
+    throw passkeyError(400, 'WebAuthn cross-origin ceremonies are not allowed')
   return bytes
 }
 
@@ -266,11 +302,10 @@ async function performAssertionVerify<TUser extends AuthUser>(
   if (!signatureValid)
     throw passkeyError(401, 'Invalid passkey signature')
 
-  if (passkey.signCount > 0 && parsed.signCount <= passkey.signCount)
-    throw passkeyError(401, 'Passkey signature counter mismatch (possible cloned authenticator)')
-
   const now = Date.now()
-  await sessions.observeAsync(ps.updatePasskeyUsage(passkey.id, parsed.signCount, now))
+  const advanced = await claimPasskeyUsage(store, sessions, passkey.id, parsed.signCount, now)
+  if (!advanced)
+    throw passkeyError(401, 'Passkey signature counter mismatch (possible cloned authenticator)')
   return { passkey: { ...passkey, signCount: parsed.signCount, lastUsedAt: now }, userId: passkey.userId }
 }
 

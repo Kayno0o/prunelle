@@ -544,7 +544,7 @@ test('an invite whose acceptance fails stays usable (#313)', async () => {
 test('#305 prunelle check names the atomic methods a custom store lacks, and is quiet for the built-in stores', () => {
   const warnings: string[] = []
   const ctx = { root: '/app', routesDir: '/app/src/routes', error: () => {}, warn: (message: string) => { warnings.push(message) } }
-  const { advanceTotpStep: _t, updateOrgMemberRoleIfNotLastOwner: _u, removeOrgMemberIfNotLastOwner: _r, updateUserIfUnverified: _v, deleteUserIfUnverified: _d, ...custom } = memoryAuthStore()
+  const { advanceTotpStep: _t, advancePasskeyUsage: _p, updateOrgMemberRoleIfNotLastOwner: _u, removeOrgMemberIfNotLastOwner: _r, updateUserIfUnverified: _v, deleteUserIfUnverified: _d, deleteUserIfNotLastOwner: _do, ...custom } = memoryAuthStore()
   for (const store of [memoryAuthStore(), sqliteAuthStore(':memory:')]) {
     const auth = createAuth({ store, secret: 'atomic-check-secret-at-least-32-bytes-long!', inactivity: false })
     auth.check!(ctx)
@@ -556,6 +556,6 @@ test('#305 prunelle check names the atomic methods a custom store lacks, and is 
   auth.dispose()
   expect(warnings).toHaveLength(1)
   expect(warnings[0]).toStartWith('[auth/store-not-atomic] ')
-  for (const name of ['updateUserIfUnverified', 'deleteUserIfUnverified', 'advanceTotpStep', 'updateOrgMemberRoleIfNotLastOwner', 'removeOrgMemberIfNotLastOwner'])
+  for (const name of ['updateUserIfUnverified', 'deleteUserIfUnverified', 'advanceTotpStep', 'advancePasskeyUsage', 'updateOrgMemberRoleIfNotLastOwner', 'removeOrgMemberIfNotLastOwner', 'deleteUserIfNotLastOwner'])
     expect(warnings[0]).toContain(name)
 })
