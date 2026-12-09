@@ -17,7 +17,7 @@ import { createServer } from '../src/server/index'
 import { testApp } from '../src/test/index'
 
 const CONTENT_PKG = join(import.meta.dir, '../../plugin-content/src/index.ts')
-const IMAGES_PKG = join(import.meta.dir, '../../plugin-images/src/index.ts')
+const IMAGES_PKG = join(import.meta.dir, '../../plugin-images/src/plugin.ts')
 
 const tempDirs: string[] = []
 

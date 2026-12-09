@@ -242,21 +242,17 @@
     "IconifyNames": "interface { icons: Record<string, unknown>; aliases?: Record<string, unknown> | undefined }",
     "IconPage": "interface { limit?: number | undefined; offset?: number | undefined }"
   },
-  "@prunellejs/images": {
+  "@prunellejs/images/plugin": {
     "configureShareCard": "value: (defaults: ShareCardDefaults) => void",
+    "CONTENT_IMAGE_RESOLVER_SERVICE": "value: ServiceKey<ContentImageResolver>",
     "createMarkdownImageResolver": "value: (options?: MarkdownImageResolverOptions) => (src: string, file: string | undefined) => undefined | { height?: number; width?: number; sizes?: string; avifSrcset?: string; srcset?: string; src: string; }",
-    "image": "value: (asset: ImageAsset | string, options?: ImageHelperOptions) => ImgSpreadProps",
-    "ImageAsset": "interface { src: string; width: number; height: number; webpSrcset?: string | undefined; avifSrcset?: string | undefined }",
-    "ImageHelperOptions": "interface { sizes?: string | undefined; priority?: boolean | undefined }",
     "images": "value: (options?: ImagesPluginOptions) => PrunellePlugin",
     "ImagesPluginOptions": "interface { widths?: Array<number> | undefined; formats?: Array<\"avif\" | \"webp\"> | undefined; quality?: number | undefined; avifQuality?: number | undefined; cacheDir?: string | undefined; pruneCache?: boolean | undefined; card?: ShareCardDefaults | undefined; markdownSizes?: string | undefined; remote?: Array<string> | undefined; runtimeCacheBytes?: number | undefined }",
-    "ImgSpreadProps": "interface { src: string; srcset?: string | undefined; sizes?: string | undefined; width?: number | undefined; height?: number | undefined; loading?: \"eager\" | \"lazy\" | undefined; decoding?: \"async\" | \"auto\" | \"sync\" | undefined; fetchpriority?: \"auto\" | \"high\" | \"low\" | undefined }",
     "MarkdownImageResolverOptions": "interface { sizes?: string | undefined; root?: string | undefined; outPublicDir?: string | undefined; cacheDir?: string | undefined; widths?: Array<number> | undefined; formats?: Array<\"avif\" | \"webp\"> | undefined; quality?: number | undefined; avifQuality?: number | undefined }",
     "optimizeImageFile": "value: (absPath: string, options?: OptimizeImageFileOptions) => ImageAsset",
     "OptimizeImageFileOptions": "interface { outPublicDir?: string | undefined; cacheDir?: string | undefined; widths?: Array<number> | undefined; formats?: Array<\"avif\" | \"webp\"> | undefined; quality?: number | undefined; avifQuality?: number | undefined }",
-    "Picture": "value: ({ src, alt, sizes, priority, class: cls, pictureClass, ...rest }: PictureProps) => PrunelleChild",
-    "PictureProps": "interface { [key: string]: unknown; src: ImageAsset | string; alt: string; sizes?: string | undefined; priority?: boolean | undefined; class?: string | undefined; pictureClass?: string | undefined }",
-    "readImageDimensions": "value: (bytes: Uint8Array) => undefined | { width: number; height: number; }",
+    "processImage": "value: (source: Blob | Uint8Array<ArrayBuffer>, options?: ProcessImageOptions) => Promise<Blob>",
+    "ProcessImageOptions": "interface { width?: number | undefined; height?: number | undefined; quality?: number | undefined; maxPixels?: number | undefined }",
     "shareCard": "value: (input: ShareCardInput, overrides?: ShareCardDefaults) => string",
     "ShareCardDefaults": "interface { site?: string | undefined; publicDir?: string | undefined; cacheDir?: string | undefined; background?: string | undefined; color?: string | undefined; accent?: string | undefined; mutedColor?: string | undefined; fontFamily?: string | undefined; width?: number | undefined; height?: number | undefined }",
     "ShareCardInput": "interface { title: string; subtitle?: string | undefined; badge?: string | undefined; image?: string | undefined; background?: string | undefined; color?: string | undefined; accent?: string | undefined }"
@@ -1108,5 +1104,14 @@
     "TestModule": "type<P extends string> = P extends never ? PrunelleModules[P] : Record<string, unknown>",
     "VoidElementTagName": "type = \"area\" | \"base\" | \"br\" | \"col\" | \"embed\" | \"hr\" | \"img\" | \"input\" | \"link\" | \"meta\" | \"param\" | \"source\" | \"track\" | \"wbr\"",
     "WritableKeys": "type<T> = { [K in keyof T]-?: string extends K ? never : number extends K ? never : symbol extends K ? never : (<F>() => F extends { [Q in K]: T[K]; } ? 1 : 2) extends <F>() => F extends { -readonly [Q in K]: T[K]; } ? 1 : 2 ? K : never; }[keyof T]"
+  },
+  "@prunellejs/images": {
+    "image": "value: (asset: ImageAsset | string, options?: ImageHelperOptions) => ImgSpreadProps",
+    "ImageAsset": "interface { src: string; width: number; height: number; webpSrcset?: string | undefined; avifSrcset?: string | undefined }",
+    "ImageHelperOptions": "interface { sizes?: string | undefined; priority?: boolean | undefined }",
+    "ImgSpreadProps": "interface { src: string; srcset?: string | undefined; sizes?: string | undefined; width?: number | undefined; height?: number | undefined; loading?: \"eager\" | \"lazy\" | undefined; decoding?: \"async\" | \"auto\" | \"sync\" | undefined; fetchpriority?: \"auto\" | \"high\" | \"low\" | undefined }",
+    "Picture": "value: ({ src, alt, sizes, priority, class: cls, pictureClass, ...rest }: PictureProps) => PrunelleChild",
+    "PictureProps": "interface { [key: string]: unknown; src: ImageAsset | string; alt: string; sizes?: string | undefined; priority?: boolean | undefined; class?: string | undefined; pictureClass?: string | undefined }",
+    "readImageDimensions": "value: (bytes: Uint8Array) => undefined | { width: number; height: number; }"
   }
 }

@@ -1,10 +1,7 @@
 /** @jsxImportSource prunelle */
 import type { ImageAsset } from './helpers'
-import type { RuntimeImageConfig } from './remote'
-import { getAppContext } from 'prunelle/internal/server'
 import { image, pickFallbackWidth } from './helpers'
-import { noteRuntimeSrc } from './runtime'
-import { isAllowedRemote, runtimeImageUrl, runtimeSrcset, RUNTIME_IMAGE_CONFIG_SERVICE } from './remote'
+import { runtimeConfigFor, runtimeImageUrl, runtimeSrcset } from './url'
 
 // The srcsets are the files this plugin wrote into the app's own build or serves itself, never another site's.
 // prunelle-ignore-file rgpd/third-party-url
@@ -19,20 +16,9 @@ export interface PictureProps {
   [attr: string]: unknown
 }
 
-function runtimeConfig(src: string): RuntimeImageConfig {
-  const config = getAppContext()?.inject(RUNTIME_IMAGE_CONFIG_SERVICE)
-  noteRuntimeSrc(src)
-  if (config === undefined)
-    throw new Error(`@prunellejs/images: <Picture src="${src}"> resizes an image given by URL through the images() plugin: add images() to the plugins of prunelle.config.ts.`)
-  const remote = !src.startsWith('/') || src.startsWith('//')
-  if (remote && !isAllowedRemote(src, config.remote))
-    throw new Error(`@prunellejs/images: <Picture src="${src}"> is not under an allowed remote: add its prefix, such as "${URL.parse(src)?.origin ?? src}/", to images({ remote }) in prunelle.config.ts.`)
-  return config
-}
-
 export function Picture({ src, alt, sizes, priority, class: cls, pictureClass, ...rest }: PictureProps) {
   if (typeof src === 'string') {
-    const { widths, formats } = runtimeConfig(src)
+    const { widths, formats } = runtimeConfigFor(src)
     // A browser too old for <source> gets a bounded fallback width (<= 1280px) in the last format, served from this site like the rest.
     const fallbackWidth = pickFallbackWidth(widths) ?? widths[widths.length - 1]!
     const fallback = runtimeImageUrl(src, fallbackWidth, formats[formats.length - 1]!)

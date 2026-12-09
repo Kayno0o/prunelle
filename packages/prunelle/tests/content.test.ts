@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { content, defineCollection, parseFrontmatter, renderMarkdown, renderRss } from '../../plugin-content/src/index'
 import { alternateLinks, formatDate, formatNumber, i18n, localizePath } from '../../plugin-i18n/src/index'
-import { images, shareCard } from '../../plugin-images/src/index'
+import { images, shareCard } from '../../plugin-images/src/plugin'
 import { build } from '../src/build/index'
 import { sanitizeMarkdownHtml } from '../src/server/sanitize-html'
 import { devServer } from '../src/dev/index'
@@ -324,7 +324,7 @@ Contenu francais.
 `)
 
     const contentPkg = join(import.meta.dir, '../../plugin-content/src/index.ts')
-    const imagesPkg = join(import.meta.dir, '../../plugin-images/src/index.ts')
+    const imagesPkg = join(import.meta.dir, '../../plugin-images/src/plugin.ts')
     writeFileSync(join(dir, 'src/posts.ts'), `
       import { defineCollection } from ${JSON.stringify(contentPkg)}
       export const posts = defineCollection<{ title: string }>({
@@ -440,7 +440,7 @@ date: 2026-11-24
 
     // 2. Full build check: single src/content.ts imported by prunelle.config.ts + routes, auto-wired @prunellejs/images with zero resolveImage boilerplate
     const contentPkg = join(import.meta.dir, '../../plugin-content/src/index.ts')
-    const imagesPkg = join(import.meta.dir, '../../plugin-images/src/index.ts')
+    const imagesPkg = join(import.meta.dir, '../../plugin-images/src/plugin.ts')
 
     writeFileSync(join(dir, 'src/Badge.tsx'), `
       export function Badge({ label }: { label: string }) {

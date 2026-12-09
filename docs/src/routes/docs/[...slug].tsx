@@ -1,7 +1,7 @@
 import type { ContentEntry } from '@prunellejs/content'
 import type { RequestContext } from 'prunelle/server'
 import { join } from 'node:path'
-import { shareCard } from '@prunellejs/images'
+import { shareCard } from '@prunellejs/images/plugin'
 import { Head } from 'prunelle'
 import { RunningHead } from '../../components/RunningHead'
 import { type DocFrontmatter, docs, DOCS_ROOT, getFlatNav, getNavGroups, type NavGroup, type NavItem, numberChapter } from '../../content'

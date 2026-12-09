@@ -21,7 +21,7 @@ import {
   Tabs,
 } from '@prunellejs/ui'
 import { join } from 'node:path'
-import { shareCard } from '@prunellejs/images'
+import { shareCard } from '@prunellejs/images/plugin'
 import { Head } from 'prunelle'
 import pkg from '../../../packages/prunelle/package.json'
 import { GrammarDemo } from '../components/GrammarDemo'

@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { shareCard } from '@prunellejs/images'
+import { shareCard } from '@prunellejs/images/plugin'
 import { Head } from 'prunelle'
 import { RunningHead } from '../components/RunningHead'
 import { DOCS_ROOT } from '../content'

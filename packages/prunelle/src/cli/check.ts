@@ -25,7 +25,7 @@ import { collectRequirements } from '../plugins/requires'
 import { normalizeConsentConfig } from '../server/consent'
 import { cookieWarnings } from './check-consent'
 import { checkAppForms } from './check-forms'
-import { unresolvedImport } from './check-imports'
+import { movedImportWarning, unresolvedImport } from './check-imports'
 import { checkAppLinks } from './check-links'
 import { checkRegionTargets } from './check-regions'
 import { unknownCacheTagWarnings } from './check-cache'
@@ -364,7 +364,7 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
       const unresolved = unresolvedImport(file, rel, imp.source, imp.specifiers)
       if (unresolved !== undefined)
         errors.push(formatDiagnostic(locOf(root, file, sources, imp.start), unresolved))
-      const removedWarning = removedImportWarning(imp)
+      const removedWarning = removedImportWarning(imp) ?? movedImportWarning(imp.source, imp.specifiers)
       if (removedWarning !== undefined)
         warnings.push(formatDiagnostic(locOf(root, file, sources, imp.start), removedWarning, 'warning'))
     }

@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createFiles } from '../../plugin-files/src/index'
-import { images } from '../../plugin-images/src/index'
+import { images } from '../../plugin-images/src/plugin'
 import { pruneCardSources } from '../../plugin-images/src/cache'
 import { createVariantCache, isAllowedRemote } from '../../plugin-images/src/remote'
 import { build } from '../src/build/index'
@@ -136,7 +136,7 @@ describe('#439 images: build state and card sources', () => {
   it('waits for the card a prerendered page queued in the prerender bundle, and leaves no state behind', async () => {
     const root = tempDir()
     mkdirSync(join(root, 'src/routes'), { recursive: true })
-    writeFileSync(join(root, 'src/routes/index.tsx'), `import { shareCard } from '${IMAGES_PKG}'\nexport const prerender = true\nexport default function Home() { return <img src={shareCard({ title: 'Build phase card' })} alt="" /> }`)
+    writeFileSync(join(root, 'src/routes/index.tsx'), `import { shareCard } from '${IMAGES_PKG.replace(/index\.ts$/, 'plugin.ts')}'\nexport const prerender = true\nexport default function Home() { return <img src={shareCard({ title: 'Build phase card' })} alt="" /> }`)
     const manifest = await build({ root, plugins: [images({ widths: [320], formats: ['webp'] })] })
     const html = readFileSync(join(root, 'dist', manifest.routes[0]!.prerendered!['/']!), 'utf8')
     const url = /\/og\/[^"' >]+/.exec(html)?.[0]

@@ -11,8 +11,10 @@ order: 5
 
 Add `images()` to `prunelle.config.ts` to compile imported `.png`, `.jpg`, `.webp`, and `.avif` assets into content-hashed AVIF and WebP variants cached in `.prunelle-cache/images/` (imported `.gif` files pass through as-is with their dimensions to preserve animations):
 
+`@prunellejs/images` has two entries: `@prunellejs/images/plugin` holds `images()`, `shareCard()`, `optimizeImageFile()`, `createMarkdownImageResolver()` and `processImage()`, which read files and run ImageMagick, so only server code imports it. `@prunellejs/images` holds `<Picture>`, `image()` and the image types, which an island can import and render.
+
 ```ts
-import { images } from '@prunellejs/images'
+import { images } from '@prunellejs/images/plugin'
 import { defineConfig } from 'prunelle/config'
 
 export default defineConfig({
@@ -70,9 +72,18 @@ images({ remote: ['https://cms.example.com/uploads/'] })
 Generate 1200×630 OpenGraph PNG cards at build time:
 
 ```tsx
-import { shareCard } from '@prunellejs/images'
+import { shareCard } from '@prunellejs/images/plugin'
 
 const og = shareCard({ title: post.title, badge: 'Release' })
+```
+
+To store an upload smaller than it arrives, `processImage(file, { width, height, quality, maxPixels })` from `@prunellejs/images/plugin` fits it in the width and height (never enlarging it), re-encodes it to WebP without its EXIF, XMP and IPTC, and returns a `Blob`. It reads JPEG, PNG, GIF, WebP and AVIF only, and refuses with a `prunelle: ` error an image whose header claims more than `maxPixels` (50 million by default) before decoding a byte, so a small file declaring gigapixels costs nothing. It needs `magick` on `PATH`.
+
+```ts
+import { processImage } from '@prunellejs/images/plugin'
+
+const avatar = await processImage(upload, { width: 512, height: 512 })
+await Bun.write(`uploads/avatars/${user.id}.webp`, avatar)
 ```
 
 A card on a prerendered page is a file in `og/`. A card on a page rendered per request is served from memory, and its SVG source is saved in the image cache folder (`ogsrc-<slug>-<hash>.svg`, the oldest of more than 1024 removed with their cached PNG), so the URL still answers after a restart without the page being rendered first. Replicas that do not share that folder answer a card only once one of their own requests has rendered its page.

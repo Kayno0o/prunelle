@@ -5,7 +5,8 @@ import { describe, expect, test } from 'bun:test'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { images, optimizeImageFile, readImageDimensions } from '@prunellejs/images'
+import { readImageDimensions } from '@prunellejs/images'
+import { images, optimizeImageFile } from '@prunellejs/images/plugin'
 import { tailwind } from '@prunellejs/tailwind'
 import { build } from '../src/build/index'
 import { checkProject } from '../src/cli/check'
@@ -188,7 +189,7 @@ export default function Home() {
 }
 `)
       writeFileSync(join(dir, 'prunelle.config.ts'), `
-import { images } from ${JSON.stringify(IMAGES_MOD)}
+import { images } from ${JSON.stringify(IMAGES_MOD.replace(/index\.ts$/, 'plugin.ts'))}
 export default { plugins: [images()] }
 `)
 

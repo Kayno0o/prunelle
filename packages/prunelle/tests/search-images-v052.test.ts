@@ -635,7 +635,7 @@ describe('#257 @prunellejs/images prunes its og and md cache, sizes its stores a
     mkdirSync(cacheDir, { recursive: true })
     writeFileSync(join(dir, 'hero.png'), VALID_1X1_PNG)
     writeFileSync(join(dir, 'src/routes/index.tsx'), `
-      import { optimizeImageFile, shareCard } from ${JSON.stringify(join(import.meta.dir, '../../plugin-images/src/index.ts'))}
+      import { optimizeImageFile, shareCard } from ${JSON.stringify(join(import.meta.dir, '../../plugin-images/src/plugin.ts'))}
       export const prerender = true
       export default function Home() {
         const hero = optimizeImageFile(${JSON.stringify(join(dir, 'hero.png'))}, { cacheDir: ${JSON.stringify(cacheDir)}, widths: [1], formats: ['webp'] })
@@ -681,7 +681,7 @@ describe('#257 @prunellejs/images prunes its og and md cache, sizes its stores a
   it('serves every card the page rendered at runtime when the build registered more than the floor', async () => {
     const dir = makeTemp('prunelle-store-size-')
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
-    const IMAGES = JSON.stringify(join(import.meta.dir, '../../plugin-images/src/index.ts'))
+    const IMAGES = JSON.stringify(join(import.meta.dir, '../../plugin-images/src/plugin.ts'))
     writeFileSync(join(dir, 'src/routes/index.tsx'), `
       import { shareCard } from ${IMAGES}
       export const prerender = true
@@ -1113,7 +1113,7 @@ describe('#386 @prunellejs/images — ogsrc retention, async failure safety, GIF
       const cardApp = makeTemp('prunelle-card-fail-')
       mkdirSync(join(cardApp, 'src/routes'), { recursive: true })
       writeFileSync(join(cardApp, 'src/routes/index.tsx'), `
-        import { shareCard } from ${JSON.stringify(join(import.meta.dir, '../../plugin-images/src/index.ts'))}
+        import { shareCard } from ${JSON.stringify(join(import.meta.dir, '../../plugin-images/src/plugin.ts'))}
         export const prerender = true
         export default function Home() { return <main data-card={shareCard({ title: 'Broken Card' })} /> }
       `)
@@ -1124,7 +1124,7 @@ describe('#386 @prunellejs/images — ogsrc retention, async failure safety, GIF
       mkdirSync(join(mdApp, 'src/routes'), { recursive: true })
       writeFileSync(join(mdApp, 'hero.png'), VALID_1X1_PNG)
       writeFileSync(join(mdApp, 'src/routes/index.tsx'), `
-        import { optimizeImageFile } from ${JSON.stringify(join(import.meta.dir, '../../plugin-images/src/index.ts'))}
+        import { optimizeImageFile } from ${JSON.stringify(join(import.meta.dir, '../../plugin-images/src/plugin.ts'))}
         export const prerender = true
         export default function Home() {
           const hero = optimizeImageFile(${JSON.stringify(join(mdApp, 'hero.png'))}, { widths: [1], formats: ['webp'] })

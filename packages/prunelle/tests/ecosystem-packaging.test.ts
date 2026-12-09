@@ -88,7 +88,7 @@ describe('#3570 ecosystem packaging & shared helpers', () => {
 import { createAuth } from '@prunellejs/auth'
 import { defineCollection } from '@prunellejs/content'
 import { mcp } from '@prunellejs/mcp'
-import { images } from '@prunellejs/images'
+import { images } from '@prunellejs/images/plugin'
 import { seo } from '@prunellejs/seo'
 import { createJobs } from '@prunellejs/jobs'
 import { createFiles, memoryFiles } from '@prunellejs/files'

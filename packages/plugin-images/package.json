@@ -11,6 +11,7 @@
   ],
   "exports": {
     ".": "./src/index.ts",
+    "./plugin": "./src/plugin.ts",
     "./ambient": "./src/ambient.d.ts"
   },
   "engines": {

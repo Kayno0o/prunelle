@@ -7,7 +7,7 @@ import { content, defineCollection, renderMarkdown, renderRss } from '../../plug
 import { registeredCollections } from '../../plugin-content/src/collection'
 import { sanitizeMarkdownHtml } from '../src/server/sanitize-html'
 import { i18n } from '../../plugin-i18n/src/index'
-import { images, optimizeImageFile, shareCard } from '../../plugin-images/src/index'
+import { images, optimizeImageFile, shareCard } from '../../plugin-images/src/plugin'
 import { ENCODE_SLOTS } from '../../plugin-images/src/pipeline'
 import { seo } from '../../plugin-seo/src/index'
 import { spa } from '../../plugin-spa/src/index'
@@ -21,6 +21,7 @@ import { testApp } from '../src/test/index'
 
 const CONTENT_PKG = join(import.meta.dir, '../../plugin-content/src/index.ts')
 const IMAGES_PKG = join(import.meta.dir, '../../plugin-images/src/index.ts')
+const IMAGES_PLUGIN = join(import.meta.dir, '../../plugin-images/src/plugin.ts')
 const REPO_ROOT = join(import.meta.dir, '../../..')
 const tempDirs: string[] = []
 
@@ -808,7 +809,7 @@ describe('Issue #3635 Part 1 — Cross-plugin audit fixes', () => {
       writeFileSync(join(dir, 'src/routes/index.tsx'), `
         import { raw } from 'prunelle/internal/ssr'
         import { defineCollection } from ${JSON.stringify(CONTENT_PKG)}
-        import { shareCard } from ${JSON.stringify(IMAGES_PKG)}
+        import { shareCard } from ${JSON.stringify(IMAGES_PLUGIN)}
         const posts = defineCollection({ dir: 'content/posts' })
         export default function Home() {
           const entry = posts.get('post')!
@@ -887,7 +888,7 @@ prev=; for arg; do [ "$prev" = -write ] && [ "\${arg#mpr:}" = "$arg" ] && printf
     const names = [...Array.from({ length: 19 }, (_, i) => `i${i}`), 'bad']
     for (const name of names)
       writeFileSync(join(dir, `src/assets/${name}.png`), makePng(64, 48))
-    writeFileSync(join(dir, 'prunelle.config.ts'), `import { images } from '${IMAGES_PKG}'\nexport default { plugins: [images({ widths: [16, 32] })], compliance: { legalNotice: false } }\n`)
+    writeFileSync(join(dir, 'prunelle.config.ts'), `import { images } from '${IMAGES_PLUGIN}'\nexport default { plugins: [images({ widths: [16, 32] })], compliance: { legalNotice: false } }\n`)
     writeFileSync(join(dir, 'src/routes/index.tsx'), [
       ...names.map(name => `import ${name} from '../assets/${name}.png'`),
       `export default function Home() { return <main>{[${names.join(', ')}].map(img => <img src={img.src} alt="" />)}</main> }`,
@@ -922,7 +923,7 @@ prev=; for arg; do [ "$prev" = -write ] && [ "\${arg#mpr:}" = "$arg" ] && printf
 describe('@prunellejs/images decodes each image once per format (#3677)', () => {
   function app(dir: string, name: string, config: string) {
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
-    writeFileSync(join(dir, 'prunelle.config.ts'), `import { images } from '${IMAGES_PKG}'\nexport default { plugins: [images(${config})], compliance: { legalNotice: false } }\n`)
+    writeFileSync(join(dir, 'prunelle.config.ts'), `import { images } from '${IMAGES_PLUGIN}'\nexport default { plugins: [images(${config})], compliance: { legalNotice: false } }\n`)
     writeFileSync(join(dir, 'src/routes/index.tsx'), `import { image } from '${IMAGES_PKG}'\nimport photo from '../assets/${name}'\nexport default function Home() { return <img {...image(photo, { sizes: '100vw' })} alt="" /> }\n`)
   }
 

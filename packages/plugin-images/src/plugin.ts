@@ -44,6 +44,10 @@ import {
 } from './runtime'
 
 export { CONTENT_IMAGE_RESOLVER_SERVICE }
+export { configureShareCard, shareCard } from './card'
+export { processImage } from './process'
+export type { ProcessImageOptions } from './process'
+export type { ShareCardDefaults, ShareCardInput } from './card'
 
 export interface ImagesPluginOptions {
   widths?: number[] | undefined

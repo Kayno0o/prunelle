@@ -6,7 +6,8 @@ Tier: stable. A breaking change waits for the next minor, at most one every two 
 
 ## Imports
 
-- `@prunellejs/images`: `images`, `image`, `Picture`, `shareCard`, `configureShareCard`, `optimizeImageFile`, `createMarkdownImageResolver`, `readImageDimensions`; types `ImagesPluginOptions`, `ImageAsset`, `ImageHelperOptions`, `ImgSpreadProps`, `PictureProps`, `ShareCardDefaults`, `ShareCardInput`, `OptimizeImageFileOptions`, `MarkdownImageResolverOptions`.
+- `@prunellejs/images` (browser-safe, an island may import it): `image`, `Picture`, `readImageDimensions`; types `ImageAsset`, `ImageHelperOptions`, `ImgSpreadProps`, `PictureProps`. A `<Picture src="/url">` renders on the server only: an island passes an imported image.
+- `@prunellejs/images/plugin` (server only): `images`, `shareCard`, `configureShareCard`, `optimizeImageFile`, `createMarkdownImageResolver`, `processImage`; types `ImagesPluginOptions`, `ShareCardDefaults`, `ShareCardInput`, `OptimizeImageFileOptions`, `MarkdownImageResolverOptions`, `ProcessImageOptions`. Before 0.12 these came from `@prunellejs/images`: `prunelle check` warns with the new import.
 - `@prunellejs/images/ambient`: ambient module declarations for `.png`, `.jpg`, `.jpeg`, `.webp`, `.avif`, `.gif` imports as `ImageAsset` (auto-referenced when importing `@prunellejs/images`; `.gif` imports pass through as-is with parsed dimensions to preserve animation).
 
 ## Plugin Setup (`images(options?)`)
@@ -28,13 +29,14 @@ Tier: stable. A breaking change waits for the next minor, at most one every two 
 - `image(asset, { sizes?, priority? })`: returns `ImgSpreadProps` (`src`, `srcset`, `sizes`, `width`, `height`, `loading`, `decoding`, `fetchpriority`) for `<img {...image(hero)} alt="..." />`.
 - `shareCard({ title, subtitle?, badge?, image?, background?, color?, accent? })`: renders and caches a PNG card under `public/og/*.png` (via `rsvg-convert` or `magick`) and returns its URL (prefixed with `site` when configured). On a page rendered per request the card is served from memory and its SVG source is kept in the cache folder (`ogsrc-*.svg`, the oldest of more than 1024 removed), so the URL answers after a restart; replicas not sharing that folder answer it only after rendering the page.
 - `optimizeImageFile(absPath, options?)`: synchronously optimizes a local file into `dist/public/img/`.
+- `processImage(blob | bytes, { width?, height?, quality?, maxPixels? })`: resizes an image the app receives (an upload) to fit `width` x `height` without enlarging it, re-encodes it to WebP (`quality` default 80, EXIF/XMP/IPTC dropped) and returns a `Blob`. Throws `prunelle: ...` for bytes that are not JPEG, PNG, GIF, WebP or AVIF, and for a header claiming more than `maxPixels` (default 50 million) before any decoding; needs `magick`.
 - `readImageDimensions(bytes)`: `{ width, height }` from a PNG, GIF, WebP, JPEG, AVIF, BMP, ICO, TIFF or SVG header, with no process, as the image is displayed: rotated JPEG/PNG/WebP/TIFF (EXIF Orientation 5–8) and AVIF (`irot` 90°/270°) swap width and height to match their displayed orientation and encoded variants.
 
 ## Snippets
 
 ```ts
 // prunelle.config.ts
-import { images } from '@prunellejs/images'
+import { images } from '@prunellejs/images/plugin'
 import { defineConfig } from 'prunelle/config'
 
 export default defineConfig({
@@ -44,7 +46,8 @@ export default defineConfig({
 ```
 
 ```tsx
-import { Picture, shareCard } from '@prunellejs/images'
+import { Picture } from '@prunellejs/images'
+import { shareCard } from '@prunellejs/images/plugin'
 import { Head } from 'prunelle'
 import hero from '../assets/hero.png'
 

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { icons } from '../../plugin-icons/src/plugin'
-import { images } from '../../plugin-images/src/index'
+import { images } from '../../plugin-images/src/plugin'
 import type { MailerOptions } from '../../plugin-mail/src/index'
 import { createMailer, MailNotConfiguredError } from '../../plugin-mail/src/index'
 import { seo } from '../../plugin-seo/src/index'

@@ -5,19 +5,15 @@ import { mkdirSync, readdirSync, statSync } from 'node:fs'
 import { rename } from 'node:fs/promises'
 import { join } from 'node:path'
 import { PUBLIC_FILES_SERVICE, serviceKey } from 'prunelle/config'
+import { getAppContext } from 'prunelle/internal/server'
 import { DROP_METADATA_KEEP_ICC, runMagick } from './pipeline'
-import { etagMatchesHeader, hasMagick } from './runtime'
+import { etagMatchesHeader, hasMagick, noteRuntimeSrc } from './runtime'
+import { isAllowedRemote, RUNTIME_IMAGE_PATH, setRuntimeConfigReader } from './url'
+import type { ImageFormat, RuntimeImageConfig } from './url'
 
-export const RUNTIME_IMAGE_PATH = '/_img'
+export { isAllowedRemote, RUNTIME_IMAGE_PATH, runtimeImageUrl, runtimeSrcset } from './url'
+export type { ImageFormat, RuntimeImageConfig } from './url'
 export const DEFAULT_RUNTIME_CACHE_BYTES = 256 * 1024 * 1024
-
-export type ImageFormat = 'avif' | 'webp'
-
-export interface RuntimeImageConfig {
-  readonly widths: readonly number[]
-  readonly formats: readonly ImageFormat[]
-  readonly remote: readonly string[]
-}
 
 /** What `<Picture>` needs to write the srcsets of an image given by URL. */
 export const RUNTIME_IMAGE_CONFIG_SERVICE = serviceKey<RuntimeImageConfig>('prunelle.images.runtimeConfig')
@@ -49,27 +45,16 @@ export function sniffCoder(bytes: Uint8Array): string | undefined {
   return SIGNATURES.find(signature => signature.matches(bytes))?.coder
 }
 
-/** Whether `src` lies under one of the allowed prefixes: same scheme, host and port, and a path matching the prefix on a `/` segment boundary, read after `..` is resolved. A query or a fragment is refused: each would be one more image to fetch and cache. */
-export function isAllowedRemote(src: string, allow: readonly string[]): boolean {
-  const url = URL.parse(src)
-  if (url === null || (url.protocol !== 'https:' && url.protocol !== 'http:') || url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '')
-    return false
-  return allow.some((prefix) => {
-    const allowed = URL.parse(prefix)
-    if (allowed === null || allowed.origin !== url.origin)
-      return false
-    if (allowed.pathname.endsWith('/'))
-      return url.pathname.startsWith(allowed.pathname)
-    return url.pathname === allowed.pathname || url.pathname.startsWith(`${allowed.pathname}/`)
-  })
-}
-
-export function runtimeImageUrl(src: string, width: number, format: ImageFormat): string {
-  return `${RUNTIME_IMAGE_PATH}?${new URLSearchParams({ src, w: String(width), f: format })}`
-}
-
-export function runtimeSrcset(src: string, widths: readonly number[], format: ImageFormat): string {
-  return widths.map(width => `${runtimeImageUrl(src, width, format)} ${width}w`).join(', ')
+/** What `<Picture src>` renders with while a page is rendered on the server, and notes the URL for a `--static` export; throws for a remote URL off `remote`. */
+function readPictureConfig(src: string): RuntimeImageConfig | undefined {
+  const config = getAppContext()?.inject(RUNTIME_IMAGE_CONFIG_SERVICE)
+  noteRuntimeSrc(src)
+  if (config === undefined)
+    return undefined
+  const remote = !src.startsWith('/') || src.startsWith('//')
+  if (remote && !isAllowedRemote(src, config.remote))
+    throw new Error(`@prunellejs/images: <Picture src="${src}"> is not under an allowed remote: add its prefix, such as "${URL.parse(src)?.origin ?? src}/", to images({ remote }) in prunelle.config.ts.`)
+  return config
 }
 
 interface VariantCache {
@@ -201,6 +186,7 @@ export interface RuntimeImageRouteOptions extends RuntimeImageConfig {
 /** `GET /_img?src=&w=&f=`: a declared width and format of a public upload or an allowed remote image; anything else is refused before any work. */
 export function registerRuntimeImages(api: ServerPluginAPI, options: RuntimeImageRouteOptions): void {
   api.provide(RUNTIME_IMAGE_CONFIG_SERVICE, { widths: options.widths, formats: options.formats, remote: options.remote })
+  setRuntimeConfigReader(readPictureConfig)
   const cache = createVariantCache(join(options.cacheDir, 'runtime'), options.maxBytes)
   const pending = new Map<string, Promise<Uint8Array<ArrayBuffer> | undefined>>()
   // Two widths of one remote image asked together share the download.

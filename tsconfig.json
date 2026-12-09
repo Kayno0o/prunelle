@@ -32,6 +32,7 @@
       "@prunellejs/icons/plugin": ["./packages/plugin-icons/src/plugin.ts"],
       "@prunellejs/icons/search": ["./packages/plugin-icons/src/search.ts"],
       "@prunellejs/images": ["./packages/plugin-images/src/index.ts"],
+      "@prunellejs/images/plugin": ["./packages/plugin-images/src/plugin.ts"],
       "@prunellejs/spa": ["./packages/plugin-spa/src/index.ts"],
       "@prunellejs/seo": ["./packages/plugin-seo/src/index.ts"],
       "@prunellejs/mail": ["./packages/plugin-mail/src/index.ts"],
