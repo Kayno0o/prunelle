@@ -145,6 +145,32 @@ describe('#439 images: build state and card sources', () => {
     expect(Object.getOwnPropertySymbols(globalThis).some(symbol => symbol.description === 'pru.images.buildState')).toBe(false)
   })
 
+  it('renders a <Picture src> in a prerendered page and a test app through useService, with no key left on globalThis (#442)', async () => {
+    const root = tempDir()
+    mkdirSync(join(root, 'src/routes'), { recursive: true })
+    writeFileSync(join(root, 'src/routes/index.tsx'), `import { Picture } from '${IMAGES_PKG}'\nexport const prerender = true\nexport default function Home() { return <Picture src="/files/hero.png" alt="Hero" /> }`)
+    const plugins = [images({ widths: [320], formats: ['webp'] })]
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const manifest = await build({ root, plugins })
+      expect(readFileSync(join(root, 'dist', manifest.routes[0]!.prerendered!['/']!), 'utf8')).toContain('/_img?src=%2Ffiles%2Fhero.png&amp;w=320&amp;f=webp 320w')
+    }
+    finally {
+      warn.mockRestore()
+    }
+    const app = await testApp({ root, plugins })
+    expect(await (await app.get('/')).text()).toContain('/_img?src=%2Ffiles%2Fhero.png&amp;w=320&amp;f=webp 320w')
+    expect(Object.getOwnPropertySymbols(globalThis).some(symbol => symbol.description?.startsWith('prunelle.images'))).toBe(false)
+  })
+
+  it('keeps no `Symbol.for` or `globalThis` state in the images sources (#442)', async () => {
+    const dir = join(import.meta.dir, '../../plugin-images/src')
+    for (const file of readdirSync(dir).filter(name => /\.tsx?$/.test(name))) {
+      const source = readFileSync(join(dir, file), 'utf8')
+      expect(source.includes('Symbol.for('), `${file} holds state on globalThis under a Symbol.for key`).toBe(false)
+    }
+  })
+
   it('keeps the newest ogsrc-*.svg files up to the cap, with the PNG cached for the ones removed', () => {
     const dir = tempDir()
     for (const [i, stem] of ['a', 'b', 'c', 'd'].entries()) {

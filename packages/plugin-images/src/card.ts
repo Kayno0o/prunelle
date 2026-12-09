@@ -5,8 +5,7 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, extname, join, resolve } from 'node:path'
 import { isInside, serviceKey } from 'prunelle/config'
-import { getAppContext } from 'prunelle/internal/server'
-import { escAttr } from 'prunelle/server'
+import { escAttr, getAppContext } from 'prunelle/server'
 import type { RuntimeImagePayload, RuntimeImageResolver } from './runtime'
 import { pruneCardSources } from './cache'
 import {

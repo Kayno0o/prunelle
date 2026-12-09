@@ -6,7 +6,7 @@ import type { SeoPluginOptions } from './index'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { isInside } from 'prunelle/config'
-import { getAppContext } from 'prunelle/internal/server'
+import { getAppContext } from 'prunelle/server'
 import { decodeEntities, parseRoute } from './check-head'
 
 const MAX_TITLE = 60

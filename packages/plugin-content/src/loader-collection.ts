@@ -1,7 +1,6 @@
 // Loader-backed async collection implementation (`defineCollection({ load, ... })`) for headless CMSs, databases, and APIs.
 
-import type { AppRuntimeContext, RequestContext } from 'prunelle/internal/server'
-import type { StandardSchemaV1 } from 'prunelle/server'
+import type { AppRuntimeContext, RequestContext, StandardSchemaV1 } from 'prunelle/server'
 import type {
   AsyncCollection,
   CollectionCheckResult,
@@ -11,8 +10,7 @@ import type {
   LoaderCollectionOptions,
 } from './types'
 import { relative } from 'node:path'
-import { currentRequest, getAppContext } from 'prunelle/internal/server'
-import { formatIssuePath, formatSchemaIssues, validateSchema } from 'prunelle/server'
+import { currentRequest, formatIssuePath, formatSchemaIssues, getAppContext, validateSchema } from 'prunelle/server'
 import { currentApp } from './app'
 import {
   buildContentEntry,

@@ -22,6 +22,7 @@
     ".": "./src/index.ts",
     "./server": "./src/server/public.ts",
     "./config": "./src/plugins/public.ts",
+    "./swap": "./src/dom/swap-public.ts",
     "./test": "./src/test/index.ts",
     "./build": "./src/build/index.ts",
     "./ts-plugin": "./ts-plugin.cjs",

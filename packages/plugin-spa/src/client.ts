@@ -6,9 +6,8 @@
 // - Restores scroll position on popstate, scrolls to #hash targets, manages focus & polite live announcements
 // - Opt-in prefetch via [data-pru-prefetch] (bounded 8-entry / 15s TTL cache, respects Save-Data)
 
-import type { EntryScroll } from 'prunelle/internal/swap'
-import { countView, fetchKeyOf, getCachedHtml, HTML_ACCEPT, inflightPrefetch, isSameDocRegionState, listenIntent, nextDocId, prefetch, prefetchCache, setDocId } from 'prunelle/internal/prefetch'
-import { announce, ANNOUNCER_ID, entryScroll, readScrolls, replaceKeeping, restoreScroll, saveScroll, swapInTransition, syncElementAttrs, trackScroll, trustedHtml, writeScrolls } from 'prunelle/internal/swap'
+import type { EntryScroll } from 'prunelle/swap'
+import { announce, ANNOUNCER_ID, countView, entryScroll, fetchKeyOf, getCachedHtml, HTML_ACCEPT, inflightPrefetch, isSameDocRegionState, listenIntent, nextDocId, prefetch, prefetchCache, readScrolls, replaceKeeping, restoreScroll, saveScroll, setDocId, swapInTransition, syncElementAttrs, trackScroll, trustedHtml, writeScrolls } from 'prunelle/swap'
 
 export { prefetch }
 export { useNavigation } from './navigation'

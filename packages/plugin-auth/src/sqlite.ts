@@ -5,7 +5,7 @@ import type { AuthSession, AuthStore, AuthUser, DeleteUserResult, OAuthAccount, 
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, resolve } from 'node:path'
 import { Database } from 'bun:sqlite'
-import { getAppContext } from 'prunelle/internal/server'
+import { getAppContext } from 'prunelle/server'
 import type { SqliteActivity } from './sqlite-activity'
 import { sqliteActivity } from './sqlite-activity'
 import { createSqliteStoreExt } from './sqlite-ext'

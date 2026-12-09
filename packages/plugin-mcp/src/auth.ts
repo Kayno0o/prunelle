@@ -1,11 +1,10 @@
 // Bearer-token resolution, request authorization (static token and custom `authenticate` hook),
 // and batch-aware POST rate limiting for @prunellejs/mcp.
 
-import type { RateLimit, RateLimiter, RequestContext, SharedStore } from 'prunelle/server'
+import type { RateLimit, RateLimiter, RequestContext } from 'prunelle/server'
 import { readFile, stat } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { rateLimitKey } from 'prunelle/internal/server'
-import { safeEqual } from 'prunelle/server'
+import { rateLimitKey, safeEqual } from 'prunelle/server'
 
 export type McpTokenSource =
   | string
@@ -28,8 +27,6 @@ export const MIN_TOKEN_BYTES = 32
 /** Wrong or missing bearer tokens one client may send per window before the endpoint answers 429. */
 export const FAILED_AUTH_MAX = 10
 export const FAILED_AUTH_WINDOW_MS = 60_000
-
-const MCP_POST_SCOPE = '@prunellejs/mcp:post'
 
 interface CachedTokenFile {
   mtimeNs: bigint
@@ -176,65 +173,15 @@ export function createAuthorizer(
   }
 }
 
-// Consumes `count` hits in one SQL statement (SQLite) or one locked transaction (Postgres), avoiding N sequential round-trips per JSON-RPC batch.
-async function hitSharedBatch(
-  shared: SharedStore,
-  scope: string,
-  key: string,
-  count: number,
-  max: number,
-  windowMs: number,
-): Promise<number> {
-  if (count > max)
-    return Math.max(1, Math.ceil(windowMs / 1000))
-  const now = Date.now()
-  const expires = now + windowMs
-  const cutoff = now - windowMs
-  const insertBatch = async (tx: SharedStore['sql']): Promise<number> => {
-    const inserted = await tx`with recursive seq(n) as (select 1 union all select n + 1 from seq where n < ${count}) insert into prunelle_rate_hits (scope, key, at, expires) select ${scope}, ${key}, ${now}, ${expires} from seq where (select count(*) from prunelle_rate_hits where scope = ${scope} and key = ${key} and at > ${cutoff}) + ${count} <= ${max}`
-    return inserted.count
-  }
-  const insertedCount = shared.kind === 'sqlite'
-    ? await insertBatch(shared.sql)
-    : await shared.sql.begin(async (tx) => {
-      await tx`select pg_advisory_xact_lock(hashtext(${`${scope}\n${key}`}))`
-      return insertBatch(tx)
-    })
-  if (insertedCount > 0)
-    return 0
-  const keep = max - count
-  const rows: { at: number | string }[] = await shared.sql`select at from prunelle_rate_hits where scope = ${scope} and key = ${key} and at > ${cutoff} order by at desc limit ${keep + 1}`
-  if (rows.length <= keep)
-    return 1
-  return Math.max(1, Math.ceil((Number(rows[keep]!.at) + windowMs - now) / 1000))
-}
-
+/** Counts a request of `cost` calls (a JSON-RPC batch) against the endpoint's limit together, so a refused batch burns nothing. */
 export function createPostTokenConsumer(
   serverRateLimit: RateLimit<RequestContext> | undefined,
   postLimiter: RateLimiter | undefined,
-  sharedStore: SharedStore | undefined,
-): ((ctx: RequestContext, count: number) => Promise<Response | undefined>) | undefined {
+): ((ctx: RequestContext, cost: number) => Promise<Response | undefined>) | undefined {
   if (postLimiter === undefined || serverRateLimit === undefined)
     return undefined
-  return async (ctx: RequestContext, count: number): Promise<Response | undefined> => {
-    if (count <= 0)
-      return undefined
-    const key = rateLimitKey(serverRateLimit, ctx)
-    if (count === 1) {
-      const retryAfter = await postLimiter.hit(key)
-      return retryAfter > 0 ? mcpTooManyRequests(retryAfter) : undefined
-    }
-    if (sharedStore !== undefined) {
-      const retryAfter = await hitSharedBatch(sharedStore, MCP_POST_SCOPE, key, count, serverRateLimit.max, serverRateLimit.windowMs)
-      return retryAfter > 0 ? mcpTooManyRequests(retryAfter) : undefined
-    }
-    if (count > serverRateLimit.max)
-      return mcpTooManyRequests(Math.max(1, Math.ceil(serverRateLimit.windowMs / 1000)))
-    for (let i = 0; i < count; i++) {
-      const retryAfter = await postLimiter.hit(key)
-      if (retryAfter > 0)
-        return mcpTooManyRequests(retryAfter)
-    }
-    return undefined
+  return async (ctx, cost) => {
+    const retryAfter = await postLimiter.hit(rateLimitKey(serverRateLimit, ctx), cost)
+    return retryAfter > 0 ? mcpTooManyRequests(retryAfter) : undefined
   }
 }

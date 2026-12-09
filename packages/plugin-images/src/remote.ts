@@ -4,19 +4,15 @@ import type { PublicFilesService, ServerPluginAPI } from 'prunelle/config'
 import { mkdirSync, readdirSync, statSync } from 'node:fs'
 import { rename } from 'node:fs/promises'
 import { join } from 'node:path'
-import { PUBLIC_FILES_SERVICE, serviceKey } from 'prunelle/config'
-import { getAppContext } from 'prunelle/internal/server'
+import { PUBLIC_FILES_SERVICE } from 'prunelle/config'
 import { DROP_METADATA_KEEP_ICC, runMagick } from './pipeline'
 import { etagMatchesHeader, hasMagick, noteRuntimeSrc } from './runtime'
-import { isAllowedRemote, RUNTIME_IMAGE_PATH, setRuntimeConfigReader } from './url'
+import { isAllowedRemote, RUNTIME_IMAGE_CONFIG_SERVICE, RUNTIME_IMAGE_PATH } from './url'
 import type { ImageFormat, RuntimeImageConfig } from './url'
 
-export { isAllowedRemote, RUNTIME_IMAGE_PATH, runtimeImageUrl, runtimeSrcset } from './url'
+export { isAllowedRemote, RUNTIME_IMAGE_CONFIG_SERVICE, RUNTIME_IMAGE_PATH, runtimeImageUrl, runtimeSrcset } from './url'
 export type { ImageFormat, RuntimeImageConfig } from './url'
 export const DEFAULT_RUNTIME_CACHE_BYTES = 256 * 1024 * 1024
-
-/** What `<Picture>` needs to write the srcsets of an image given by URL. */
-export const RUNTIME_IMAGE_CONFIG_SERVICE = serviceKey<RuntimeImageConfig>('prunelle.images.runtimeConfig')
 
 const FETCH_TIMEOUT_MS = 10_000
 const MAX_SOURCE_BYTES = 25 * 1024 * 1024
@@ -46,15 +42,14 @@ export function sniffCoder(bytes: Uint8Array): string | undefined {
 }
 
 /** What `<Picture src>` renders with while a page is rendered on the server, and notes the URL for a `--static` export; throws for a remote URL off `remote`. */
-function readPictureConfig(src: string): RuntimeImageConfig | undefined {
-  const config = getAppContext()?.inject(RUNTIME_IMAGE_CONFIG_SERVICE)
-  noteRuntimeSrc(src)
-  if (config === undefined)
-    return undefined
-  const remote = !src.startsWith('/') || src.startsWith('//')
-  if (remote && !isAllowedRemote(src, config.remote))
-    throw new Error(`@prunellejs/images: <Picture src="${src}"> is not under an allowed remote: add its prefix, such as "${URL.parse(src)?.origin ?? src}/", to images({ remote }) in prunelle.config.ts.`)
-  return config
+function pictureConfigReader(config: RuntimeImageConfig): (src: string) => RuntimeImageConfig {
+  return (src) => {
+    noteRuntimeSrc(src)
+    const remote = !src.startsWith('/') || src.startsWith('//')
+    if (remote && !isAllowedRemote(src, config.remote))
+      throw new Error(`@prunellejs/images: <Picture src="${src}"> is not under an allowed remote: add its prefix, such as "${URL.parse(src)?.origin ?? src}/", to images({ remote }) in prunelle.config.ts.`)
+    return config
+  }
 }
 
 interface VariantCache {
@@ -185,8 +180,7 @@ export interface RuntimeImageRouteOptions extends RuntimeImageConfig {
 
 /** `GET /_img?src=&w=&f=`: a declared width and format of a public upload or an allowed remote image; anything else is refused before any work. */
 export function registerRuntimeImages(api: ServerPluginAPI, options: RuntimeImageRouteOptions): void {
-  api.provide(RUNTIME_IMAGE_CONFIG_SERVICE, { widths: options.widths, formats: options.formats, remote: options.remote })
-  setRuntimeConfigReader(readPictureConfig)
+  api.provide(RUNTIME_IMAGE_CONFIG_SERVICE, pictureConfigReader({ widths: options.widths, formats: options.formats, remote: options.remote }))
   const cache = createVariantCache(join(options.cacheDir, 'runtime'), options.maxBytes)
   const pending = new Map<string, Promise<Uint8Array<ArrayBuffer> | undefined>>()
   // Two widths of one remote image asked together share the download.

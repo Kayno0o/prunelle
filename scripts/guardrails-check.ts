@@ -11,6 +11,7 @@ import { isEmptyErrorHandler } from './guardrails-empty-handlers'
 export type ViolationKind =
   | 'browser-pure-import'
   | 'cross-plugin-import'
+  | 'internal-import'
   | 'no-as-any'
   | 'no-ts-directive'
   | 'empty-catch'
@@ -249,6 +250,23 @@ function checkBrowserPureImport(
   return undefined
 }
 
+export function isFirstPartyPluginFile(file: string): boolean {
+  return pluginPackageDir(file) !== undefined || file.startsWith('packages/ui/src/')
+}
+
+// What a plugin needs from core is on a public entry: a third-party plugin has no other.
+function checkInternalImport(file: string, specifier: string, line: number): GuardrailViolation | undefined {
+  if (!specifier.startsWith('prunelle/internal/'))
+    return undefined
+  return {
+    kind: 'internal-import',
+    file,
+    line,
+    detail: `first-party plugin imports "${specifier}"`,
+    fix: 'import it from prunelle, prunelle/server, prunelle/config or prunelle/swap, promoting the name onto one of them if a plugin needs it (docs: production/plugin-api)',
+  }
+}
+
 function checkCrossPluginImport(
   file: string,
   ownDir: string,
@@ -337,6 +355,11 @@ export function analyzeFile(
     }
     if (pluginDir !== undefined && ownPkgName !== undefined) {
       const violation = checkCrossPluginImport(file, pluginDir, ownPkgName, specifier, line)
+      if (violation !== undefined)
+        violations.push(violation)
+    }
+    if (isFirstPartyPluginFile(file)) {
+      const violation = checkInternalImport(file, specifier, line)
       if (violation !== undefined)
         violations.push(violation)
     }

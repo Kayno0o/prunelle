@@ -3,7 +3,7 @@
 
 import type { Socket, SocketHandler, TLSOptions } from 'bun'
 import type { MailTransport, SentMail } from './types'
-import { isLoopbackHost } from 'prunelle/internal/server'
+import { isLoopbackHost } from 'prunelle/server'
 import { buildMimeMessage, dotStuffSmtpData, mailDomain, validateEhloHost } from './mime'
 import { extractEmailAddress, MailDeliveryError, MailDeliveryUnknownError } from './types'
 

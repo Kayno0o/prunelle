@@ -3,8 +3,7 @@
 import type { ActionContext, ActionResult, RateLimit, RateLimiter, RequestContext, ServerAction, StandardSchemaV1 } from 'prunelle/server'
 import type { McpPruneMode, McpToolResult } from './format'
 import type { JsonSchemaObject } from './schema'
-import { rateLimitKey } from 'prunelle/internal/server'
-import { formatSchemaIssues, nodeEnv, validateSchema } from 'prunelle/server'
+import { formatSchemaIssues, nodeEnv, rateLimitKey, validateSchema } from 'prunelle/server'
 import { applyOutputBudget, finalizeToolValue, formatFieldErrors, formatResponseResult } from './format'
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26'
@@ -135,7 +134,8 @@ async function handleResourceRead(
   }
 }
 
-export type BatchRateLimitCheck = (ctx: RequestContext, extraCalls: number) => Promise<Response | undefined>
+/** Counts `cost` calls against the endpoint's limit, answering 429 when they do not fit. */
+export type BatchRateLimitCheck = (ctx: RequestContext, cost: number) => Promise<Response | undefined>
 
 function budgetSpent(item: unknown): JsonRpcResponse | null {
   const id = typeof item === 'object' && item !== null ? (item as Partial<JsonRpcRequest>).id : undefined
@@ -367,21 +367,20 @@ export function createRpcDispatcher(cfg: RpcDispatcherConfig) {
       payload = await ctx.request.json()
     }
     catch {
-      return Response.json(
+      const limited = await checkBatchRateLimit?.(ctx, 1)
+      return limited ?? Response.json(
         { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } },
         { status: 400 },
       )
     }
 
+    // Counted once the body is read, a batch as its calls together: one that does not fit burns nothing.
+    const refused = Array.isArray(payload) ? refuseBatch(payload) : undefined
+    const limited = refused ?? await checkBatchRateLimit?.(ctx, Array.isArray(payload) ? payload.length : 1)
+    if (limited !== undefined)
+      return limited
+
     if (Array.isArray(payload)) {
-      const refused = refuseBatch(payload)
-      if (refused !== undefined)
-        return refused
-      if (checkBatchRateLimit !== undefined && payload.length > 1) {
-        const limited = await checkBatchRateLimit(ctx, payload.length - 1)
-        if (limited !== undefined)
-          return limited
-      }
       const responses = await runBatch(payload, item => handleMessage(item, ctx, dev))
       if (responses.length === 0)
         return new Response(null, { status: 202 })

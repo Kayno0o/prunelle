@@ -2,6 +2,7 @@
 
 import type { ServiceKey, UserDataService } from './services'
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { SERVICE_READER_KEY } from '../use-service'
 import { mergeUserDataServices, USER_DATA_SERVICE } from './services'
 
 export interface AppRuntimeContext {
@@ -192,3 +193,6 @@ export function getAppContext(): AppRuntimeContext | undefined {
   }
   return importState.current ?? appFastState.activeCtx
 }
+
+// Every copy of this module reads the same shared state, so whichever installed first serves them all.
+(globalThis as Record<symbol, unknown>)[SERVICE_READER_KEY] ??= <T>(key: ServiceKey<T>): T | undefined => getAppContext()?.inject(key)

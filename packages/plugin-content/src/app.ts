@@ -2,7 +2,7 @@
 
 import type { ContentImageResolver } from 'prunelle/config'
 import { CONTENT_IMAGE_RESOLVER_SERVICE, I18N_CONFIG_SERVICE } from 'prunelle/config'
-import { getAppContext } from 'prunelle/internal/server'
+import { getAppContext } from 'prunelle/server'
 
 export const currentApp = {
   root: (): string | undefined => getAppContext()?.root,

@@ -7,7 +7,7 @@ import type { ContentFeed, RssFeedConfig } from './rss'
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { CONTENT_COLLECTIONS_SERVICE, definePlugin, isInside } from 'prunelle/config'
-import { getAppContext } from 'prunelle/internal/server'
+import { getAppContext } from 'prunelle/server'
 import { currentApp } from './app'
 import {
   COLLECTION_DIR_FOR_ROOT_KEY,

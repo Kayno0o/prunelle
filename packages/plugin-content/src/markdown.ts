@@ -1,8 +1,7 @@
 // renderMarkdown: Bun's native Markdown renderer plus highlight hook, embedded components, heading ids and TOC.
 
 import type { ContentHeading, MarkdownImageResolver, MarkdownImageResult, RenderMarkdownOptions } from './index'
-import { sanitizeMarkdownHtml } from 'prunelle/internal/server'
-import { escAttr } from 'prunelle/server'
+import { escAttr, sanitizeMarkdownHtml } from 'prunelle/server'
 import { currentApp } from './app'
 import { expandComponents, INLINE_SLOT_CLOSE, INLINE_SLOT_OPEN } from './components'
 

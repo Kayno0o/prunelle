@@ -5,7 +5,7 @@ import type {
   ContentCollectionEntrySummary,
   ContentCollectionsService,
 } from 'prunelle/config'
-import type { AppRuntimeContext } from 'prunelle/internal/server'
+import type { AppRuntimeContext } from 'prunelle/server'
 import type { ContentEntry, InternalCollection } from './types'
 import { basename } from 'node:path'
 import { serviceKey } from 'prunelle/config'

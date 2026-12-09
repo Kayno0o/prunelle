@@ -7,7 +7,7 @@ import type {
   RenderedMarkdown,
   RenderMarkdownOptions,
 } from './types'
-import { devFromEnv } from 'prunelle/internal/server'
+import { devFromEnv } from 'prunelle/server'
 import { currentApp } from './app'
 import { renderMarkdown } from './markdown'
 

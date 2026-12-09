@@ -11,7 +11,7 @@ import type { ListedTool, McpToolAnnotations, ResolvedResource, ResolvedToolEntr
 import type { CompactSchemaOptions, JsonSchemaObject } from './schema'
 
 import { definePlugin } from 'prunelle/config'
-import { isTrustedOrigin, nodeEnv, SHARED_STORE } from 'prunelle/server'
+import { isTrustedOrigin, nodeEnv } from 'prunelle/server'
 import { createAuthorizer, createPostTokenConsumer, createTokenFileReader, FAILED_AUTH_MAX, FAILED_AUTH_WINDOW_MS, MIN_TOKEN_BYTES, resolveToken } from './auth'
 import { collectBudgetViolations, computeFootprint, formatMcpFootprint } from './footprint'
 import { createRpcDispatcher } from './rpc'
@@ -435,12 +435,10 @@ export function mcp(options: McpOptions): PrunellePlugin {
 
       const serverRateLimit = rateLimit !== undefined ? { ...rateLimit } : undefined
       const postLimiter = serverRateLimit !== undefined ? api.rateLimiter(serverRateLimit, 'post') : undefined
-      const consumePostTokens = createPostTokenConsumer(serverRateLimit, postLimiter, api.inject(SHARED_STORE))
+      const consumePostTokens = createPostTokenConsumer(serverRateLimit, postLimiter)
 
+      // Counted after the origin and the token are checked, so a client without either spends no calls; `handlePost` counts once the body is read.
       api.route('POST', endpoint, async (ctx) => {
-        const limited = await consumePostTokens?.(ctx, 1)
-        if (limited !== undefined)
-          return limited
         const originDenied = checkOrigin(ctx)
         if (originDenied !== undefined)
           return originDenied

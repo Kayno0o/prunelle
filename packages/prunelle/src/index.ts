@@ -26,5 +26,8 @@ export type { ActionForm, ClientAction, UseActionOptions } from './dom/action'
 export { refreshRegion } from './dom/regions'
 export type { Component, Html, HydrateStrategy, PrunelleChild } from './jsx-runtime'
 export { href } from './href'
+export { serviceKey } from './plugins/services'
+export type { ServiceKey } from './plugins/services'
+export { useService } from './use-service'
 export type { ExtractRouteParams, PrunelleLocals, LayoutProps, LoaderData, LoaderFn, NotFoundResult, PageProps, RequestConsent, RouteContext, RoutePattern } from './server/index'
 

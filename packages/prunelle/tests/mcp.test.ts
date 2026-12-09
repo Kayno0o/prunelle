@@ -16,9 +16,7 @@ import {
   truncateOutput,
 } from '../../plugin-mcp/src/index'
 import { createRpcDispatcher } from '../../plugin-mcp/src/rpc'
-import type { PrunellePlugin } from '../src/plugins/types'
 import { action } from '../src/server/action'
-import { SHARED_STORE } from '../src/server/shared-store'
 import { testApp } from '../src/test/index'
 import { useTempFixtures } from './helpers/fixtures'
 
@@ -1285,94 +1283,60 @@ export const purge = action(async (ctx) => ({ purgedBy: (ctx.locals as { user?: 
     expect(await ok.json()).toEqual({ jsonrpc: '2.0', id: 1, result: {} })
   })
 
-  test('batches rate-limit checks in a single SQL statement under SHARED_STORE instead of N sequential hits (#387)', async () => {
+  test('counts a batch as its calls together, once, and a refused batch burns nothing (#442)', async () => {
     const key = 'batch-rate-token-0123456789abcdef0123456789abcdef'
-    const dbDir = makeTemp('mcp-batch-rate-')
-    const storeFile = join(dbDir, 'mcp-batch-rate.db')
-    let sharedHitCalls = 0
-    let sharedRef: { sql: { (strings: TemplateStringsArray, ...values: unknown[]): Promise<unknown> } } | undefined
-
-    const spyStorePlugin: PrunellePlugin = {
-      name: 'spy-shared-store',
-      enforce: 'pre',
-      server(api) {
-        const shared = api.inject(SHARED_STORE)
-        if (!shared)
-          return
-        sharedRef = shared
-        const origHit = shared.hit.bind(shared)
-        shared.hit = async (scope, k, max, windowMs) => {
-          if (scope === '@prunellejs/mcp:post')
-            sharedHitCalls++
-          return origHit(scope, k, max, windowMs)
-        }
-      },
-    }
-
+    const storeFile = join(makeTemp('mcp-batch-rate-'), 'mcp-batch-rate.db')
     const app = await testApp({
       root: minimalApp(),
       store: storeFile,
-      plugins: [
-        spyStorePlugin,
-        mcp({
-          token: key,
-          rateLimit: { max: 120, windowMs: 60_000 },
-          tools: { list: { action: listNotes, description: 'List notes' } },
-        }),
-      ],
+      plugins: [mcp({ token: key, rateLimit: { max: 120, windowMs: 60_000 }, tools: { list: { action: listNotes, description: 'List notes' } } })],
     })
-
-    const sendBatch = (n: number) => app.fetch('/mcp/tools', {
+    const send = (n: number, token = key) => app.fetch('/mcp/tools', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'authorization': `Bearer ${key}` },
+      headers: { 'content-type': 'application/json', 'authorization': `Bearer ${token}` },
       body: JSON.stringify(Array.from({ length: n }, (_, i) => ({ jsonrpc: '2.0', id: i + 1, method: 'ping' }))),
     })
 
     try {
-      const b1 = await sendBatch(50)
-      expect(b1.status).toBe(200)
-      expect((await b1.json() as unknown[]).length).toBe(50)
-      // Must NOT call shared.hit 50 times in a loop — only 1 initial hit + 1 batched SQL insert!
-      expect(sharedHitCalls).toBe(1)
+      const first = await send(50)
+      expect(first.status).toBe(200)
+      expect((await first.json() as unknown[]).length).toBe(50)
+      expect((await send(50)).status).toBe(200)
 
-      const [{ c: after1 }] = await sharedRef!.sql`select count(*) as c from prunelle_rate_hits where scope = '@prunellejs/mcp:post'` as [{ c: number }]
-      expect(after1).toBe(50)
+      // 100 + 50 > 120: refused whole, with Retry-After.
+      const refused = await send(50)
+      expect(refused.status).toBe(429)
+      expect(Number(refused.headers.get('retry-after'))).toBeGreaterThan(0)
 
-      const b2 = await sendBatch(50)
-      expect(b2.status).toBe(200)
-      expect(sharedHitCalls).toBe(2)
+      // The refused batch counted nothing: 100 + 20 fits exactly, and 1 more does not.
+      expect((await send(20)).status).toBe(200)
+      expect((await send(1)).status).toBe(429)
+    }
+    finally {
+      await app.app.dispose?.()
+    }
+  })
 
-      // 3rd batch of 50 would push to 150 > 120 -> rejected with 429 and Retry-After
-      const b3 = await sendBatch(50)
-      expect(b3.status).toBe(429)
-      expect(Number(b3.headers.get('retry-after'))).toBeGreaterThan(0)
-      expect(sharedHitCalls).toBe(3)
+  test('refuses a batch larger than the limit, and limits a call only after it is authorised (#442)', async () => {
+    const key = 'batch-rate-token-0123456789abcdef0123456789abcdef'
+    const app = await testApp({
+      root: minimalApp(),
+      plugins: [mcp({ token: key, rateLimit: { max: 2, windowMs: 60_000 }, tools: { list: { action: listNotes, description: 'List notes' } } })],
+    })
+    const send = (token: string, n = 1) => app.fetch('/mcp/tools', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'authorization': `Bearer ${token}` },
+      body: JSON.stringify(Array.from({ length: n }, (_, i) => ({ jsonrpc: '2.0', id: i + 1, method: 'ping' }))),
+    })
 
-      // A batch larger than max is rejected cleanly without burning extra rows
-      const tightApp = await testApp({
-        root: minimalApp(),
-        prebuilt: true,
-        store: join(dbDir, 'mcp-batch-tight.db'),
-        plugins: [
-          mcp({
-            token: key,
-            rateLimit: { max: 5, windowMs: 60_000 },
-            tools: { list: { action: listNotes, description: 'List notes' } },
-          }),
-        ],
-      })
-      try {
-        const tooMany = await tightApp.fetch('/mcp/tools', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', 'authorization': `Bearer ${key}` },
-          body: JSON.stringify(Array.from({ length: 10 }, (_, i) => ({ jsonrpc: '2.0', id: i + 1, method: 'ping' }))),
-        })
-        expect(tooMany.status).toBe(429)
-        expect(Number(tooMany.headers.get('retry-after'))).toBeGreaterThan(0)
-      }
-      finally {
-        await tightApp.app.dispose?.()
-      }
+    try {
+      expect((await send(key, 3)).status).toBe(429)
+      // A wrong token never spends the allowance: it answers 401 each time, and the real client still passes.
+      for (let i = 0; i < 4; i++)
+        expect((await send('wrong-token')).status).toBe(401)
+      expect((await send(key)).status).toBe(200)
+      expect((await send(key)).status).toBe(200)
+      expect((await send(key)).status).toBe(429)
     }
     finally {
       await app.app.dispose?.()

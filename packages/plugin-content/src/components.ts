@@ -1,9 +1,15 @@
 // MDX-lite: embedded component expansion for Markdown bodies.
 
 import type { MarkdownComponent, RenderMarkdownOptions } from './index'
-import { ssrRaw } from 'prunelle/internal/ssr'
 import { raw } from 'prunelle/server'
 import { parseLiteralValue } from './literal'
+
+// What a component returned as HTML: raw HTML as it is, anything else as written, nothing as ''.
+function htmlOf(value: unknown): string {
+  if (value == null || value === false)
+    return ''
+  return typeof value === 'object' && '__html' in value ? String(value.__html) : String(value)
+}
 
 export const INLINE_SLOT_OPEN = '\uE000pru-md-slot-'
 export const INLINE_SLOT_CLOSE = '\uE001'
@@ -420,7 +426,7 @@ export function expandComponents(
     if (options.locale !== undefined && props.locale === undefined)
       props.locale = options.locale
 
-    const renderedHtml = ssrRaw(components[tagName]!(props as never))
+    const renderedHtml = htmlOf(components[tagName]!(props as never))
     const slotIdx = slots.length
     slots.push(renderedHtml)
     out += isStandaloneComponent(md, lt, afterIndex)

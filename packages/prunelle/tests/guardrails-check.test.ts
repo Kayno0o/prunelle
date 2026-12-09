@@ -149,6 +149,25 @@ describe('guardrails-check: cross-plugin import boundaries', () => {
   })
 })
 
+describe('guardrails-check: no prunelle/internal in first-party plugins (#442)', () => {
+  test('rejects an import, an export-from and a dynamic import of prunelle/internal/* in a plugin and in ui', () => {
+    const plugin = analyzeFile('packages/plugin-mcp/src/auth.ts', `
+      import { rateLimitKey } from 'prunelle/internal/server'
+      export { x } from 'prunelle/internal/swap'
+      const y = import('prunelle/internal/dom')
+      export { rateLimitKey, y }
+    `)
+    expect(plugin.violations.map(v => [v.kind, v.line])).toEqual([['internal-import', 2], ['internal-import', 3], ['internal-import', 4]])
+    expect(formatViolation(plugin.violations[0]!)).toContain('prunelle/server')
+    expect(analyzeFile('packages/ui/src/Button.tsx', `import { x } from 'prunelle/internal/dom'\nexport { x }`).violations.map(v => v.kind)).toEqual(['internal-import'])
+  })
+
+  test('allows the public entries in a plugin, and the internal ones in the core', () => {
+    expect(analyzeFile('packages/plugin-spa/src/client.ts', `import { prefetch } from 'prunelle/swap'\nimport { getAppContext } from 'prunelle/server'\nexport { prefetch, getAppContext }`).violations).toEqual([])
+    expect(analyzeFile('packages/prunelle/src/build/run.ts', `import { x } from 'prunelle/internal/server'\nexport { x }`).violations).toEqual([])
+  })
+})
+
 describe('guardrails-check: type-escape guardrails', () => {
   test('rejects `as any` and `<any>` assertions while allowing `as unknown` and concrete casts', () => {
     const tsAnalysis = analyzeFile('packages/prunelle/src/server/escape.ts', `
