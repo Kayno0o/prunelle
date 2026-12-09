@@ -257,19 +257,63 @@ function reachedFrom(roots: readonly BindingFacts[], named: ReadonlyMap<string, 
   return seen
 }
 
-/** What the browser runs of a module for the islands `localNames`: those bindings, the module-level code, and every binding they reach. */
+/** True when every top-level binding or import a module-level statement names is present in `kept`. */
+export function statementKeptBy(binding: Pick<BindingFacts, 'refs'>, kept: ReadonlySet<string>): boolean {
+  for (const ref of binding.refs.keys()) {
+    if (!kept.has(ref))
+      return false
+  }
+  return true
+}
+
+/** What the browser runs of a module for the islands `localNames`: those bindings, any interactive module-level code, every binding they reach, and module-level statements that reference no pruned binding. */
 export function clientReach(bindings: readonly BindingFacts[], localNames: readonly string[]): BindingFacts[] {
-  return localReach(bindings, localNames, bindings.filter(b => b.name === ''))
+  const named = new Map<string, BindingFacts>()
+  const roots: BindingFacts[] = []
+  for (const b of bindings) {
+    if (b.name !== '')
+      named.set(b.name, b)
+    else if (b.fact !== undefined)
+      roots.push(b)
+  }
+  for (const name of localNames) {
+    const b = named.get(name)
+    if (b !== undefined)
+      roots.push(b)
+  }
+  const reached = reachedFrom(roots, named)
+  const keptNames = new Set<string>()
+  const keptSpans = new Set<string>()
+  for (const b of reached) {
+    if (b.name !== '') {
+      keptNames.add(b.name)
+      keptSpans.add(`${b.start}:${b.end}`)
+    }
+    for (const ref of b.refs.keys())
+      keptNames.add(ref)
+  }
+  // Sibling names of a kept destructuring declarator share its span and stay in the client copy too (#450).
+  for (const b of bindings) {
+    if (b.name !== '' && !reached.has(b) && keptSpans.has(`${b.start}:${b.end}`)) {
+      reached.add(b)
+      keptNames.add(b.name)
+    }
+  }
+  for (const b of bindings) {
+    if (b.name === '' && !reached.has(b) && statementKeptBy(b, keptNames))
+      reached.add(b)
+  }
+  return [...reached]
 }
 
 /** The top-level bindings named `localNames`, and every binding they reach. */
-function localReach(bindings: readonly BindingFacts[], localNames: readonly string[], extraRoots: readonly BindingFacts[] = []): BindingFacts[] {
+function localReach(bindings: readonly BindingFacts[], localNames: readonly string[]): BindingFacts[] {
   const named = new Map<string, BindingFacts>()
   for (const b of bindings) {
     if (b.name !== '')
       named.set(b.name, b)
   }
-  return [...reachedFrom([...extraRoots, ...localNames.flatMap(name => named.get(name) ?? [])], named)]
+  return [...reachedFrom(localNames.flatMap(name => named.get(name) ?? []), named)]
 }
 
 function importedTargetsOf(

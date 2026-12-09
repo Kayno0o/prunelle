@@ -20,7 +20,7 @@ import { createPromoter, MAX_REEXPORT_DEPTH, resolveExportTarget, resolveNamespa
 import { assertOwnOutDir, OUTPUT_MARKER, processSuffix, removeStaleStages, stageDirFor, swapStage } from '../src/build/output'
 import { createPluginHost, createPublicFiles } from '../src/build/plugin-host'
 import { createReachWalker } from '../src/build/reach'
-import { renderProblems } from '../src/build/render-rules'
+import { renderProblems, serverNodeEnvReads } from '../src/build/render-rules'
 import type { BundleReport, RouteBundleMetrics } from '../src/build/report'
 import { analyzeBundleWeights, checkFirstLoadBudget, routeFirstLoad } from '../src/build/report'
 import { resolveImportPath } from '../src/build/resolve'
@@ -398,17 +398,111 @@ describe('client pruning strips server code and statements referencing it while 
     ), { numRuns: 60 })
   })
 
+  test('clientNeeds -> pruneForClient drops server bindings referenced only by top-level statements while keeping client bindings and client side-effects (#522)', () => {
+    const stmtKind = fc.constantFrom<TopStmtKind>('expr', 'if', 'try', 'for', 'while', 'switch', 'block', 'label')
+    fc.assert(fc.property(
+      fc.array(stmtKind, { minLength: 1, maxLength: 4 }),
+      fc.boolean(),
+      fc.boolean(),
+      (stmtKinds, directImportRef, withMixedClientRef) => {
+        const lines: string[] = [
+          'import { signal } from "prunelle";',
+          'import { db } from "./db";',
+          'import { readFileSync as srvRead } from "node:fs";',
+          'const srvHelper = () => srvRead("/etc/hostname", "utf8");',
+          'export const load = () => ({ host: srvHelper(), rows: db.query() });',
+          'const count = signal(0);',
+          'count.value = 1;',
+          'const sharedTag = "posts";',
+          'document.title = "ready";',
+        ]
+        for (const k of stmtKinds)
+          lines.push(renderServerStmt(k, directImportRef ? 'db.warm' : 'srvHelper'))
+        if (withMixedClientRef)
+          lines.push('if (db.ready) { console.log(sharedTag); }')
+        lines.push('export function Widget() { return <button onClick={() => { count.value++; }}>{sharedTag}:{count.value}</button>; }')
+        lines.push('export default function Page() { return <main>{srvHelper()}<Widget /></main>; }')
+
+        const code = lines.join('\n')
+        const analysis = analyzeModule('Page.tsx', code)
+        const keep = clientNeeds(analysis, ['Widget'])
+
+        expect(keep.has('Widget')).toBe(true)
+        expect(keep.has('signal')).toBe(true)
+        expect(keep.has('count')).toBe(true)
+        expect(keep.has('sharedTag')).toBe(true)
+        expect(keep.has('db')).toBe(false)
+        expect(keep.has('srvRead')).toBe(false)
+        expect(keep.has('srvHelper')).toBe(false)
+        expect(keep.has('load')).toBe(false)
+        expect(keep.has('Page')).toBe(false)
+
+        const pruned = pruneForClient(code, analysis.program, keep)
+        expect(parseTsx('Page.tsx', pruned).body.length).toBeGreaterThan(0)
+
+        for (const forbidden of ['./db', 'db.warm', 'db.ready', 'node:fs', 'srvRead', 'srvHelper', 'load', 'Page', 'srvLbl'])
+          expect(pruned).not.toContain(forbidden)
+
+        expect(pruned).toContain('export function Widget()')
+        expect(pruned).toContain('const count = signal(0);')
+        expect(pruned).toContain('count.value = 1;')
+        expect(pruned).toContain('const sharedTag = "posts";')
+        expect(pruned).toContain('document.title = "ready";')
+      },
+    ), { numRuns: 80 })
+  })
+
+  test('clientNeeds keeps interactive top-level statements (effect) and their dependencies while dropping server-only statements (#522)', () => {
+    const code = [
+      'import { signal, effect } from "prunelle";',
+      'import { syncTitle } from "./title";',
+      'import { db } from "./db";',
+      'const count = signal(0);',
+      'effect(() => syncTitle(count.value));',
+      'try { db.warm(); } catch {}',
+      'export function Widget() { return <button onClick={() => { count.value++; }}>{count.value}</button>; }',
+      'export default function Page() { return <main><Widget /></main>; }',
+    ].join('\n')
+    const analysis = analyzeModule('Page.tsx', code)
+    const keep = clientNeeds(analysis, ['Widget'])
+
+    expect(keep.has('effect')).toBe(true)
+    expect(keep.has('syncTitle')).toBe(true)
+    expect(keep.has('count')).toBe(true)
+    expect(keep.has('db')).toBe(false)
+
+    const pruned = pruneForClient(code, analysis.program, keep)
+    expect(pruned).toContain('syncTitle')
+    expect(pruned).toContain('effect(() => syncTitle(count.value));')
+    expect(pruned).not.toContain('./db')
+    expect(pruned).not.toContain('db.warm')
+
+    const envCode = [
+      'import { db } from "./db";',
+      'if (process.env.NODE_ENV === "production") db.warm();',
+      'export function Widget() { return <button onClick={() => {}}>{process.env.NODE_ENV}</button>; }',
+      'export default function Page() { return <main><Widget /></main>; }',
+    ].join('\n')
+    const envAnalysis = analyzeModule('EnvPage.tsx', envCode)
+    const envKeep = clientNeeds(envAnalysis, ['Widget'])
+    const reads = serverNodeEnvReads(envAnalysis, { clientFiles: new Set(['EnvPage.tsx']), clientKeep: new Map([['EnvPage.tsx', envKeep]]) }, 'EnvPage.tsx')
+    expect(reads).toEqual([envCode.indexOf('process.env.NODE_ENV')])
+  })
+
   test('clientView filters imports and dynamic imports without triggering lazy program parsing', () => {
     fc.assert(fc.property(
       fc.boolean(),
       fc.boolean(),
-      (hasSideEffect, hasClientDyn) => {
+      fc.boolean(),
+      (hasSideEffect, hasClientDyn, hasServerTopStmtDyn) => {
         const code = [
           'import { signal } from "prunelle";',
           'import { readFileSync } from "node:fs";',
+          'import { db } from "./db";',
           ...(hasSideEffect ? ['import "./base.css";'] : []),
           'export { foo } from "./reexported";',
           'export async function load() { const m = await import("./srv-only"); return readFileSync(m.p); }',
+          ...(hasServerTopStmtDyn ? ['if (db.ready) { void import("./srv-stmt-only"); }'] : []),
           `export function Island() { const c = signal(0); ${hasClientDyn ? 'const run = () => import("./cli-only");' : ''} return <button onClick={() => { c.value++; ${hasClientDyn ? 'void run();' : ''} }}>{c.value}</button>; }`,
         ].join('\n')
         const full = analyzeModule('Page.tsx', code)
@@ -431,6 +525,7 @@ describe('client pruning strips server code and statements referencing it while 
         expect(programReads).toBe(0)
         expect(view.reexports).toEqual([])
         expect(view.imports.some(i => i.source === 'node:fs')).toBe(false)
+        expect(view.imports.some(i => i.source === './db')).toBe(false)
         expect(view.imports.some(i => i.source === 'prunelle')).toBe(true)
         expect(view.imports.some(i => i.source === './base.css')).toBe(hasSideEffect)
         expect(view.dynamicImports.map(d => d.source)).toEqual(hasClientDyn ? ['./cli-only'] : [])

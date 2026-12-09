@@ -3,7 +3,7 @@
 import type { Declaration, ImportDeclaration, ModuleExportName, Node, Program } from 'oxc-parser'
 import type { ModuleAnalysis } from '../compiler/analyze'
 import { parseTsx } from '../compiler/analyze'
-import { clientReach } from '../compiler/interactivity'
+import { clientReach, statementKeptBy } from '../compiler/interactivity'
 import { SourceEditor } from '../compiler/patch'
 import { referencesAny } from '../compiler/scope'
 import { collectPatternNames } from '../compiler/shared'
@@ -12,7 +12,8 @@ import { collectPatternNames } from '../compiler/shared'
 export function clientNeeds(analysis: Pick<ModuleAnalysis, 'bindings'>, localNames: readonly string[]): Set<string> {
   const keep = new Set<string>()
   for (const b of clientReach(analysis.bindings, localNames)) {
-    keep.add(b.name)
+    if (b.name !== '')
+      keep.add(b.name)
     for (const ref of b.refs.keys())
       keep.add(ref)
   }
@@ -21,7 +22,7 @@ export function clientNeeds(analysis: Pick<ModuleAnalysis, 'bindings'>, localNam
 
 /** The analysis of the client copy `keep` gives, for the walk of what the browser loads: its imports, dynamic imports and lazy pruned program. */
 export function clientView(analysis: ModuleAnalysis, code: string, keep: ReadonlySet<string>): ModuleAnalysis {
-  const spans = analysis.bindings.filter(b => b.name === '' || keep.has(b.name))
+  const spans = analysis.bindings.filter(b => b.name === '' ? statementKeptBy(b, keep) : keep.has(b.name))
   const imports = analysis.imports.flatMap((imp) => {
     if (imp.specifiers.length === 0)
       return [imp]

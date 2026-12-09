@@ -7,6 +7,7 @@ import { isInNodeModules } from './files'
 import { visitorKeys } from 'oxc-parser'
 import { walk } from '../compiler/ast'
 import { findSpreadInteractiveAttr } from '../compiler/spread-handlers'
+import { statementKeptBy } from '../compiler/interactivity'
 import { hydrateMistake } from '../compiler/mistakes'
 import { collectPatternNames, isComponentTag, isJsxNode, jsxTagName, resolvePrunelleTag, unwrapTsExpr } from '../compiler/shared'
 
@@ -254,7 +255,7 @@ export function serverNodeEnvReads(analysis: ModuleAnalysis, islands: Pick<Islan
   const keep = islands.clientKeep.get(file)
   if (keep === undefined)
     return []
-  const kept = analysis.bindings.filter(b => b.name === '' || keep.has(b.name))
+  const kept = analysis.bindings.filter(b => b.name === '' ? statementKeptBy(b, keep) : keep.has(b.name))
   return analysis.nodeEnvReads.filter(offset => !kept.some(b => offset >= b.start && offset < b.end))
 }
 
