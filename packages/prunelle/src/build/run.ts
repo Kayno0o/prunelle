@@ -176,7 +176,7 @@ export async function build(options: BuildOptions): Promise<BuildManifest> {
 function emitBuildWarnings(run: BuildRun, graph: ModuleGraph, routeFiles: readonly string[], promotedWarnings: readonly { file: string, warning: { start: number, message: string } }[]): void {
   const seen = new Set<string>()
   const emitOne = (file: string, warning: { start: number, message: string }): void => {
-    if (!shouldEmitWarning(warning, run.compliance, run.site))
+    if (isInNodeModules(file) || !shouldEmitWarning(warning, run.compliance, run.site))
       return
     const key = `${file}\0${warning.start}\0${warning.message}`
     if (seen.has(key))

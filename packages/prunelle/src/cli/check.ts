@@ -121,7 +121,7 @@ function loadCheckedModule(
   if (value !== undefined) {
     analyses.set(file, value)
     for (const w of value.warnings) {
-      if (shouldEmitWarning(w, compliance, site))
+      if (!isInNodeModules(file) && shouldEmitWarning(w, compliance, site))
         warnings.push(formatDiagnostic(locOf(root, file, sources, w.start), w.message.replaceAll(file, rel), 'warning'))
     }
     return value
@@ -351,7 +351,7 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
   warnings.push(...formatIslandValueWarnings(islands.valueUses, root, graph, f => sourceOf(f, sources), compliance))
   warnings.push(...formatIslandSchemaWarnings(graph, islands, f => sourceOf(f, sources), compliance))
   for (const { file, warning } of islands.promotedWarnings) {
-    if (shouldEmitWarning(warning, compliance, site))
+    if (!isInNodeModules(file) && shouldEmitWarning(warning, compliance, site))
       warnings.push(formatDiagnostic(locOf(root, file, sources, warning.start), warning.message.replaceAll(file, relPosix(root, file)), 'warning'))
   }
 

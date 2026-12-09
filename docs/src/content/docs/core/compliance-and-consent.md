@@ -87,6 +87,8 @@ export default defineConfig({
 // prunelle-ignore-file rgpd/third-party-url
 ```
 
+Files under `node_modules` are never reported, so an installed library cannot warn about its own markup. A package linked from a workspace lives outside `node_modules` and is checked as the app's own code.
+
 The form check's warnings are silenced the same way: `action/unguarded-public-form` (a public form whose action has no `protect`, no rate limit and no middleware), `form/invalid-option`, `form/schema-unsupported` and `form/unchecked` (an action module that fails to import in `prunelle check`, named with its error, so the forms posting to it go unchecked; silencing one form leaves the warning on the others). Put the comment on the line above the `<form>` or `<option>`:
 
 ```tsx

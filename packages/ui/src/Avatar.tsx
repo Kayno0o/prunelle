@@ -1,6 +1,6 @@
 /** @jsxImportSource prunelle */
 // prunelle-ignore-file rgesn/img-size rgpd/third-party-url
-// The box is sized by CSS, and `src` is the app's own value. The initials sit under the image, so an image that fails to load leaves them showing with no JS (a broken image with an empty `alt` draws nothing).
+// The box is sized by CSS, and `src` is the app's own value. The pragma is for apps that link this package from a workspace: a copy under node_modules is never checked. The initials sit under the image, so an image that fails to load leaves them showing with no JS (a broken image with an empty `alt` draws nothing).
 
 import type { Size } from './static'
 
