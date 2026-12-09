@@ -26,7 +26,7 @@ Tier: experimental. It may break in any minor release, outside prunelle's two-we
 
 ## Migrations
 
-- Every `.sql` file of the folder, in name order (`001_notes.sql`, `002_drafts.sql`), applied once each in a transaction of its own and recorded in `prunelle_migrations` with its SHA-256. A file failing leaves nothing of it applied and stops the ones after it; its error names the file. Write no `BEGIN`/`COMMIT` in a file.
+- Every `.sql` file of the folder, in name order (`001_notes.sql`, `002_drafts.sql`), applied once each in a transaction of its own and recorded in `prunelle_migrations` with its SHA-256. A file failing leaves nothing of it applied and stops the ones after it; its error names the file. Write no `BEGIN`/`COMMIT` in a file. On SQLite, a file containing `PRAGMA foreign_keys = OFF` (a table rebuild) runs with the keys off, still in its one transaction: `PRAGMA foreign_key_check` must find nothing before it commits, and the keys come back on.
 - The server applies the pending ones at start. `prunelle db migrate` applies them ahead of a deploy, on `url` or the app's `store`; `prunelle db status` lists each as `applied` or `pending`.
 - Two processes starting at once apply each file once: SQLite through `BEGIN IMMEDIATE`, Postgres through an advisory lock.
 - A file edited after it was applied throws at start, naming it: write the change as a new migration. Line endings alone do not count.

@@ -72,6 +72,7 @@ export async function migrate(connection: Connection, dir: string, root: string)
   const { pending } = await migrationStatus(connection, dir, root)
   const applied: string[] = []
   for (const migration of pending) {
+    const rebuild = kind === 'sqlite' && FOREIGN_KEYS_OFF_RE.test(migration.text)
     // SQLite takes the write lock at BEGIN IMMEDIATE, Postgres an advisory lock: both before reading what another process applied meanwhile.
     const run = async (tx: SQL): Promise<void> => {
       if (kind === 'postgres')
@@ -80,6 +81,8 @@ export async function migrate(connection: Connection, dir: string, root: string)
         return
       try {
         await tx.unsafe(migration.text)
+        if (rebuild)
+          await assertNoBrokenReferences(tx)
       }
       catch (error) {
         throw new Error(`prunelle: ${relative(root, join(dir, migration.name))} failed, so nothing of it was applied: ${(error as Error).message}`, { cause: error })
@@ -87,7 +90,31 @@ export async function migrate(connection: Connection, dir: string, root: string)
       await tx`insert into prunelle_migrations (name, checksum, applied_at) values (${migration.name}, ${migration.checksum}, ${Date.now()})`
       applied.push(migration.name)
     }
-    await (kind === 'sqlite' ? sql.begin('immediate', run) : sql.begin(run))
+    if (rebuild)
+      await withForeignKeysOff(sql, async () => sql.begin('immediate', run))
+    else
+      await (kind === 'sqlite' ? sql.begin('immediate', run) : sql.begin(run))
   }
   return applied
+}
+
+// `pragma foreign_keys = off` does nothing inside a transaction, so a table rebuild has to start with the keys already off.
+const FOREIGN_KEYS_OFF_RE = /\bpragma\s+foreign_keys\s*=\s*(?:off|0|false|no)\b/i
+
+async function withForeignKeysOff(sql: SQL, run: () => Promise<unknown>): Promise<void> {
+  const [before] = await sql`pragma foreign_keys` as { foreign_keys: number }[]
+  await sql`pragma foreign_keys = off`
+  try {
+    await run()
+  }
+  finally {
+    if (before?.foreign_keys === 1)
+      await sql`pragma foreign_keys = on`
+  }
+}
+
+async function assertNoBrokenReferences(tx: SQL): Promise<void> {
+  const broken: { table: string, parent: string }[] = await tx`pragma foreign_key_check`
+  if (broken.length > 0)
+    throw new Error(`${broken.length} row${broken.length === 1 ? '' : 's'} of ${[...new Set(broken.map(row => row.table))].join(', ')} no longer reference a row of ${[...new Set(broken.map(row => row.parent))].join(', ')} (PRAGMA foreign_key_check): keep the referenced rows, or fix the referencing ones in the same migration.`)
 }

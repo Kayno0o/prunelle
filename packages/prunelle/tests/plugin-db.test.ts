@@ -102,6 +102,46 @@ for (const [name, database] of backends) {
       await expect(db.sql`select x from after`).rejects.toThrow()
     })
 
+    if (name === 'SQLite') {
+      const REBUILD = [
+        'pragma foreign_keys = off;',
+        'create table notes_new (id integer primary key, user_id text not null, body text not null, created_at bigint not null, pinned integer not null default 0);',
+        'insert into notes_new (id, user_id, body, created_at) select id, user_id, body, created_at from notes;',
+        'drop table notes;',
+        'alter table notes_new rename to notes;',
+        'pragma foreign_keys = on;',
+      ].join('\n')
+
+      it('rebuilds a table that another one references when the migration turns foreign keys off', async () => {
+        const root = appWith({ ...NOTES })
+        const db = connectionTo(await database(root))
+        await db.sql`pragma foreign_keys = on`
+        await migrate(db, join(root, 'db/migrations'), root)
+        await db.sql`insert into notes (id, user_id, body, created_at) values (1, 'u1', 'first', 0)`
+        await db.sql`insert into drafts (note_id, user_id, body, saved_at) values (1, 'u1', 'draft', 'x')`
+        writeFileSync(join(root, 'db/migrations/003_rebuild.sql'), REBUILD)
+        expect(await migrate(db, join(root, 'db/migrations'), root)).toEqual(['003_rebuild.sql'])
+        expect([...await db.sql`select id, pinned from notes`]).toEqual([{ id: 1, pinned: 0 }])
+        expect([...await db.sql`select note_id from drafts`]).toEqual([{ note_id: 1 }])
+        expect([...await db.sql`pragma foreign_keys`]).toEqual([{ foreign_keys: 1 }])
+        await expect(db.sql`insert into drafts (note_id, user_id, body, saved_at) values (99, 'u1', 'orphan', 'x')`).rejects.toThrow('FOREIGN KEY constraint failed')
+      })
+
+      it('fails a rebuild that leaves a broken reference, keeps nothing of it, and turns foreign keys back on', async () => {
+        const root = appWith({ ...NOTES })
+        const db = connectionTo(await database(root))
+        await db.sql`pragma foreign_keys = on`
+        await migrate(db, join(root, 'db/migrations'), root)
+        await db.sql`insert into notes (id, user_id, body, created_at) values (1, 'u1', 'first', 0)`
+        await db.sql`insert into drafts (note_id, user_id, body, saved_at) values (1, 'u1', 'draft', 'x')`
+        writeFileSync(join(root, 'db/migrations/003_rebuild.sql'), REBUILD.replace('select id, user_id, body, created_at from notes', 'select id + 1, user_id, body, created_at from notes'))
+        await expect(migrate(db, join(root, 'db/migrations'), root)).rejects.toThrow('prunelle: db/migrations/003_rebuild.sql failed, so nothing of it was applied: 1 row of drafts no longer reference a row of notes')
+        expect([...await db.sql`select id from notes`]).toEqual([{ id: 1 }])
+        expect([...await db.sql`select name from prunelle_migrations order by name`]).toEqual([{ name: '001_notes.sql' }, { name: '002_drafts.sql' }])
+        expect([...await db.sql`pragma foreign_keys`]).toEqual([{ foreign_keys: 1 }])
+      })
+    }
+
     it('refuses a migration edited after it was applied', async () => {
       const root = appWith(NOTES)
       const db = connectionTo(await database(root))
