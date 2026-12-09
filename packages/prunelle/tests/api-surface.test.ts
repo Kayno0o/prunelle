@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { announced, breakingChanges, measureSurface, surfaceChanges } from '../../../scripts/api-surface'
+import { announced, breakingChanges, canonicalUnions, measureSurface, surfaceChanges } from '../../../scripts/api-surface'
 import { BREAKING_TRAILER, patchRefusal } from '../../../scripts/release-cadence'
 
 describe('#498 the public API ratchet', () => {
@@ -40,6 +40,29 @@ describe('#498 the public API ratchet', () => {
         Options: 'interface { size?: number | undefined; label: string }',
       },
     })
+  })
+
+  test('a union is recorded with its members sorted at every level, whatever order TypeScript met them in, and a string literal holding " | " stays whole', () => {
+    mkdirSync(join(root, 'packages/order/src'), { recursive: true })
+    writeFileSync(join(root, 'packages/order/package.json'), JSON.stringify({ name: 'order', exports: { '.': './src/index.ts' } }))
+    writeFileSync(join(root, 'packages/order/src/index.ts'), [
+      'export type Late = \'z\' | \'a\'',
+      'export type Kind = \'b\' | \'a | c\' | \'a\'',
+      'export interface Config { mode?: \'y\' | \'x\' | undefined; nested: { list: Array<\'q\' | \'p\'>; fn: (a: number | string, b?: \'t\' | \'s\') => \'n\' | \'m\' } }',
+      'export function pick(kind: Kind | Late | null): Kind | Late { return kind ?? \'a\' }',
+    ].join('\n'))
+    const { order } = measureSurface(root)
+    expect(order!.Late).toBe('type = "a" | "z"')
+    expect(order!.Kind).toBe('type = "a | c" | "a" | "b"')
+    expect(order!.Config).toBe('interface { mode?: "x" | "y" | undefined; nested: { list: Array<"p" | "q">; fn: (a: number | string, b?: "s" | "t") => "m" | "n"; } }')
+    expect(order!.pick).toBe('value: (kind: Kind | Late | null) => Kind | Late')
+  })
+
+  test('canonicalUnions sorts conditional, generic and indexed shapes and leaves a type without a union as it was', () => {
+    expect(canonicalUnions('type<T extends B | A = D | C> = T extends 2 | 1 ? Y | X : never')).toBe('type<T extends A | B = C | D> = T extends 1 | 2 ? X | Y : never')
+    expect(canonicalUnions('interface { [key: string]: Map<b | a, (x: 1) => d | c> | null }')).toBe('interface { [key: string]: Map<a | b, (x: 1) => c | d> | null }')
+    expect(canonicalUnions('value: (a: "x | y") => void\nvalue: () => `${"b" | "a"}`')).toBe('value: (a: "x | y") => void\nvalue: () => `${"b" | "a"}`')
+    expect(canonicalUnions('value: () => void')).toBe('value: () => void')
   })
 
   const before = {

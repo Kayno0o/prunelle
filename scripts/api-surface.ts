@@ -99,7 +99,117 @@ function describeExport(checker: ts.TypeChecker, exported: ts.Symbol): string {
     parts.push(`type${typeParameters(checker, params, declaration)} = ${checker.typeToString(checker.getTypeAtLocation(declaration.type), declaration, PRINT | ts.TypeFormatFlags.InTypeAlias)}`)
   }
   // A name TypeScript cannot reach from the declaration prints as `import("prunelle/config").Name`: recorded as `Name`, so a moved import does not read as a change.
-  return parts.join('\n').replace(IMPORT_QUALIFIER_RE, '')
+  return canonicalUnions(parts.join('\n').replace(IMPORT_QUALIFIER_RE, ''))
+}
+
+// TypeScript prints a union in the order it first met its members, which moves when an unrelated file is added.
+// The text is recorded with every union sorted at each nesting level, a `|` inside a string literal left alone.
+const OPENERS = '{(['
+const CLOSERS = '})]'
+const SEGMENT_SEPARATORS = [' : ', ': ', ' = ', ' extends ', ' ? ', '=> ']
+
+interface Shape {
+  /** Nesting depth of each character; a bracket itself sits at the depth outside it. */
+  level: number[]
+  /** True for a character inside a string literal, quotes included. */
+  quoted: boolean[]
+  /** True for a bracket that opens (`{ ( [ <`) or closes (`} ) ] >`) a group, the `>` of `=>` excluded. */
+  opens: boolean[]
+  closes: boolean[]
+}
+
+function shapeOf(text: string): Shape {
+  const shape: Shape = { level: [], quoted: [], opens: [], closes: [] }
+  let depth = 0
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!
+    if (c === '"' || c === '`') {
+      let end = i + 1
+      while (end < text.length && text[end] !== c)
+        end += text[end] === '\\' ? 2 : 1
+      for (; i <= end && i < text.length; i++) {
+        shape.level.push(depth)
+        shape.quoted.push(true)
+        shape.opens.push(false)
+        shape.closes.push(false)
+      }
+      i--
+      continue
+    }
+    const closes = CLOSERS.includes(c) || (c === '>' && text[i - 1] !== '=')
+    const opens = OPENERS.includes(c) || c === '<'
+    if (closes)
+      depth--
+    shape.level.push(depth)
+    shape.quoted.push(false)
+    shape.opens.push(opens)
+    shape.closes.push(closes)
+    if (opens)
+      depth++
+  }
+  return shape
+}
+
+// `text` cut at each top-level occurrence of a separator, the separators kept so the pieces join back to the text.
+function cutAtTop(text: string, separators: readonly string[]): { pieces: string[], cuts: string[] } {
+  const { level, quoted } = shapeOf(text)
+  const pieces: string[] = []
+  const cuts: string[] = []
+  let start = 0
+  for (let i = 0; i < text.length; i++) {
+    const cut = level[i] === 0 && !quoted[i] ? separators.find(sep => text.startsWith(sep, i)) : undefined
+    if (cut === undefined)
+      continue
+    pieces.push(text.slice(start, i))
+    cuts.push(cut)
+    start = i + cut.length
+    i = start - 1
+  }
+  pieces.push(text.slice(start))
+  return { pieces, cuts }
+}
+
+// The text with the inside of each top-level bracket group replaced by `inner` of it.
+function mapGroups(text: string, inner: (inside: string) => string): string {
+  const { level, opens, closes } = shapeOf(text)
+  let out = ''
+  let copied = 0
+  for (let i = 0; i < text.length; i++) {
+    if (!opens[i] || level[i] !== 0)
+      continue
+    let end = i + 1
+    while (end < text.length && !(closes[end] && level[end] === 0))
+      end++
+    if (end === text.length)
+      break
+    out += `${text.slice(copied, i + 1)}${inner(text.slice(i + 1, end))}`
+    copied = end
+    i = end
+  }
+  return out + text.slice(copied)
+}
+
+// A group's members (properties, parameters, type arguments) one by one, their own spacing kept.
+function canonicalGroup(inside: string): string {
+  const { pieces, cuts } = cutAtTop(inside, [';', ','])
+  return pieces.map((piece, i) => {
+    const core = piece.trim()
+    const at = piece.indexOf(core)
+    return `${piece.slice(0, at)}${canonicalType(core)}${piece.slice(at + core.length)}${cuts[i] ?? ''}`
+  }).join('')
+}
+
+function canonicalType(text: string): string {
+  const { pieces, cuts } = cutAtTop(text, SEGMENT_SEPARATORS)
+  return pieces.map((segment, i) => {
+    const members = cutAtTop(segment, [' | ']).pieces.map(member => mapGroups(member, canonicalGroup))
+    return `${members.sort().join(' | ')}${cuts[i] ?? ''}`
+  }).join('')
+}
+
+/** The recorded text of a type with the members of each union in sorted order. */
+export function canonicalUnions(text: string): string {
+  return text.split('\n').map(canonicalType).join('\n')
 }
 
 const NAMED_TYPE = ts.SymbolFlags.Interface | ts.SymbolFlags.TypeAlias | ts.SymbolFlags.Class
