@@ -32,6 +32,12 @@ export const UI_COMPONENT_PARTS = [
   'toast',
   'close',
   'datatable',
+  'tooltip',
+  'pagination',
+  'avatar',
+  'qr',
+  'filedrop',
+  'empty',
 ] as const
 
 export type UiComponentPart = (typeof UI_COMPONENT_PARTS)[number]
@@ -71,6 +77,13 @@ export const UI_EXPORT_TO_PARTS: Readonly<Record<string, readonly UiComponentPar
   DataTable: ['datatable', 'layout', 'button'],
   Toaster: ['toast', 'close'],
   toast: ['toast', 'close'],
+  CopyButton: ['button'],
+  Tooltip: ['tooltip'],
+  Pagination: ['pagination'],
+  Avatar: ['avatar'],
+  QrCode: ['qr'],
+  FileDrop: ['filedrop'],
+  EmptyState: ['empty'],
 }
 
 const STYLES_DIR = import.meta.dir

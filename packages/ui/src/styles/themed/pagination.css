@@ -1,0 +1,25 @@
+@layer pru-ui {
+  [data-ui="pagination"] {
+    font: var(--ui-pg-f, 500 0.9rem/1 var(--ui-font-body));
+    color: var(--ui-ink);
+
+    & a {
+      color: inherit;
+      border: 1px solid var(--ui-line);
+      border-radius: var(--ui-radius);
+      &:hover { background: var(--ui-surface); }
+      &[aria-current="page"] {
+        background: var(--ui-ink);
+        border-color: var(--ui-ink);
+        color: var(--ui-paper, var(--ui-surface));
+        font-weight: 700;
+      }
+    }
+    & [data-part="step"][aria-disabled="true"] { color: var(--ui-muted); }
+    & [data-part="gap"] { color: var(--ui-muted); }
+  }
+  @media (forced-colors: active) {
+    :root [data-ui="pagination"] a[aria-current="page"] { outline: 2px solid Highlight; outline-offset: -2px; }
+    :root [data-ui="pagination"] [aria-disabled="true"] { color: GrayText; }
+  }
+}

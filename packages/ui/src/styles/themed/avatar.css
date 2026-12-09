@@ -1,0 +1,10 @@
+@layer pru-ui {
+  [data-ui="avatar"] {
+    background: var(--ui-avatar-bg, var(--ui-surface));
+    color: var(--ui-ink);
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-avatar-r, 50%);
+    font-family: var(--ui-font-body);
+    font-weight: 600;
+  }
+}

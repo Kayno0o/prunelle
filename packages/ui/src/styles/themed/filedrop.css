@@ -1,0 +1,25 @@
+@layer pru-ui {
+  [data-ui="filedrop"] {
+    color: var(--ui-ink);
+    font-family: var(--ui-font-body);
+
+    & [data-part="zone"] {
+      padding: var(--ui-drop-pad, 1.5rem);
+      border: var(--ui-drop-bd, 2px dashed var(--ui-line-strong, var(--ui-line)));
+      border-radius: var(--ui-radius);
+      background: var(--ui-drop-bg, transparent);
+      transition: background var(--ui-motion, 120ms), border-color var(--ui-motion, 120ms);
+    }
+    &[data-dragging] [data-part="zone"] {
+      border-color: var(--ui-accent);
+      background: color-mix(in srgb, var(--ui-accent) 10%, transparent);
+    }
+    &[data-disabled="true"] [data-part="zone"] { color: var(--ui-muted); }
+    & [data-part="status"] { color: var(--ui-muted); font-size: 0.88rem; }
+    & [data-part="error"] { color: var(--ui-danger); font-size: 0.88rem; }
+  }
+  @media (forced-colors: active) {
+    :root [data-ui="filedrop"][data-dragging] [data-part="zone"] { border-color: Highlight; }
+    :root [data-ui="filedrop"][data-disabled="true"] [data-part="zone"] { color: GrayText; }
+  }
+}

@@ -1,0 +1,34 @@
+@layer pru-ui {
+  [data-ui="filedrop"] [data-part="zone"] {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-block-size: 8rem;
+    text-align: center;
+    cursor: pointer;
+  }
+  /* The input covers the zone and is invisible: a drop or a click on the zone lands on it. */
+  [data-ui="filedrop"] input[type="file"] {
+    position: absolute;
+    inset: 0;
+    inline-size: 100%;
+    block-size: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: inherit;
+  }
+  [data-ui="filedrop"] [data-part="zone"]:has(:focus-visible) {
+    outline: 2px solid var(--ui-focus-color, var(--ui-accent, currentColor));
+    outline-offset: 2px;
+  }
+  [data-ui="filedrop"][data-disabled="true"] [data-part="zone"] {
+    cursor: not-allowed;
+  }
+  [data-ui="filedrop"] :is([data-part="status"], [data-part="error"]) {
+    margin: 0.5rem 0 0;
+  }
+  [data-ui="filedrop"] :is([data-part="status"], [data-part="error"]):empty {
+    margin: 0;
+  }
+}

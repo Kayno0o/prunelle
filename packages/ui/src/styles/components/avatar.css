@@ -1,0 +1,26 @@
+@layer pru-ui {
+  [data-ui="avatar"] {
+    --ui-avatar-size: 2.75rem;
+    position: relative;
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    inline-size: var(--ui-avatar-size);
+    block-size: var(--ui-avatar-size);
+    overflow: hidden;
+    border-radius: 50%;
+    font-size: calc(var(--ui-avatar-size) * 0.38);
+    line-height: 1;
+    user-select: none;
+
+    &[data-size="sm"] { --ui-avatar-size: 2rem; }
+    &[data-size="lg"] { --ui-avatar-size: 4rem; }
+  }
+  [data-ui="avatar"] [data-part="image"] {
+    position: absolute;
+    inset: 0;
+    inline-size: 100%;
+    block-size: 100%;
+    object-fit: cover;
+  }
+}

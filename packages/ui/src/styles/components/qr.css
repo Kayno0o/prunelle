@@ -1,0 +1,12 @@
+@layer pru-ui {
+  /* A scanner needs dark modules on a light ground in every colour scheme, even Windows high contrast. */
+  [data-ui="qr"] {
+    display: inline-block;
+    inline-size: var(--ui-qr-size, 10rem);
+    max-inline-size: 100%;
+    block-size: auto;
+    background: #fff;
+    color: #000;
+    forced-color-adjust: none;
+  }
+}

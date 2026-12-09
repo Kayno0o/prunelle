@@ -27,12 +27,12 @@ export default defineConfig({
 
 Available grammars: `'prunelle'` · `'orbit'` · `'editorial'` · `'workshop'` · `'console'` · `'soft'` · `'bare'` · `false` (skip injecting CSS). Pass `emitGrammars: true` (or a grammar list) to also emit standalone `/grammars/<name>.css` files for runtime theme switching.
 
-Built-in labels (the Dialog close button, Toaster's dismiss, Select's placeholder, the CommandPalette and DataTable texts) follow `lang` in `prunelle.config.ts` on single-locale apps (French for `'fr'` or `'fr-*'`, English otherwise, shipping only that one language), and automatically follow the active request locale (`ctx.locals.locale` / `<html lang>`) when `@prunellejs/i18n` is active. Each label prop still overrides them.
+Built-in labels (the Dialog close button, Toaster's dismiss, Select's placeholder, the CommandPalette, DataTable, Pagination, CopyButton and FileDrop texts) follow `lang` in `prunelle.config.ts` on single-locale apps (French for `'fr'` or `'fr-*'`, English otherwise, shipping only that one language), and automatically follow the active request locale (`ctx.locals.locale` / `<html lang>`) when `@prunellejs/i18n` is active. Each label prop still overrides them.
 
 ## Primitives
 
-- **0 KB JS static & layout primitives**: `Stack`, `Cluster`, `Grid`, `Sidebar`, `Split`, `Button`, `Card` (`CardHeader`, `CardBody`, `CardFooter`), `Badge`, `Notice`, `Field` (`FieldContext` / `useFieldContext`), `Switch`, `Checkbox`, `RadioGroup`, `Progress`, `Accordion` (`AccordionItem`), `Popover`, `Dialog`, `Drawer`.
-- **Auto-hydrated interactive islands**: `ControlledDialog` and `ControlledDrawer` (opened and closed programmatically through an `open` signal), `Tabs`, `Menu`, `Select`, `CommandPalette` (`⌘K` or `Ctrl+K`, which also hydrates it under `$hydrate="interaction"`; the results scroll within the viewport), `DataTable` (sort and filter ignoring accents, select one row or every filtered row and read the keys with `onSelect`, paginate; every row needs a unique `rowKey` or `id`), `Toaster` + `toast()` (an error toast stays until dismissed, the others as long as their text takes to read).
+- **0 KB JS static & layout primitives**: `Stack`, `Cluster`, `Grid`, `Sidebar`, `Split`, `Button`, `Card` (`CardHeader`, `CardBody`, `CardFooter`), `Badge`, `Notice`, `Field` (`FieldContext` / `useFieldContext`), `Switch`, `Checkbox`, `RadioGroup`, `Progress`, `Accordion` (`AccordionItem`), `Popover`, `Dialog`, `Drawer`, `Pagination`, `Avatar`, `QrCode`, `EmptyState`.
+- **Auto-hydrated interactive islands**: `ControlledDialog` and `ControlledDrawer` (opened and closed programmatically through an `open` signal), `Tabs`, `Menu`, `Select`, `CopyButton`, `Tooltip`, `FileDrop`, `CommandPalette` (`⌘K` or `Ctrl+K`, which also hydrates it under `$hydrate="interaction"`; the results scroll within the viewport), `DataTable` (sort and filter ignoring accents, select one row or every filtered row and read the keys with `onSelect`, paginate; every row needs a unique `rowKey` or `id`), `Toaster` + `toast()` (an error toast stays until dismissed, the others as long as their text takes to read).
 - **Headless signal behaviors**: `createDialog`, `createTabs`, and `createDataTable` let you build custom markup over the same accessible state machines.
 
 `Dialog` and `Drawer` ship **0 KB** of JavaScript. Their trigger opens them via native browser invoker commands (`commandfor` and `command="show-modal"`), and the browser closes them on `Esc`, the close button, or a backdrop click (`closedby="any"`):
@@ -84,6 +84,30 @@ The `label` of a `Checkbox`, `Switch`, `RadioGroup` option and `Field` is text o
 ```
 
 In the `prunelle` grammar, the eye is the sole ornament: a radio is a shut eye that opens when checked, a switch knob opens its eye when on, an indeterminate `Progress` looks left, right, and blinks, and a determinate `Progress` widens its pupil to fill the eye. Titles use Fraunces (loaded via `@prunellejs/seo`'s `fonts`, with Georgia as fallback).
+
+## Small components
+
+`Pagination`, `Avatar`, `QrCode` and `EmptyState` render on the server and ship no JavaScript. `CopyButton`, `Tooltip` and `FileDrop` are islands of a few lines each.
+
+```tsx
+<Pagination page={page} pageCount={pages} href={p => `/posts?page=${p}`} />
+<Avatar name="Ada Lovelace" src="/ada.png" />
+<QrCode value="https://prunelle.dev" label="Open prunelle.dev" />
+<EmptyState title="No posts yet" description="Write the first one." level={2}>
+  <Button href="/new" tone="accent">New post</Button>
+</EmptyState>
+<Tooltip label="Removes the post for good"><Button tone="danger">Remove</Button></Tooltip>
+<CopyButton value="https://prunelle.dev">Copy link</CopyButton>
+<FileDrop name="files" accept="image/*,.pdf" maxSize={2_000_000} multiple onFiles={files => upload(files)} />
+```
+
+- **`Pagination`** is a `<nav>` of plain links: the first and last pages, the current one and its neighbours (`siblings`, 1 by default), `…` for a longer gap, and Previous and Next that stay in place and turn inert at the ends. The current page takes `aria-current="page"`, and each number is named `Page 3`. A `page` out of range is clamped, so a hand-typed `?page=99` still renders, and a single page renders nothing.
+- **`Avatar`** shows `src` over the initials of `name`, which also names it. The initials sit under the image, so an image that fails to load leaves them showing with no script. It comes in `sm`, `md` and `lg`.
+- **`QrCode`** draws `value` as an inline SVG, encoded by prunelle itself (byte mode, error correction level M, all 40 versions, an error past 2,331 bytes), with the 4-module quiet zone, no `style` attribute and dark modules on a white ground in every colour scheme, high contrast included. `label` names it (default: the value). Size it with `--ui-qr-size` (10rem) or `class`.
+- **`EmptyState`** is a title (an `<h2>`, or the `level` you give), a line and an action in its children.
+- **`Tooltip`** wraps one control and shows `label` above it on hover and on keyboard focus, flipped below when there is no room, with CSS alone. The script wires `aria-describedby` on the control and lets Escape dismiss the tooltip, hovered or focused. The pointer can move onto the tooltip without it closing.
+- **`CopyButton`** copies `value` with the Clipboard API. The button reads `Copied` for two seconds and a polite live region says so too; when the browser refuses, it says `Copy failed`. `copiedLabel` and `failedLabel` replace the texts.
+- **`FileDrop`** lays a real `<input type="file">` over its zone, so the picker opens from the keyboard, a form posts the files with JS off, and a drop lands on the input. Once hydrated, files that miss `accept` (extensions, types or `image/*`) or exceed `maxSize` (bytes) are dropped from the input and named in a live alert, the others are listed in a live status and passed to `onFiles`.
 
 ## Drag and drop
 
@@ -155,7 +179,7 @@ A callback may return a promise, to save the move before the next one: the list 
 Every grammar is built on three layers inside `@layer pru-ui`:
 
 1. **`base.css`**: `box-sizing`, `.pru-sr-only`, `prefers-reduced-motion`, `[hidden]`, and one consistent `:focus-visible` ring (`outline: 2px solid var(--ui-focus-color, var(--ui-accent, currentColor))`). No grammar ever removes focus outlines, preserving RGAA 10.7 across every theme.
-2. **Per-component sheets (`components/<part>.css` + `themed/<part>.css`)**: structural layout, top-layer positioning, 44px mobile touch targets, and `--ui-*` token rules split into 22 component parts (`layout`, `button`, `card`, `badge`, `notice`, `consent`, `field`, `checkbox`, `switch`, `radio-group`, `progress`, `accordion`, `tabs`, `dialog`, `drawer`, `command`, `popover`, `menu`, `select`, `toast`, `close`, `datatable`).
+2. **Per-component sheets (`components/<part>.css` + `themed/<part>.css`)**: structural layout, top-layer positioning, 44px mobile touch targets, and `--ui-*` token rules split into 28 component parts (`layout`, `button`, `card`, `badge`, `notice`, `consent`, `field`, `checkbox`, `switch`, `radio-group`, `progress`, `accordion`, `tabs`, `dialog`, `drawer`, `command`, `popover`, `menu`, `select`, `toast`, `close`, `datatable`, `tooltip`, `pagination`, `avatar`, `qr`, `filedrop`, `empty`).
 3. **Thin grammar sheets (`grammars/<name>.css`)**: `:root` CSS custom properties plus the small rules a token cannot express (Prunelle's eye controls, Orbit's starfield, Console's `[badge]` brackets).
 
 At build time, `ui()` scans each route's reachable imports so pages ship CSS only for the components they render (prunelle's `<ConsentBanner>`, `<ConsentPreferences>`, and `<CookieTable>` count, getting the `consent` and `datatable` parts; a namespace import of `prunelle` counts all three, and a dynamic `import()` or `require()` of `@prunellejs/ui` ships every part), and `prunelle build` consolidates local stylesheets into at most one site-wide cached sheet plus one per-route sheet. Across apps and this docs site, that cuts shipped CSS by **19%–45%** gzip (dropping docs pages from 3 linked sheets to 1). See [Benchmarks](/docs/production/benchmarks).

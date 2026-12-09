@@ -1,0 +1,44 @@
+@layer pru-ui {
+  [data-ui="tooltip"] {
+    position: relative;
+    display: inline-block;
+    anchor-name: --pru-tip;
+    anchor-scope: --pru-tip;
+  }
+  [data-ui="tooltip"] [data-part="bubble"] {
+    position: absolute;
+    inset-block-end: 100%;
+    inset-inline-start: 50%;
+    translate: -50% 0;
+    margin-block: 0.4rem;
+    z-index: 50;
+    inline-size: max-content;
+    max-inline-size: min(20rem, 90vw);
+    visibility: hidden;
+    opacity: 0;
+  }
+  /* The gap between trigger and bubble stays part of the bubble, so the pointer can move onto it (WCAG 1.4.13). */
+  [data-ui="tooltip"] [data-part="bubble"]::before {
+    content: "";
+    position: absolute;
+    inset: -0.4rem 0;
+  }
+  [data-ui="tooltip"]:is(:hover, :focus-within):not([data-dismissed]) [data-part="bubble"] {
+    visibility: visible;
+    opacity: 1;
+  }
+  /* Anchored to the trigger, centred on it and flipped below when the viewport has no room above. */
+  @supports (position-area: block-start) {
+    [data-ui="tooltip"] {
+      position: static;
+    }
+    [data-ui="tooltip"] [data-part="bubble"] {
+      inset: auto;
+      translate: none;
+      position-anchor: --pru-tip;
+      position-area: block-start;
+      justify-self: safe anchor-center;
+      position-try-fallbacks: flip-block;
+    }
+  }
+}

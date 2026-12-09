@@ -1,0 +1,28 @@
+/** @jsxImportSource prunelle */
+// prunelle-ignore-file rgesn/img-size rgpd/third-party-url
+// The box is sized by CSS, and `src` is the app's own value. The initials sit under the image, so an image that fails to load leaves them showing with no JS (a broken image with an empty `alt` draws nothing).
+
+import type { Size } from './static'
+
+export interface AvatarProps {
+  /** The person's name: it names the avatar and gives the initials. */
+  name: string
+  src?: string | undefined
+  size?: Size | undefined
+  class?: string | undefined
+}
+
+export function initialsOf(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean)
+  const letters = words.length > 1 ? [words[0]!, words.at(-1)!] : words
+  return letters.map(word => Array.from(word)[0]!).join('').toLocaleUpperCase() || '?'
+}
+
+export function Avatar(props: AvatarProps) {
+  return (
+    <span data-ui="avatar" data-size={props.size} class={props.class} role="img" aria-label={props.name}>
+      <span data-part="initials" aria-hidden="true">{initialsOf(props.name)}</span>
+      {props.src !== undefined && <img data-part="image" src={props.src} alt="" loading="lazy" decoding="async" />}
+    </span>
+  )
+}

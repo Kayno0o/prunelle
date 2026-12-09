@@ -1,0 +1,14 @@
+@layer pru-ui {
+  [data-ui="tooltip"] [data-part="bubble"] {
+    background: var(--ui-tip-bg, var(--ui-ink));
+    color: var(--ui-tip-fg, var(--ui-paper, var(--ui-surface)));
+    border: 1px solid var(--ui-tip-bd, transparent);
+    border-radius: var(--ui-radius);
+    padding: var(--ui-tip-pad, 0.3rem 0.6rem);
+    font: var(--ui-tip-f, 500 0.8rem/1.35 var(--ui-font-body));
+    transition: opacity var(--ui-motion, 120ms);
+  }
+  @media (forced-colors: active) {
+    :root [data-ui="tooltip"] [data-part="bubble"] { border-color: CanvasText; }
+  }
+}

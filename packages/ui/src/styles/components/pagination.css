@@ -1,0 +1,20 @@
+@layer pru-ui {
+  [data-ui="pagination"] ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  [data-ui="pagination"] :is(a, [data-part="step"], [data-part="gap"]) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    min-inline-size: var(--ui-touch-min, 2.25rem);
+    min-block-size: var(--ui-touch-min, 2.25rem);
+    padding-inline: 0.55rem;
+    text-decoration: none;
+  }
+}
