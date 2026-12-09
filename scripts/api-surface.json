@@ -82,7 +82,7 @@
     "normalizeUsername": "value: (username: string) => string",
     "OAuthAccount": "interface { provider: string; providerAccountId: string; userId: string; createdAt: number }",
     "OAuthPresetConfig": "interface { clientId: string; clientSecret: string; scopes?: Array<string> | undefined }",
-    "OAuthProfile": "interface { id: string; email: string; emailVerified: boolean; name?: string | undefined; avatarUrl?: string | undefined; raw?: Record<string, unknown> | undefined }",
+    "OAuthProfile": "interface { id: string; email: string; emailVerified: boolean; name?: string | undefined; avatarUrl?: string | undefined; bannerUrl?: string | undefined; accentColor?: string | undefined; raw?: Record<string, unknown> | undefined }",
     "oauthProvider": "value: (def: OAuthProvider) => OAuthProvider",
     "OAuthProvider": "interface { id: string; clientId: string; clientSecret: string; authorizeUrl: string; tokenUrl: string; scopes: Array<string>; pkce?: boolean | undefined; fetchProfile: (accessToken: string) => Promise<OAuthProfile> }",
     "OAuthSignInEvent": "interface<TUser extends AuthUser = AuthUser> { user: PublicUser<TUser>; provider: string; profile: OAuthProfile }",
@@ -124,7 +124,7 @@
     "google": "value: (config: OAuthPresetConfig) => OAuthProvider",
     "OAUTH_FETCH_TIMEOUT_MS": "value: 10000",
     "OAuthPresetConfig": "interface { clientId: string; clientSecret: string; scopes?: Array<string> | undefined }",
-    "OAuthProfile": "interface { id: string; email: string; emailVerified: boolean; name?: string | undefined; avatarUrl?: string | undefined; raw?: Record<string, unknown> | undefined }",
+    "OAuthProfile": "interface { id: string; email: string; emailVerified: boolean; name?: string | undefined; avatarUrl?: string | undefined; bannerUrl?: string | undefined; accentColor?: string | undefined; raw?: Record<string, unknown> | undefined }",
     "oauthProvider": "value: (def: OAuthProvider) => OAuthProvider",
     "OAuthProvider": "interface { id: string; clientId: string; clientSecret: string; authorizeUrl: string; tokenUrl: string; scopes: Array<string>; pkce?: boolean | undefined; fetchProfile: (accessToken: string) => Promise<OAuthProfile> }"
   },

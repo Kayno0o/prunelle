@@ -8,7 +8,11 @@ export interface OAuthProfile {
   emailVerified: boolean
   name?: string | undefined
   avatarUrl?: string | undefined
-  /** The provider's own profile JSON, for what the fields above leave out (a Discord banner, a GitHub login). */
+  /** The profile banner image, when the provider has one (Discord). */
+  bannerUrl?: string | undefined
+  /** The profile accent colour as `#rrggbb`, when the provider has one (Discord). */
+  accentColor?: string | undefined
+  /** The provider's own profile JSON, for what the fields above leave out (a GitHub login). */
   raw?: Record<string, unknown> | undefined
 }
 
@@ -112,7 +116,7 @@ export function discord(config: OAuthPresetConfig): OAuthProvider {
       })
       if (!res.ok)
         throw new Error(`discord profile fetch failed: ${res.status}`)
-      const u = await res.json() as { id: string, email?: string, verified?: boolean, global_name?: string, username: string, avatar?: string | null }
+      const u = await res.json() as { id: string, email?: string, verified?: boolean, global_name?: string, username: string, avatar?: string | null, banner?: string | null, accent_color?: number | null }
       if (!u.email)
         throw new Error('discord profile did not return an email address')
       const avatarUrl = u.avatar ? `https://cdn.discordapp.com/avatars/${u.id}/${u.avatar}.png` : undefined
@@ -122,6 +126,8 @@ export function discord(config: OAuthPresetConfig): OAuthProvider {
         emailVerified: Boolean(u.verified),
         name: u.global_name ?? u.username,
         avatarUrl,
+        ...u.banner ? { bannerUrl: `https://cdn.discordapp.com/banners/${u.id}/${u.banner}.png` } : {},
+        ...typeof u.accent_color === 'number' ? { accentColor: `#${u.accent_color.toString(16).padStart(6, '0')}` } : {},
         raw: u,
       }
     },
