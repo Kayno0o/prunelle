@@ -6,7 +6,7 @@ import { useTempFixtures } from './helpers/fixtures'
 import { dropIsolatedPostgres } from './helpers/postgres-auth'
 
 const { minimalApp } = useTempFixtures('prunelle-auth-providers-')
-afterAll(dropIsolatedPostgres)
+afterAll(dropIsolatedPostgres, 30_000)
 
 const tokenServer = Bun.serve({ port: 0, fetch: req => new URL(req.url).pathname === '/token' ? Response.json({ access_token: 'tok' }) : new Response('not found', { status: 404 }) })
 afterAll(() => tokenServer.stop(true))

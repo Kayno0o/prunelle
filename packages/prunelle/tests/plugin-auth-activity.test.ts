@@ -6,7 +6,7 @@ import { useTempFixtures } from './helpers/fixtures'
 import { dropIsolatedPostgres } from './helpers/postgres-auth'
 
 const { minimalApp } = useTempFixtures('prunelle-auth-activity-')
-afterAll(dropIsolatedPostgres)
+afterAll(dropIsolatedPostgres, 30_000)
 
 const kindsOf = (events: AuthEvent[]): string[] => events.map(event => event.kind)
 

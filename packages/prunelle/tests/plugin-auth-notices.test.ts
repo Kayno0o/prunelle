@@ -5,7 +5,7 @@ import { useTempFixtures } from './helpers/fixtures'
 import { dropIsolatedPostgres } from './helpers/postgres-auth'
 
 const { minimalApp } = useTempFixtures('prunelle-auth-notices-')
-afterAll(dropIsolatedPostgres)
+afterAll(dropIsolatedPostgres, 30_000)
 
 // A notice goes out after the answer, so wait for it rather than for the response.
 async function settled<T>(read: () => T[], count: number): Promise<T[]> {

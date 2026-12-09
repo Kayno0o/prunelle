@@ -5,7 +5,7 @@ import { useTempFixtures } from './helpers/fixtures'
 import { dropIsolatedPostgres } from './helpers/postgres-auth'
 
 const { minimalApp } = useTempFixtures('prunelle-auth-ban-')
-afterAll(dropIsolatedPostgres)
+afterAll(dropIsolatedPostgres, 30_000)
 
 const cookieOf = (res: Response): string => res.headers.getSetCookie().map(c => c.split(';')[0]!).find(c => c.startsWith('pru_session='))!
 

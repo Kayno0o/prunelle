@@ -5,7 +5,7 @@ import { useTempFixtures } from './helpers/fixtures'
 import { dropIsolatedPostgres } from './helpers/postgres-auth'
 
 const { minimalApp } = useTempFixtures('prunelle-auth-act-as-')
-afterAll(dropIsolatedPostgres)
+afterAll(dropIsolatedPostgres, 30_000)
 
 interface SessionAnswer { user: { id: string } | null, session: { id: string, expiresAt: number, impersonatorId?: string } | null }
 
