@@ -228,3 +228,33 @@ describe('#496 testApp().submitForm runs the form round trip of a browser withou
     }
   })
 })
+
+describe('#528 testApp().submit() posts JSON as island code does', () => {
+  it('sends nested objects, arrays, numbers and booleans as JSON, with the protect fields of a protected action', async () => {
+    const root = appWith({
+      'src/actions/settings.ts': `
+        import { action } from 'prunelle/server'
+        type Settings = { n: number, tags: string[], nested: { ok: boolean } }
+        const typed = { '~standard': { version: 1 as const, vendor: 'test', validate: (value: unknown) => {
+          const v = value as Partial<Settings>
+          return typeof v.n === 'number' && Array.isArray(v.tags) && v.nested?.ok === true ? { value: v as Settings } : { issues: [{ message: 'Not settings', path: ['n'] }] }
+        } } }
+        export const save = action(typed, async input => input, { protect: { honeypot: true, minTime: 500 } })
+      `,
+      'src/routes/index.tsx': 'import { save } from \'../actions/settings\'\nexport default function Home() { return <form action={save} method="post"><button type="submit">Save</button></form> }\n',
+    })
+    const app = await testApp({ root })
+    try {
+      const { save } = await app.import('src/actions/settings.ts') as { save: ServerAction<{ n: number, tags: string[], nested: { ok: boolean } }, unknown> }
+      const res = await app.submit(save, { n: 1, tags: ['a'], nested: { ok: true } })
+      expect(await res.json()).toEqual({ ok: true, data: { n: 1, tags: ['a'], nested: { ok: true } } })
+      const typeCheckOnly = (): Promise<Response> =>
+        // @ts-expect-error n is a number in the action's input
+        app.submit(save, { n: 'one', tags: ['a'], nested: { ok: true } })
+      expect(typeof typeCheckOnly).toBe('function')
+    }
+    finally {
+      await app.dispose()
+    }
+  })
+})

@@ -11,6 +11,7 @@ import { ensureCacheGitignore } from '../build/precompress'
 import { resolveServerConfig } from '../server/index'
 import { FORM_TIMESTAMP_FIELD, honeypotFieldName, signFormTimestamp } from '../server/action-protect'
 import { startBuiltApp } from '../server/loader'
+import { isPlainObject } from '../server/page'
 import { hasBuildHooks, hasPrerenderedRoutes, rememberBuild, reusableBuild, type TestBuild } from './build-reuse'
 import type { StubAnswer, TestClock } from './outside'
 import { guardOutgoing, testClock } from './outside'
@@ -67,6 +68,36 @@ function defaultOriginFor(target: string): string {
   return 'http://localhost'
 }
 
+const ISLAND_JSON_HEADERS = [['accept', 'application/json'], ['x-pru-action', '1'], ['content-type', 'application/json']] as const
+
+// A form when every value of `input` is a string, else the JSON body and headers island code sends; either carries the honeypot and aged timestamp a `protect`ed action asks for.
+function actionRequest(action: ServerAction<never, unknown> | string, actionUrl: string, input: unknown, headers: HeadersInit | undefined): RequestInit {
+  if (actionUrl === '')
+    throw new Error('prunelle: testApp().submit() got an action with no URL. Pass one from `await app.import(path)`, not one the test file imported itself.')
+  const fields: Record<string, unknown> = isPlainObject(input) ? { ...input } : {}
+  if (typeof action !== 'string' && action.protect !== undefined && isPlainObject(input)) {
+    const hp = honeypotFieldName(action.protect)
+    if (hp !== undefined && !Object.hasOwn(fields, hp))
+      fields[hp] = ''
+    if (action.protect.minTime !== undefined && !Object.hasOwn(fields, FORM_TIMESTAMP_FIELD))
+      fields[FORM_TIMESTAMP_FIELD] = signFormTimestamp(Date.now() - Math.max(0, action.protect.minTime) - 1000, actionUrl)
+  }
+  const h = new Headers(headers)
+  if (!h.has('origin'))
+    h.set('origin', defaultOriginFor(actionUrl))
+  if (isPlainObject(input) && Object.values(input).every(value => typeof value === 'string')) {
+    const fd = new FormData()
+    for (const [k, v] of Object.entries(fields))
+      fd.append(k, v as string)
+    return { method: 'POST', body: fd, headers: h }
+  }
+  for (const [name, value] of ISLAND_JSON_HEADERS) {
+    if (!h.has(name))
+      h.set(name, value)
+  }
+  return { method: 'POST', body: input === undefined ? '{}' : JSON.stringify(isPlainObject(input) ? fields : input), headers: h }
+}
+
 export interface TestAppOptions extends Omit<BuildOptions, 'compile' | 'static'>, Partial<ServerRuntimeConfig> {
   prebuilt?: boolean | undefined
 }
@@ -90,8 +121,8 @@ export interface TestApp {
   ws(path: string, options?: TestWebSocketOptions): Promise<TestWebSocket>
   /** The app's own bundled copy of a route, layout, middleware, action file or `prunelle.config.ts`, by path from the root. */
   import<P extends string>(path: P): Promise<TestModule<P>>
-  /** Posts `fields` as a form to an action, given as one from `import()` or as its URL. */
-  submit(action: ServerAction<never, unknown> | string, fields: Record<string, string>, headers?: HeadersInit): Promise<Response>
+  /** Posts to an action, given as one from `import()` or as its URL: `input` goes as a form when every value is a string, else as JSON with the headers island code sends. */
+  submit<Input>(action: ServerAction<Input, unknown> | string, input: Input | Record<string, string>, headers?: HeadersInit): Promise<Response>
   /** Submits as a browser without JS on the page at `from`: posts the form, follows the action's redirect with the cookies it set, and answers the page it lands on, the form showing its field errors after a refusal. */
   submitForm(action: ServerAction<never, unknown> | string, fields: Record<string, string>, from?: string): Promise<Response>
   clearCookies(): void
@@ -297,24 +328,9 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
         throw new Error(`prunelle: testApp().import('${path}') found no bundled module. Only routes, layouts, middlewares, action files and prunelle.config.ts are bundled entries; reach ${source} through one of them.`)
       return mod as TestModule<P>
     },
-    submit(action, fields, headers) {
+    submit(action, input, headers) {
       const actionUrl = typeof action === 'string' ? action : action.url
-      if (actionUrl === '')
-        throw new Error('prunelle: testApp().submit() got an action with no URL. Pass one from `await app.import(path)`, not one the test file imported itself.')
-      const fd = new FormData()
-      for (const [k, v] of Object.entries(fields))
-        fd.append(k, v)
-      if (typeof action !== 'string' && action.protect !== undefined) {
-        const hp = honeypotFieldName(action.protect)
-        if (hp !== undefined && !Object.hasOwn(fields, hp))
-          fd.append(hp, '')
-        if (action.protect.minTime !== undefined && !Object.hasOwn(fields, FORM_TIMESTAMP_FIELD))
-          fd.append(FORM_TIMESTAMP_FIELD, signFormTimestamp(Date.now() - Math.max(0, action.protect.minTime) - 1000, actionUrl))
-      }
-      const h = new Headers(headers)
-      if (!h.has('origin'))
-        h.set('origin', defaultOriginFor(actionUrl))
-      return doFetch(actionUrl, { method: 'POST', body: fd, headers: h })
+      return doFetch(actionUrl, actionRequest(action, actionUrl, input, headers))
     },
     async submitForm(action, fields, from = '/') {
       const actionUrl = typeof action === 'string' ? action : action.url
