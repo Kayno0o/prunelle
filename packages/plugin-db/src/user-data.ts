@@ -64,9 +64,11 @@ async function olderThan(sql: SQL, kind: Connection['kind'], table: string, colu
   if (TEXT_TYPES.has(type?.data_type ?? '')) {
     // A text of digits is epoch milliseconds, any other text an ISO date that sorts as text; comparing it with a timestamp would not run.
     const digits = sql`${sql(column)} ~ '^[0-9]+$'`
-    const seconds = sql`${digits} and ${sql(column)}::numeric > 0 and ${sql(column)}::numeric < ${MIN_EPOCH_MS}`
+    // Postgres may evaluate the operands of `and` in any order, so the cast sits behind a `case` that only reaches it for digits.
+    const asNumber = sql`case when ${digits} then ${sql(column)}::numeric end`
+    const seconds = sql`${asNumber} > 0 and ${asNumber} < ${MIN_EPOCH_MS}`
     const result = await sql`delete from ${sql(table)} where not exists (select 1 from ${sql(table)} where ${seconds}) and case when ${digits} then ${sql(column)}::numeric < ${cutoff} else ${sql(column)} < ${new Date(cutoff).toISOString()} end`
-    const [found] = await sql`select min(${sql(column)}::numeric) as seconds from ${sql(table)} where ${seconds}` as { seconds: number | string | null }[]
+    const [found] = await sql`select min(${asNumber}) as seconds from ${sql(table)} where ${seconds}` as { seconds: number | string | null }[]
     refuseSeconds(table, column, found?.seconds)
     return result.count
   }
