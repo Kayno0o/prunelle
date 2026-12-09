@@ -20,7 +20,8 @@ const safeTextArb = fc.stringMatching(/^[A-Za-z0-9 _.-]{1,18}$/)
 
 describe('parseFrontmatter strips leading BOM, reads empty blocks, and preserves CRLF/LF parity (67359c2, 8ba214d)', () => {
   test('matches with or without leading UTF-8 BOM, matches CRLF and LF, reads empty blocks, and rejects malformed closing fences', () => {
-    const bodyArb = fc.array(safeTextArb, { minLength: 0, maxLength: 4 }).map(lines => lines.join('\n'))
+    // A body line that is itself a `---` fence would really close the block in the unclosed case below.
+    const bodyArb = fc.array(safeTextArb.filter(line => line.trimEnd() !== '---'), { minLength: 0, maxLength: 4 }).map(lines => lines.join('\n'))
     const closePad = fc.constantFrom('', ' ', '\t', '  \t')
 
     fc.assert(fc.property(identArb, safeTextArb, bodyArb, closePad, (key, val, body, pad) => {
