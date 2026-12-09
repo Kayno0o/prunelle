@@ -251,6 +251,8 @@ function memoryActivity<TUser extends AuthUser>(state: MemoryState<TUser>): Requ
     createSession(session) {
       if (!state.users.has(session.userId))
         throw missingParent()
+      if (state.sessions.has(session.id))
+        throw duplicate('sessions.id')
       state.sessions.set(session.id, session)
       state.activity.set(session.userId, { activeAt: session.createdAt })
     },

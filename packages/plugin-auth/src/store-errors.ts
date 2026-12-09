@@ -14,6 +14,7 @@ const DUPLICATES = {
   'orgs.slug': 'prunelle: organization slug already exists',
   'org_invites.id': 'prunelle: invitation id already exists',
   'org_invites.token_hash': 'prunelle: invitation token already exists',
+  'sessions.id': 'prunelle: session id already exists',
 } as const
 
 export type DuplicateKey = keyof typeof DUPLICATES

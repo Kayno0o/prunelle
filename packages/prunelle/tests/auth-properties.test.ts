@@ -1177,6 +1177,7 @@ describe('memory and SQLite AuthStores agree on all operations, unified AuthStor
       'dup-org-slug',
       'dup-invite-id',
       'dup-invite-token',
+      'dup-session-id',
       'missing-parent-session',
       'missing-parent-passkey',
       'missing-parent-member',
@@ -1218,6 +1219,10 @@ describe('memory and SQLite AuthStores agree on all operations, unified AuthStor
             case 'dup-invite-token':
               store.createOrgInvite!({ id: `i1-${tag}`, orgId: o1.id, email: 'x@example.com', role: 'member', invitedBy: u1.id, tokenHash: `t1-${tag}`, expiresAt: now + 60_000, createdAt: now })
               store.createOrgInvite!({ id: `i2-${tag}`, orgId: o1.id, email: 'x@example.com', role: 'member', invitedBy: u1.id, tokenHash: `t1-${tag}`, expiresAt: now + 60_000, createdAt: now })
+              break
+            case 'dup-session-id':
+              store.createSession({ id: `s-${tag}`, userId: u1.id, createdAt: now, expiresAt: now + 60_000 })
+              store.createSession({ id: `s-${tag}`, userId: u1.id, createdAt: now + 1, expiresAt: now + 60_001 })
               break
             case 'missing-parent-session':
               store.createSession({ id: `s-${tag}`, userId: 'ghost', createdAt: now, expiresAt: now + 60_000 })
