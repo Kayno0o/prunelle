@@ -80,7 +80,7 @@ export function refusedWhileActing(ctx: RequestContext): Response {
 }
 
 // A form or a link from a page goes back to it with the refusal's code, which `auth.formMessage(url)` reads; a JSON caller gets `json`.
-export function refuse(ctx: RequestContext, code: 'account.reauth-required' | 'account.last-owner', json: () => Response): Response {
+export function refuse(ctx: RequestContext, code: 'account.reauth-required' | 'account.last-owner' | 'account.last-signin-method', json: () => Response): Response {
   const back = formPagePath(ctx, 'error', code)
   return back === undefined ? json() : ctx.redirect(back, 303)
 }

@@ -26,6 +26,13 @@ export type AuthFormCode =
   | 'account.email-unchanged'
   | 'account.email-change-sent'
   | 'account.email-changed'
+  | 'account.oauth-linked'
+  | 'account.oauth-unlinked'
+  | 'account.oauth-already-linked'
+  | 'account.oauth-provider-linked'
+  | 'account.oauth-not-linked'
+  | 'account.last-signin-method'
+  | 'password.exists'
   | 'password.invalid-email'
   | 'password.reset-sent'
   | 'password.invalid-token'
@@ -72,6 +79,13 @@ export function authFormMessages(minPasswordLength: number, maxPasswordLength: n
     'account.email-unchanged': danger('account.email-unchanged', 'email', 'This is already the email address of your account'),
     'account.email-change-sent': { code: 'account.email-change-sent', form: 'account', field: 'email', tone: 'success', text: 'If that address can be used, a confirmation link has been sent to it.' },
     'account.email-changed': { code: 'account.email-changed', form: 'account', tone: 'success', text: 'Your email address has been changed.' },
+    'account.oauth-linked': { code: 'account.oauth-linked', form: 'account', tone: 'success', text: 'The provider is linked to your account.' },
+    'account.oauth-unlinked': { code: 'account.oauth-unlinked', form: 'account', tone: 'success', text: 'The provider is no longer linked to your account.' },
+    'account.oauth-already-linked': danger('account.oauth-already-linked', undefined, 'That provider account is already linked to another account'),
+    'account.oauth-provider-linked': danger('account.oauth-provider-linked', undefined, 'Another account of this provider is already linked to your account: unlink it first'),
+    'account.oauth-not-linked': danger('account.oauth-not-linked', undefined, 'That provider is not linked to your account'),
+    'account.last-signin-method': danger('account.last-signin-method', undefined, 'This is the only way you can sign in: set a password or add another provider or a passkey first'),
+    'password.exists': danger('password.exists', 'password', 'This account already has a password: change it instead'),
     'password.invalid-email': danger('password.invalid-email', 'email', 'Please enter a valid email address'),
     'password.reset-sent': { code: 'password.reset-sent', form: 'password', tone: 'success', text: 'If an account with that email exists, a password reset link has been sent.' },
     'password.invalid-token': danger('password.invalid-token', undefined, 'Invalid or expired password reset link'),

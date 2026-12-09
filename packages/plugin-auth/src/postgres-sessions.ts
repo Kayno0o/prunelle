@@ -59,7 +59,7 @@ async function listInactiveUsers(sql: SQL, before: number): Promise<InactiveUser
   }))
 }
 
-type SessionMethods = Pick<AuthStore, 'getSession' | 'listSessions' | 'createSession' | 'updateSessionExpiry' | 'listInactiveUsers' | 'markInactivityWarned' | 'deleteSession' | 'deleteUserSessions' | 'getOAuthAccount' | 'linkOAuthAccount' | 'deleteUserOAuthAccounts' | 'createToken' | 'hasToken' | 'consumeToken' | 'deleteUserTokens'>
+type SessionMethods = Pick<AuthStore, 'getSession' | 'listSessions' | 'createSession' | 'updateSessionExpiry' | 'listInactiveUsers' | 'markInactivityWarned' | 'deleteSession' | 'deleteUserSessions' | 'getOAuthAccount' | 'linkOAuthAccount' | 'deleteUserOAuthAccounts' | 'listOAuthAccounts' | 'deleteOAuthAccount' | 'createToken' | 'hasToken' | 'consumeToken' | 'deleteUserTokens'>
 
 export function postgresSessionMethods(using: Using): Required<SessionMethods> {
   return {
@@ -109,6 +109,14 @@ export function postgresSessionMethods(using: Using): Required<SessionMethods> {
     }),
     deleteUserOAuthAccounts: async userId => using(async (sql) => {
       await sql`delete from prunelle_auth_oauth where user_id = ${userId}`
+    }),
+    listOAuthAccounts: async userId => using(async (sql) => {
+      const rows: OAuthRow[] = await sql`select * from prunelle_auth_oauth where user_id = ${userId} order by created_at asc`
+      return rows.map(row => ({ provider: row.provider, providerAccountId: row.provider_account_id, userId: row.user_id, createdAt: Number(row.created_at) }))
+    }),
+    deleteOAuthAccount: async (userId, provider) => using(async (sql) => {
+      const rows: unknown[] = await sql`delete from prunelle_auth_oauth where user_id = ${userId} and provider = ${provider} returning provider`
+      return rows.length > 0
     }),
     createToken: async (token: VerificationToken) => using(async (sql) => {
       await sql`insert into prunelle_auth_tokens (token_hash, user_id, email, kind, expires_at) values (${token.tokenHash}, ${token.userId ?? null}, ${normalizeEmail(token.email)}, ${token.kind}, ${token.expiresAt})`

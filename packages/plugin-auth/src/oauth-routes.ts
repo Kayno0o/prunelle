@@ -6,13 +6,17 @@ import type { AuthFormMessages } from './form-messages'
 import type { AccountHook, InsertUser, OAuthSignInEvent } from './hooks'
 import type { AuthLimits } from './http'
 import type { OAuthProfile, OAuthProvider } from './oauth'
+import type { SecurityService } from './security'
+import type { SessionManager } from './session'
+import type { StepUp } from './step-up'
 import type { AuthStore, AuthUser, PublicUser } from './store'
 import type { TotpManager } from './totp'
 import { pkceChallenge, randomToken, signJson, verifyJson } from './crypto'
 import { AuthBanned } from './events'
 import { AuthRefusal, runAccountHook } from './hooks'
-import { fail, withNoStore, withQueryParam } from './http'
+import { fail, parseBody, withNoStore, withQueryParam } from './http'
 import { OAUTH_FETCH_TIMEOUT_MS } from './oauth'
+import { completeProviderLink } from './provider-link'
 import { createScopedCookie } from './session-cookie'
 import { normalizeEmail, toPublicUser } from './store'
 import { respondTwoFactorChallenge } from './totp'
@@ -24,12 +28,17 @@ interface OAuthStateCookie {
   state: string
   verifier?: string | undefined
   redirect: string
+  /** The signed-in account this flow links the provider to, instead of signing in. */
+  link?: string | undefined
   exp: number
 }
 
 export interface OAuthRouteDeps<TUser extends AuthUser = AuthUser> {
   route: (method: string, path: string, handler: (ctx: RequestContext) => Response | Promise<Response>) => void
   store: AuthStore<TUser>
+  sessions: SessionManager<TUser>
+  security: SecurityService
+  stepUp: StepUp<TUser>
   providers: ReadonlyMap<string, OAuthProvider>
   /** The app's signing secrets, current first, resolved at first use. */
   secrets: () => readonly string[]
@@ -199,11 +208,8 @@ export function registerOAuthRoutes<TUser extends AuthUser = AuthUser>(deps: OAu
     route(method, path, async ctx => withNoStore(await handler(ctx)))
   }
 
-  noStoreRoute('GET', `${basePath}/oauth/:provider`, async (ctx) => {
-    const limited = await limitIp(ctx, 'oauth-start')
-    if (limited)
-      return limited
-
+  // The redirect to the provider with a fresh state and PKCE verifier kept in a signed cookie; `link` is the signed-in account the flow ends by linking the provider to, instead of signing in.
+  const begin = (ctx: RequestContext, link?: string): Response => {
     const provider = providers.get(ctx.params.provider ?? '')
     if (!provider)
       return fail(ctx, 404, 'Unknown OAuth provider')
@@ -223,6 +229,7 @@ export function registerOAuthRoutes<TUser extends AuthUser = AuthUser>(deps: OAu
       state,
       verifier,
       redirect: redirectTarget,
+      ...link !== undefined ? { link } : {},
       exp: Date.now() + OAUTH_STATE_TTL_S * 1000,
     } satisfies OAuthStateCookie)
 
@@ -239,7 +246,26 @@ export function registerOAuthRoutes<TUser extends AuthUser = AuthUser>(deps: OAu
       authUrl.searchParams.set('code_challenge_method', 'S256')
     }
     return ctx.redirect(authUrl.toString(), 302, { external: true })
+  }
+
+  noStoreRoute('GET', `${basePath}/oauth/:provider`, async (ctx) => {
+    const limited = await limitIp(ctx, 'oauth-start')
+    return limited ?? begin(ctx)
   })
+
+  // Linking goes through the same check as the other sign-in changes, so a stolen session cannot add a provider of its own; a form posts the proof a stale session needs.
+  for (const method of ['GET', 'POST'] as const) {
+    noStoreRoute(method, `${basePath}/oauth/:provider/link`, async (ctx) => {
+      const limited = await limitIp(ctx, 'oauth-start')
+      if (limited)
+        return limited
+      const body = method === 'POST' ? await parseBody(ctx) : {}
+      if (body instanceof Response)
+        return body
+      const resolved = await deps.stepUp(ctx, body)
+      return resolved instanceof Response ? resolved : begin(ctx, resolved.user.id)
+    })
+  }
 
   noStoreRoute('GET', `${basePath}/oauth/:provider/callback`, async (ctx) => {
     const limited = await limitIp(ctx, 'oauth-cb')
@@ -316,6 +342,8 @@ export function registerOAuthRoutes<TUser extends AuthUser = AuthUser>(deps: OAu
       return fail(ctx, 502, 'OAuth profile fetch failed')
 
     const redirectTarget = safeRedirect(saved.redirect, defaultRedirect)
+    if (saved.link !== undefined)
+      return completeProviderLink(deps, ctx, provider, profile, saved.link, redirectTarget)
     try {
       return await signInWithProfile(deps, ctx, provider, profile, redirectTarget)
     }

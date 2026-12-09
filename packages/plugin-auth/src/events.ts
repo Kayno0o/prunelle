@@ -10,6 +10,8 @@ export type AuthEventKind
     | 'recovery-codes.regenerated'
     | 'passkey.added'
     | 'passkey.removed'
+    | 'oauth.linked'
+    | 'oauth.unlinked'
     | 'account.banned'
     | 'account.unbanned'
     | 'act-as.started'
@@ -26,7 +28,7 @@ export interface AuthEvent {
   userAgent?: string | undefined
   /** The admin behind an admin action, on the account it was done to. */
   actorId?: string | undefined
-  /** What the kind needs said: a ban's reason, the account an admin acted as. */
+  /** What the kind needs said: a ban's reason, the account an admin acted as, the provider linked or unlinked. */
   detail?: string | undefined
 }
 

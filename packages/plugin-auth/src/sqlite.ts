@@ -206,6 +206,7 @@ function prepareCoreQueries(db: Database) {
       'INSERT OR REPLACE INTO prunelle_auth_oauth (provider, provider_account_id, user_id, created_at) VALUES (?, ?, ?, ?)',
     ),
     qDelUserOAuth: db.query<null, [string]>('DELETE FROM prunelle_auth_oauth WHERE user_id = ?'),
+    qDelUserProviderOAuth: db.query<null, [string, string]>('DELETE FROM prunelle_auth_oauth WHERE user_id = ? AND provider = ?'),
     qInsertToken: db.query<null, [string, string | null, string, TokenKind, number]>(
       'INSERT INTO prunelle_auth_tokens (token_hash, user_id, email, kind, expires_at) VALUES (?, ?, ?, ?, ?)',
     ),
@@ -310,7 +311,7 @@ function exportSqliteUser(
   }
 }
 
-function oauthMethods(q: ReturnType<typeof prepareCoreQueries>): Pick<AuthStore, 'getOAuthAccount' | 'linkOAuthAccount' | 'deleteUserOAuthAccounts'> {
+function oauthMethods(q: ReturnType<typeof prepareCoreQueries>): Required<Pick<AuthStore, 'getOAuthAccount' | 'linkOAuthAccount' | 'deleteUserOAuthAccounts' | 'listOAuthAccounts' | 'deleteOAuthAccount'>> {
   return {
     getOAuthAccount(provider, providerAccountId) {
       const r = q.qGetOAuth.get(provider, providerAccountId)
@@ -322,6 +323,8 @@ function oauthMethods(q: ReturnType<typeof prepareCoreQueries>): Pick<AuthStore,
     deleteUserOAuthAccounts(userId) {
       q.qDelUserOAuth.run(userId)
     },
+    listOAuthAccounts: userId => q.qListUserOAuth.all(userId).map(r => ({ provider: r.provider, providerAccountId: r.provider_account_id, userId: r.user_id, createdAt: r.created_at })),
+    deleteOAuthAccount: (userId, provider) => q.qDelUserProviderOAuth.run(userId, provider).changes > 0,
   }
 }
 

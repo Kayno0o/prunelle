@@ -125,6 +125,10 @@ export interface AuthStore<TUser extends AuthUser = AuthUser> extends AuthStoreE
   getOAuthAccount(provider: string, providerAccountId: string): OAuthAccount | undefined | Promise<OAuthAccount | undefined>
   linkOAuthAccount(account: OAuthAccount): void | Promise<void>
   deleteUserOAuthAccounts(userId: string): void | Promise<void>
+  /** The provider links of the account, oldest first. Optional: without it and `deleteOAuthAccount`, a signed-in account cannot list or unlink its providers. */
+  listOAuthAccounts?(userId: string): OAuthAccount[] | Promise<OAuthAccount[]>
+  /** Removes the account's link to `provider`; `true` when it had one. */
+  deleteOAuthAccount?(userId: string, provider: string): boolean | Promise<boolean>
 
   createToken(token: VerificationToken): void | Promise<void>
   consumeToken(tokenHash: string, kind: TokenKind): VerificationToken | undefined | Promise<VerificationToken | undefined>
@@ -500,6 +504,13 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
         if (a.userId === userId)
           state.oauth.delete(k)
       }
+    },
+    listOAuthAccounts(userId) {
+      return [...state.oauth.values()].filter(a => a.userId === userId).map(a => ({ ...a })).sort((a, b) => a.createdAt - b.createdAt)
+    },
+    deleteOAuthAccount(userId, provider) {
+      const found = [...state.oauth].find(([, a]) => a.userId === userId && a.provider === provider)
+      return found !== undefined && state.oauth.delete(found[0])
     },
     createToken(token) {
       if (token.userId !== undefined && !state.users.has(token.userId))

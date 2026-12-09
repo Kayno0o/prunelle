@@ -6,6 +6,7 @@ import type { AuthLimits, AuthRouteRegistrar } from './http'
 import type { LinkKind, MailInBackground } from './links'
 import type { SecurityService } from './security'
 import type { SessionManager } from './session'
+import type { StepUp } from './step-up'
 import type { AuthStore, AuthUser, PublicUser } from './store'
 import type { TotpManager } from './totp'
 import { safeRedirect, wantsJson } from 'prunelle/server'
@@ -122,6 +123,7 @@ export interface PasswordRoutesDeps<TUser extends AuthUser = AuthUser> {
   hasMailTransport: boolean
   mailedLinkOrigin: (url: URL) => string | undefined
   security: SecurityService
+  stepUp: StepUp<TUser>
 }
 
 function renderResetPage(basePath: string, token: string, redirect: string, error: string | undefined): Response {
@@ -238,6 +240,27 @@ export function registerPasswordRoutes<TUser extends AuthUser = AuthUser>(deps: 
       return ctx.json({ ok: true }, { status: 200 })
     if (body.redirect || body.next)
       return ctx.redirect(safeRedirect(body.redirect ?? body.next, defaultRedirect), 303)
+    return ctx.redirect(formPagePath(ctx, 'notice', messages['password.changed'].code) ?? defaultRedirect, 303)
+  })
+
+  // An account that signed up through a provider has no password: it sets its first one here, with no current password to prove, so the sign-in check stands in.
+  authRoute('POST', '/set-password', { limit: 'change-password', readBody: true }, async (ctx, body) => {
+    const resolved = await deps.stepUp(ctx, body)
+    if (resolved instanceof Response)
+      return resolved
+    const newPassword = body.newPassword ?? body.new_password ?? body.password ?? ''
+    const passwordErr = checkNewPassword(ctx, newPassword)
+    if (passwordErr)
+      return passwordErr
+    const userId = resolved.user.id
+    if ((await sessions.observeAsync(store.getUserById(userId)))?.passwordHash !== undefined)
+      return respondAuthError(ctx, 409, messages['password.exists'])
+    const passwordHash = await hashPassword(newPassword)
+    await sessions.observeAsync(store.updateUser(userId, { passwordHash } as Partial<Omit<TUser, 'id' | 'createdAt'>>))
+    await security.record(userId, 'password.changed', { ctx })
+    await keepOnlyThisSession(ctx, sessions, store, userId)
+    if (wantsJson(ctx.request))
+      return ctx.json({ ok: true }, { status: 200 })
     return ctx.redirect(formPagePath(ctx, 'notice', messages['password.changed'].code) ?? defaultRedirect, 303)
   })
 }

@@ -24,6 +24,7 @@ import { registerOAuthRoutes } from './oauth-routes'
 import { registerOrgRoutes } from './org-routes'
 import { registerPasskeyRoutes } from './passkey-routes'
 import { registerPasswordRoutes } from './password'
+import { registerProviderRoutes } from './provider-link'
 import { registerAuthRoutes } from './routes'
 import { registerTotpRoutes } from './totp-routes'
 
@@ -119,6 +120,7 @@ export function registerServerRoutes<TUser extends AuthUser>(api: ServerPluginAP
     hasMailTransport,
     mailedLinkOrigin,
     security: w.security,
+    stepUp,
   })
   if (w.totpEnabled)
     registerTotpRoutes({ authRoute, limits, store, sessions, stepUp, totp, basePath, defaultRedirect, messages, security: w.security })
@@ -128,9 +130,14 @@ export function registerServerRoutes<TUser extends AuthUser>(api: ServerPluginAP
   if (w.orgsEnabled)
     registerOrgRoutes({ authRoute, limits, sessions, orgs, defaultRedirect, hasMailTransport, mailedLinkOrigin })
   registerAccountRoutes({ authRoute, sessions, stepUp, account, clearPendingCookie: ctx => totp.clearPendingCookie(ctx) })
+  if (w.providers.size > 0)
+    registerProviderRoutes({ authRoute, store, sessions, security: w.security, messages, stepUp, providers: w.providers, defaultRedirect, passkeysEnabled: w.passkeysEnabled })
   registerOAuthRoutes({
-    route: (method, path, handler) => api.route(method, path, handler),
+    route: (method, path, handler) => api.route(method, path, handler, method === 'POST' ? w.authRouteOpts : undefined),
     store,
+    sessions,
+    security: w.security,
+    stepUp,
     providers: w.providers,
     secrets: w.secrets,
     site: w.site,

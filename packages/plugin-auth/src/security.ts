@@ -35,15 +35,17 @@ const NOTICE_OF: Partial<Record<AuthEventKind, SecurityNoticeKind>> = {
   'email.changed': 'email-changed',
   'totp.enabled': 'factor-added',
   'passkey.added': 'factor-added',
+  'oauth.linked': 'factor-added',
   'totp.disabled': 'factor-removed',
   'passkey.removed': 'factor-removed',
+  'oauth.unlinked': 'factor-removed',
 }
 
 const NOTICE_COPY: Record<SecurityNoticeKind, { subject: string, text: string }> = {
   'new-signin': { subject: 'New sign-in to your account', text: 'Your account was signed in to from a device it has not been used from before.' },
   'password-changed': { subject: 'Your password was changed', text: 'The password of your account was changed.' },
-  'factor-added': { subject: 'A sign-in method was added to your account', text: 'A two-factor method or a passkey was added to your account.' },
-  'factor-removed': { subject: 'A sign-in method was removed from your account', text: 'A two-factor method or a passkey was removed from your account.' },
+  'factor-added': { subject: 'A sign-in method was added to your account', text: 'A two-factor method, a passkey or a linked provider was added to your account.' },
+  'factor-removed': { subject: 'A sign-in method was removed from your account', text: 'A two-factor method, a passkey or a linked provider was removed from your account.' },
   'email-changed': { subject: 'The email address of your account was changed', text: 'The email address of your account was changed.' },
 }
 
