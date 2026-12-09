@@ -9,6 +9,7 @@ import type { CanonicalRouteIndex, I18nBuildData, RouteLangIndex } from './route
 import { definePlugin, I18N_CONFIG_SERVICE } from 'prunelle/config'
 import { escAttr, isTrustedOrigin, safeRedirect } from 'prunelle/server'
 import { createDetectMiddleware, isRtl, LOCALE_COOKIE, LOCALE_COOKIE_DECLARATION, LOCALE_COOKIE_MAX_AGE, SWITCH_PATH } from './detect'
+import { cachedIntl } from './intl-cache'
 import { missingKeys, orphanKeys, pluralProblems, runI18nCheck, translate, writeMessageKeyTypes } from './messages'
 import { buildCanonicalRouteIndex, buildRouteLangIndex, collectI18nBuildData, collectRouteLangs, isCanonicalHtmlTarget, matchRouteLang, normalizePathname } from './routes'
 
@@ -211,6 +212,8 @@ export function alternateLinks(
 }
 
 const ISO_DATE_ONLY_RE = /^\d{4}(?:-\d{2}(?:-\d{2})?)?$/
+const dateFormat = cachedIntl(Intl.DateTimeFormat)
+const numberFormat = cachedIntl(Intl.NumberFormat)
 
 export function formatDate(
   value: Date | string | number,
@@ -220,7 +223,7 @@ export function formatDate(
   const isDateOnly = typeof value === 'string' && ISO_DATE_ONLY_RE.test(value.trim())
   const d = value instanceof Date ? value : new Date(isDateOnly ? value.trim() : value)
   const fmtOptions = isDateOnly && options.timeZone === undefined ? { ...options, timeZone: 'UTC' } : options
-  return new Intl.DateTimeFormat(locale, fmtOptions).format(d)
+  return dateFormat(locale, fmtOptions).format(d)
 }
 
 export function formatNumber(
@@ -228,7 +231,7 @@ export function formatNumber(
   locale: string,
   options?: Intl.NumberFormatOptions,
 ): string {
-  return new Intl.NumberFormat(locale, options).format(value)
+  return numberFormat(locale, options).format(value)
 }
 
 const LOCALE_TAG_RE = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i

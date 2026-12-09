@@ -2,7 +2,7 @@ import { afterAll, describe, expect, it, spyOn } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { i18n } from '../../plugin-i18n/src/index'
+import { formatDate, formatNumber, i18n, translate } from '../../plugin-i18n/src/index'
 import { extractExportedLang } from '../../plugin-i18n/src/routes'
 import { search } from '../../plugin-search/src/index'
 import { build } from '../src/build/index'
@@ -483,5 +483,44 @@ describe('#388 @prunellejs/i18n active locale resolution on action requests with
     finally {
       await app.dispose()
     }
+  })
+})
+
+describe('#443 Intl formatters are built once per locale and options', () => {
+  function countConstructions(name: 'NumberFormat' | 'PluralRules' | 'DateTimeFormat', run: () => void): number {
+    const Original = Intl[name]
+    let count = 0
+    const Counting = new Proxy(Original, { construct(target, args) { count++; return Reflect.construct(target, args) } })
+    Object.defineProperty(Intl, name, { value: Counting, configurable: true, writable: true })
+    try {
+      run()
+    }
+    finally {
+      Object.defineProperty(Intl, name, { value: Original, configurable: true, writable: true })
+    }
+    return count
+  }
+
+  it('translate reuses its plural rules and number format across calls', () => {
+    const messages = { 'en-GB': { n: { one: '{count} note', other: '{count} notes' } } }
+    const run = (): void => {
+      for (let i = 0; i < 5; i++)
+        translate(messages, 'en-GB', 'en-GB', 'n', { count: 1234 + i })
+    }
+    run()
+    expect(countConstructions('PluralRules', run)).toBe(0)
+    expect(countConstructions('NumberFormat', run)).toBe(0)
+  })
+
+  it('formatDate and formatNumber reuse a formatter per locale and options', () => {
+    const run = (): void => {
+      for (let i = 0; i < 5; i++) {
+        formatNumber(i, 'de-DE', { style: 'percent' })
+        formatDate('2026-01-02', 'de-DE')
+      }
+    }
+    run()
+    expect(countConstructions('NumberFormat', run)).toBe(0)
+    expect(countConstructions('DateTimeFormat', run)).toBe(0)
   })
 })

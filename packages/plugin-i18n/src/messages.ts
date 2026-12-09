@@ -1,6 +1,7 @@
 // Messages: a text per key, or one per plural category that `Intl.PluralRules` picks from a count, with `{name}` placeholders filled in.
 
 import { writeKeyTypes } from 'prunelle/config'
+import { cachedIntl } from './intl-cache'
 
 /** The forms of a message that varies by count; `other` is the one every language has. `zero`, when given, wins for a count of 0 in any language. */
 export interface PluralMessage {
@@ -24,6 +25,9 @@ export type I18nKey = [keyof I18nKeys] extends [never] ? string : Extract<keyof 
 /** Values for a message's `{name}` placeholders; `count` also picks the plural form. */
 export type I18nVars = Readonly<Record<string, string | number>>
 
+const pluralRules = cachedIntl(Intl.PluralRules)
+const numberFormat = cachedIntl(Intl.NumberFormat)
+
 const PLACEHOLDER_RE = /\{(\w+)\}/g
 const PLURAL_CATEGORIES = ['zero', 'one', 'two', 'few', 'many', 'other'] as const
 
@@ -32,7 +36,7 @@ function pluralForm(locale: string, forms: PluralMessage, count: unknown): strin
     return forms.other
   if (count === 0 && forms.zero !== undefined)
     return forms.zero
-  return forms[new Intl.PluralRules(locale).select(count)] ?? forms.other
+  return forms[pluralRules(locale).select(count)] ?? forms.other
 }
 
 /** The text of `key` in `locale`, else in `defaultLocale`, else the key itself; a plural message takes its form from `vars.count`. */
@@ -49,7 +53,7 @@ export function translate(messages: Messages, locale: string, defaultLocale: str
     const value = vars[name]
     if (value === undefined)
       return whole
-    return typeof value === 'number' ? new Intl.NumberFormat(textLocale).format(value) : value
+    return typeof value === 'number' ? numberFormat(textLocale).format(value) : value
   })
 }
 
@@ -63,7 +67,7 @@ export interface PluralProblem {
 export function* pluralProblems(messages: Messages, locales: readonly string[], defaultLocale: string): Generator<PluralProblem> {
   const base = messages[defaultLocale] ?? {}
   for (const locale of locales) {
-    const needed = new Intl.PluralRules(locale).resolvedOptions().pluralCategories
+    const needed = pluralRules(locale).resolvedOptions().pluralCategories
     for (const [key, message] of Object.entries(messages[locale] ?? {})) {
       const baseMessage = base[key]
       if (typeof message === 'string') {
