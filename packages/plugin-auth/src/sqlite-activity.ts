@@ -13,7 +13,7 @@ export interface SqliteActivity {
 
 interface InactiveRow { id: string, email: string, last_active: number, warned_at: number | null }
 
-const UPSERT = 'ON CONFLICT(user_id) DO UPDATE SET active_at = excluded.active_at, warned_at = NULL'
+const UPSERT = 'ON CONFLICT(user_id) DO UPDATE SET active_at = max(active_at, excluded.active_at), warned_at = NULL'
 
 export function sqliteActivity(db: Database): SqliteActivity {
   db.run(`CREATE TABLE IF NOT EXISTS prunelle_auth_activity (

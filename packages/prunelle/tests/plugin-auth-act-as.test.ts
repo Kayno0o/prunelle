@@ -120,3 +120,16 @@ test('#469 a store that does not keep impersonatorId refuses to act as an accoun
     await close()
   }
 })
+
+for (const [label, makeStore] of storeKinds) {
+  test(`#469 ${label}: a session opened with an earlier sign-in time, as acting gives, never moves the account's last activity back`, async () => {
+    const store = makeStore()
+    const day = 86_400_000
+    const now = Date.now()
+    await store.createUser({ id: 'u-act', email: 'act@example.com', roles: ['user'], emailVerified: true, createdAt: now - 30 * day, updatedAt: now - 30 * day })
+    await store.createSession({ id: 'recent', userId: 'u-act', expiresAt: now + day, createdAt: now - day })
+    await store.deleteSession('recent')
+    await store.createSession({ id: 'acting', userId: 'u-act', expiresAt: now + day, createdAt: now - 20 * day, impersonatorId: 'u-admin' })
+    expect((await store.listInactiveUsers!(now - 5 * day)).map(u => u.id)).not.toContain('u-act')
+  })
+}

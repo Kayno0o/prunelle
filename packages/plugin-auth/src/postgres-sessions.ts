@@ -81,7 +81,7 @@ export function postgresSessionMethods(using: Using): Required<SessionMethods> {
     createSession: async session => using(async (sql) => {
       await sql.begin(async (tx) => {
         await tx`insert into prunelle_auth_sessions (id, user_id, expires_at, created_at, user_agent, ip, impersonator_id) values (${session.id}, ${session.userId}, ${session.expiresAt}, ${session.createdAt}, ${session.userAgent ?? null}, ${session.ip ?? null}, ${session.impersonatorId ?? null})`
-        await tx`insert into prunelle_auth_activity (user_id, active_at) values (${session.userId}, ${session.createdAt}) on conflict (user_id) do update set active_at = excluded.active_at, warned_at = null`
+        await tx`insert into prunelle_auth_activity (user_id, active_at) values (${session.userId}, ${session.createdAt}) on conflict (user_id) do update set active_at = greatest(prunelle_auth_activity.active_at, excluded.active_at), warned_at = null`
       })
     }),
     updateSessionExpiry: async (tokenHash, expiresAt) => using(async (sql) => {

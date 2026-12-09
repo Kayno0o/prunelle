@@ -140,7 +140,7 @@ export interface AuthStore<TUser extends AuthUser = AuthUser> extends AuthStoreE
   pruneExpired(options?: PruneOptions): void | Promise<void>
   close?(): void | Promise<void>
 
-  /** The accounts last active (a session opened or renewed, else created) at or before `before`, oldest first. `createSession` and `updateSessionExpiry` record the activity and clear the warning. Optional: `inactivity` needs it. */
+  /** The accounts last active (a session opened or renewed, else created) at or before `before`, oldest first. `createSession` and `updateSessionExpiry` record the activity, never moving it back, and clear the warning. Optional: `inactivity` needs it. */
   listInactiveUsers?(before: number): InactiveUser[] | Promise<InactiveUser[]>
   /** Records that the owner was mailed the deletion warning at `at`. */
   markInactivityWarned?(userId: string, at: number): void | Promise<void>
@@ -283,7 +283,7 @@ function memoryActivity<TUser extends AuthUser>(state: MemoryState<TUser>): Requ
       if (state.sessions.has(session.id))
         throw duplicate('sessions.id')
       state.sessions.set(session.id, session)
-      state.activity.set(session.userId, { activeAt: session.createdAt })
+      state.activity.set(session.userId, { activeAt: Math.max(session.createdAt, state.activity.get(session.userId)?.activeAt ?? 0) })
     },
     updateSessionExpiry(tokenHash, expiresAt) {
       const s = state.sessions.get(tokenHash)
