@@ -54,14 +54,19 @@ describe('search stemming follows the language of the index (#443)', () => {
     expect(urls(other, 'servers')).toEqual([])
   })
 
-  it('highlights inflected forms with the language it is given, and only the word itself without one', () => {
+  it('keeps marking inflected forms when no language is given, as before 0.11.4', () => {
+    const marked = (text: string, query: string): string[] => highlightMatches(text, query).filter(part => part.match).map(part => part.text)
+    expect(marked('Run the server now', 'servers')).toEqual(['server'])
+    expect(marked('Des chevaux ici', 'cheval')).toEqual(['chevaux'])
+  })
+
+  it('highlights inflected forms with the language it is given', () => {
     expect(highlightMatches('Run the server now', 'servers', 'en')).toEqual([
       { text: 'Run the ', match: false },
       { text: 'server', match: true },
       { text: ' now', match: false },
     ])
     expect(highlightMatches('A heading, a header', 'header', 'en').filter(part => part.match).map(part => part.text)).toEqual(['header'])
-    expect(highlightMatches('Run the server now', 'servers')).toEqual([{ text: 'Run the server now', match: false }])
   })
 
   it('uses each locale\'s own stemmer when one build holds several languages', () => {

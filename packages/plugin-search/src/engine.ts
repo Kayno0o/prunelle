@@ -3,7 +3,7 @@
 import type { HighlightSegment, SearchHit, SearchIndex, SearchIndexDocument, SearchQueryOptions } from './types'
 import { scoreBodies } from './inverted'
 import type { Stemmer } from './normalize'
-import { extractTokens, hasNonAscii, normalizeChar, normalizeText, stemmerFor, tokenize, WHITESPACE_RE } from './normalize'
+import { extractTokens, hasNonAscii, normalizeChar, normalizeText, stemLegacy, stemmerFor, tokenize, WHITESPACE_RE } from './normalize'
 
 export { normalizeText, tokenize }
 
@@ -235,7 +235,7 @@ function findTermSpans(map: NormalizedMap, terms: readonly string[], stemToken: 
   return merged
 }
 
-/** Splits `text` into diacritic-preserving matched/unmatched segments for `query`; a `locale` of French or English also marks the inflected forms of a word, any other leaves only the word itself. */
+/** Splits `text` into diacritic-preserving matched/unmatched segments for `query`; a `locale` of French or English marks the inflected forms by that language's rules, any other only the word itself, and no `locale` marks them by the French and English rules together. */
 export function highlightMatches(text: string, query: string, locale?: string): HighlightSegment[] {
   if (text.length === 0)
     return []
@@ -243,7 +243,7 @@ export function highlightMatches(text: string, query: string, locale?: string): 
   if (terms.length === 0)
     return [{ text, match: false }]
   const map = buildNormalizedMap(text)
-  const spans = findTermSpans(map, terms, stemmerFor(locale))
+  const spans = findTermSpans(map, terms, locale === undefined ? stemLegacy : stemmerFor(locale))
   if (spans.length === 0)
     return [{ text, match: false }]
 
@@ -354,7 +354,7 @@ function snapEnd(text: string, idx: number): number {
 }
 
 /** Extracts a concise snippet around the earliest match of `terms` in `body`. */
-export function buildExcerpt(body: string, terms: readonly string[], maxLength = 180, stemToken: Stemmer = stemmerFor(undefined)): string {
+export function buildExcerpt(body: string, terms: readonly string[], maxLength = 180, stemToken: Stemmer = stemLegacy): string {
   const clean = body.replace(WHITESPACE_RE, ' ').trim()
   if (clean.length === 0)
     return ''

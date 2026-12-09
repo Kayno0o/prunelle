@@ -133,6 +133,40 @@ function stemEnglish(word: string): string {
   return s
 }
 
+/** The French and English rules together, as every text was stemmed before the stemmer followed the index language: what the highlight helpers use when no locale is passed, so an app's own results UI keeps marking inflected forms. */
+export function stemLegacy(word: string): string {
+  if (word.length < 4)
+    return word
+  let s = word
+  if (s.length >= 5 && s.endsWith('eaux'))
+    return s.slice(0, -1)
+  if (s.length >= 5 && s.endsWith('aux'))
+    return s.slice(0, -2)
+  if (s.endsWith('eux') || s.endsWith('oux'))
+    return s.slice(0, -1)
+  if (s.length >= 6 && CONSONANT_IES_RE.test(s))
+    return s.slice(0, -3)
+  if (s.length >= 5 && ES_AFTER_SIBILANT_RE.test(s))
+    s = s.slice(0, -2)
+  else if (s.endsWith('s') && !KEEP_S_RE.test(s))
+    s = s.slice(0, -1)
+  if (s.length >= 5 && s.endsWith('al'))
+    return s.slice(0, -1)
+  if (s.length >= 4 && CONSONANT_Y_RE.test(s))
+    return s.slice(0, -1)
+  if (s.length >= 5 && CONSONANT_IE_RE.test(s))
+    return s.slice(0, -2)
+  if (s.length >= 6 && s.endsWith('ing'))
+    s = undouble(s.slice(0, -3))
+  else if (s.length >= 5 && s.endsWith('ed'))
+    s = undouble(s.slice(0, -2))
+  if (s.length >= 6 && s.endsWith('ee'))
+    return s.slice(0, -2)
+  if (s.length >= 5 && (s.endsWith('er') || s.endsWith('e')))
+    return s.slice(0, s.endsWith('er') ? -2 : -1)
+  return s
+}
+
 function undouble(stem: string): string {
   return stem.length >= 4 && DOUBLED_CONSONANT_RE.test(stem) ? stem.slice(0, -1) : stem
 }
