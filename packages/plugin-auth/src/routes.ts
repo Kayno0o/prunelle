@@ -11,7 +11,7 @@ import type { AuthStore, AuthUser, PublicUser } from './store'
 import type { TotpManager } from './totp'
 import { safeRedirect, wantsJson } from 'prunelle/server'
 import { revokeSquatterAccess } from './claim'
-import { hashPassword, sha256Hex, verifyPassword } from './crypto'
+import { hashPassword, passwordNeedsRehash, sha256Hex, verifyPassword } from './crypto'
 import { fail, formPagePath, isPasswordTooLong, isValidEmail, linkConfirmPage, respondAuthError } from './http'
 import { normalizeEmail, toPublicUser } from './store'
 import { usernameKey, usernameProblem } from './username'
@@ -214,6 +214,18 @@ async function finishSignIn<TUser extends AuthUser>({ totp, twoFactorRedirect, s
   return ctx.redirect(redirectTarget, 303)
 }
 
+// A right password hashed below the current Argon2id parameters (or by another algorithm) is hashed again, so raising the cost reaches accounts as they sign in; a failure leaves the old hash.
+async function upgradePasswordHash<TUser extends AuthUser>({ store, sessions }: AuthRoutesDeps<TUser>, user: TUser, password: string): Promise<void> {
+  if (!user.passwordHash || !passwordNeedsRehash(user.passwordHash))
+    return
+  try {
+    await sessions.observeAsync(store.updateUser(user.id, { passwordHash: await hashPassword(password) } as Partial<Omit<TUser, 'id' | 'createdAt'>>))
+  }
+  catch (err) {
+    console.error('[prunelle/auth] could not upgrade a password hash:', err)
+  }
+}
+
 // A password sign-in, naming the account by its email or its username.
 function registerSignInRoute<TUser extends AuthUser>(deps: AuthRoutesDeps<TUser>): void {
   const { authRoute, limits, maxPasswordLength, messages, defaultRedirect, requireEmailVerification } = deps
@@ -237,6 +249,7 @@ function registerSignInRoute<TUser extends AuthUser>(deps: AuthRoutesDeps<TUser>
 
     if (requireEmailVerification && !userRecord.emailVerified)
       return respondAuthError(ctx, 403, messages['signin.email-not-verified'])
+    await upgradePasswordHash(deps, userRecord, password)
     return finishSignIn(deps, ctx, userRecord, redirectTarget)
   })
 }

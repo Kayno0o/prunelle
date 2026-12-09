@@ -2,6 +2,7 @@
 
 import { describe, expect, test } from 'bun:test'
 import type { RateLimiter, RequestContext } from 'prunelle/server'
+import { argon2Params } from '../../plugin-auth/src/crypto'
 import { authLimits } from '../../plugin-auth/src/http'
 import { createAuth, generateTotpCode, memoryAuthStore } from '../../plugin-auth/src/index'
 import { testApp } from '../src/test/index'
@@ -140,6 +141,37 @@ describe('L5: the passkey decoy credential id looks like a real one', () => {
     }
     expect([...lengths].sort()).toEqual([32, 64])
     expect(await optionsFor('nobody1@example.com')).toEqual(await optionsFor('nobody1@example.com'))
+  })
+})
+
+describe('L6: password hashes are upgraded, and the weak parameters belong to the test runner', () => {
+  test('NODE_ENV=test alone does not select the weak parameters', () => {
+    expect(argon2Params('test', '/test/app/test.spec.ts').memoryCost).toBe(1024)
+    expect(argon2Params('test', '/app/server.js').memoryCost).toBe(19456)
+    expect(argon2Params('test', '/$bunfs/root/app').memoryCost).toBe(19456)
+    expect(argon2Params('production', '/app/x.test.ts').memoryCost).toBe(19456)
+  })
+
+  test('a password hashed below the current parameters is rehashed on a right sign-in, and a wrong one leaves it', async () => {
+    const store = memoryAuthStore()
+    const auth = createAuth({ store, secret: SECRET, site: 'http://localhost', requireEmailVerification: false, rateLimit: false })
+    const app = await testApp({ root: minimalApp(), plugins: [auth] })
+    const user = await auth.createUser({ email: 'old@example.com', password: 'very-strong-password-123', emailVerified: true })
+    const weak = (await store.getUserById(user.id))!.passwordHash!
+    expect(weak).toContain('m=1024,t=1')
+    const realEnv = process.env.NODE_ENV
+    process.env.NODE_ENV = 'production'
+    try {
+      await app.post('/auth/signin', { email: 'old@example.com', password: 'wrong-wrong-wrong' }, json)
+      expect((await store.getUserById(user.id))!.passwordHash).toBe(weak)
+      expect((await app.post('/auth/signin', { email: 'old@example.com', password: 'very-strong-password-123' }, json)).status).toBe(200)
+      const upgraded = (await store.getUserById(user.id))!.passwordHash!
+      expect(upgraded).toContain('m=19456,t=2')
+      expect(await Bun.password.verify('very-strong-password-123', upgraded)).toBe(true)
+    }
+    finally {
+      process.env.NODE_ENV = realEnv ?? 'test'
+    }
   })
 })
 

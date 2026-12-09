@@ -107,20 +107,38 @@ export function verifyJson<T>(secret: string, purpose: SignedPurpose, token: str
 }
 
 const PROD_ARGON2 = { algorithm: 'argon2id', memoryCost: 19456, timeCost: 2 } as const
-// Under NODE_ENV=test, keep real Argon2id verification without paying production KDF cost on every test sign-up/sign-in.
+// Real Argon2id verification without paying the production KDF cost on every test sign-up/sign-in.
 const TEST_ARGON2 = { algorithm: 'argon2id', memoryCost: 1024, timeCost: 1 } as const
+const TEST_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/
 
-export async function hashPassword(password: string): Promise<string> {
-  return Bun.password.hash(password, nodeEnv() === 'test' ? TEST_ARGON2 : PROD_ARGON2)
+/** The weak parameters need NODE_ENV=test and a test file as the entry (`bun test`): NODE_ENV alone is not enough, since a deployed server started with it by mistake would write weak hashes. */
+export function argon2Params(env: string | undefined = nodeEnv(), main: string = Bun.main): typeof PROD_ARGON2 | typeof TEST_ARGON2 {
+  return env === 'test' && TEST_FILE_RE.test(main) ? TEST_ARGON2 : PROD_ARGON2
 }
 
-// Lazily computed dummy Argon2id hash so unknown-email sign-in spends the same CPU time as a real check.
-let prodDummyHashPromise: Promise<string> | undefined
-let testDummyHashPromise: Promise<string> | undefined
+export async function hashPassword(password: string): Promise<string> {
+  return Bun.password.hash(password, argon2Params())
+}
+
+const ARGON2_PARAMS_RE = /^\$argon2id\$v=\d+\$m=(\d+),t=(\d+),/
+
+/** Whether `storedHash` is weaker than what `hashPassword` makes now: another algorithm, or Argon2id with less memory or fewer passes. */
+export function passwordNeedsRehash(storedHash: string): boolean {
+  const found = ARGON2_PARAMS_RE.exec(storedHash)
+  const current = argon2Params()
+  return found === null || Number(found[1]) < current.memoryCost || Number(found[2]) < current.timeCost
+}
+
+// Lazily computed dummy Argon2id hashes (one per parameter set) so unknown-email sign-in spends the same CPU time as a real check.
+const dummyHashes = new Map<number, Promise<string>>()
 function getDummyHash(): Promise<string> {
-  if (nodeEnv() === 'test')
-    return (testDummyHashPromise ??= hashPassword('prunelle-auth-dummy-timing-shield'))
-  return (prodDummyHashPromise ??= hashPassword('prunelle-auth-dummy-timing-shield'))
+  const cost = argon2Params().memoryCost
+  let dummy = dummyHashes.get(cost)
+  if (dummy === undefined) {
+    dummy = hashPassword('prunelle-auth-dummy-timing-shield')
+    dummyHashes.set(cost, dummy)
+  }
+  return dummy
 }
 
 export async function verifyPassword(password: string, storedHash: string | undefined): Promise<boolean> {
