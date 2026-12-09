@@ -51,17 +51,18 @@ const BLOCK_TAGS = new Set([
   'figcaption',
 ])
 
-// Tag patterns stop at the next `<`, so a tag with no end costs one scan to there, never one to the end of the page.
-const TAG_RE = /<(\/?)([a-z][a-z0-9:-]*)([\s/][^<>]*)?>/gi
-const HTML_OPEN_RE = /<html\b[^<>]*>/i
+// A tag's attributes: a quoted value may hold a `>`. Neither a bare character nor a quoted value crosses a `<`, so a tag with no end costs one scan to the next `<`, never one to the end of the page.
+const ATTRS = String.raw`(?:[^<>"']|"[^"<]*"|'[^'<]*')*`
+const TAG_RE = new RegExp(String.raw`<(\/?)([a-z][a-z0-9:-]*)([\s/]${ATTRS})?>`, 'gi')
+const HTML_OPEN_RE = new RegExp(String.raw`<html\b${ATTRS}>`, 'i')
 const HTML_LANG_RE = /<html\b[^<>]*\blang\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i
-const TITLE_OPEN_RE = /<title\b[^<>]*>/i
+const TITLE_OPEN_RE = new RegExp(String.raw`<title\b${ATTRS}>`, 'i')
 const TITLE_CLOSE_RE = /<\/title>/gi
-const META_TAG_RE = /<meta\b[^<>]*>/gi
-const HEADING_OPEN_RE = /<h([1-3])\b[^<>]*>/gi
+const META_TAG_RE = new RegExp(String.raw`<meta\b${ATTRS}>`, 'gi')
+const HEADING_OPEN_RE = new RegExp(String.raw`<h([1-3])\b${ATTRS}>`, 'gi')
 const HEADING_CLOSE_RES: Record<string, RegExp> = { 1: /<\/h1>/gi, 2: /<\/h2>/gi, 3: /<\/h3>/gi }
-const MAIN_OPEN_RE = /<main\b[^<>]*>/i
-const BODY_OPEN_RE = /<body\b[^<>]*>/i
+const MAIN_OPEN_RE = new RegExp(String.raw`<main\b${ATTRS}>`, 'i')
+const BODY_OPEN_RE = new RegExp(String.raw`<body\b${ATTRS}>`, 'i')
 const DATA_SEARCH_IGNORE_RE = /(?:^|\s)data-search-ignore(?:\s*=|[\s/>]|$)/i
 const WHITESPACE_RE = /\s+/g
 const NUMERIC_ENTITY_RE = /&#(?:x([0-9a-f]+)|(\d+));/gi
@@ -191,7 +192,7 @@ function extractBalancedSection(html: string, tagName: 'main' | 'body', openRe: 
   if (open === null)
     return undefined
   const contentStart = open.index + open[0].length
-  const closeRe = new RegExp(`<(\\/?)${tagName}\\b[^<>]*>`, 'gi')
+  const closeRe = new RegExp(String.raw`<(\/?)${tagName}\b${ATTRS}>`, 'gi')
   closeRe.lastIndex = contentStart
   let depth = 1
   for (let m = closeRe.exec(html); m !== null; m = closeRe.exec(html)) {
@@ -286,11 +287,13 @@ export interface ExtractHtmlOptions {
 
 /** Extracts a `SearchDocument` from prerendered HTML, stripping scripts, styles, nav, footer, and `[data-search-ignore]`. */
 export function extractHtmlDocument(html: string, url: string, options?: ExtractHtmlOptions): SearchDocument | undefined {
-  if (options?.includeNoindex !== true && hasMetaNoindex(html))
-    return undefined
-
   const htmlTagMatch = HTML_OPEN_RE.exec(html)
   if (htmlTagMatch !== null && DATA_SEARCH_IGNORE_RE.test(htmlTagMatch[0]))
+    return undefined
+
+  // Comments and svg are gone from what is read for the head, so a commented-out `<title>` or `noindex`, or an svg's `<title>`, is not the page's.
+  const stripped = stripIgnoredElements(html)
+  if (options?.includeNoindex !== true && hasMetaNoindex(stripped))
     return undefined
 
   const langMatch = HTML_LANG_RE.exec(html)
@@ -300,10 +303,9 @@ export function extractHtmlDocument(html: string, url: string, options?: Extract
     ?? (fallback && fallback.length > 0 ? fallback : undefined)
     ?? 'en'
 
-  const rawTitle = extractTitle(html)
-  const description = extractMetaDescription(html)
+  const rawTitle = extractTitle(stripped)
+  const description = extractMetaDescription(stripped)
 
-  const stripped = stripIgnoredElements(html)
   const contentRegion = extractBalancedSection(stripped, 'main', MAIN_OPEN_RE)
     ?? extractBalancedSection(stripped, 'body', BODY_OPEN_RE)
     ?? stripped
