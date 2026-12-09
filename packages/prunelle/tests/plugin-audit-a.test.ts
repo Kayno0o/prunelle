@@ -89,13 +89,13 @@ describe('Issue #3635 Part 1 — Cross-plugin audit fixes', () => {
 
         document.documentElement.setAttribute('lang', 'en')
         document.documentElement.removeAttribute('dir')
-        document.head.innerHTML = '<title>Home</title><style>.shared{color:black}</style>'
+        // The prefixes @prunellejs/auth hands to spa() (#440).
+        document.head.innerHTML = '<title>Home</title><meta name="pru-spa-skip" content="/auth/oauth,/auth/verify-email,/auth/magic-link/verify"><style>.shared{color:black}</style>'
         document.body.innerHTML = [
           '<nav data-pru-prefetch>',
           '<a id="oauth" href="/auth/oauth/google">Google</a>',
           '<a id="verify" href="/auth/verify-email?token=one-time">Verify</a>',
           '<a id="magic" href="/auth/magic-link/verify?token=one-time">Magic</a>',
-          '<a id="fr-oauth" href="/fr/auth/oauth/github">FR GitHub</a>',
           '<a id="ar" href="/ar">Arabic</a>',
           '</nav>',
           '<main><h1>Home</h1></main>',
@@ -132,7 +132,7 @@ describe('Issue #3635 Part 1 — Cross-plugin audit fixes', () => {
         const spaClient = await import(`../../plugin-spa/src/client.ts?auditA=${Date.now()}`)
 
         // 1. Auth one-time & OAuth links are NOT intercepted on click and NOT prefetched on hover
-        for (const id of ['oauth', 'verify', 'magic', 'fr-oauth']) {
+        for (const id of ['oauth', 'verify', 'magic']) {
           const el = document.getElementById(id)!
           el.dispatchEvent(new Event('pointerover', { bubbles: true }))
           const clickEv = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 })

@@ -1637,11 +1637,11 @@ describe('withPlatformFallback injects idempotently only when needed (1648d78)',
         expect(twice).toBe(once)
 
         const expectedInject = hasHead && needsFallback
-        expect(once.includes('data-pru-fallback')).toBe(expectedInject)
+        expect(once.includes('data-pru-swap-import')).toBe(expectedInject)
         if (expectedInject) {
           const cleanPrefix = prefix.replace(/\/$/, '')
-          expect(once).toContain(`data-pru-fallback="${cleanPrefix}/${FALLBACK_FILE}"`)
-          expect(once.indexOf('data-pru-fallback')).toBeLessThan(once.indexOf('</head>'))
+          expect(once).toContain(`data-pru-swap-import="${cleanPrefix}/${FALLBACK_FILE}"`)
+          expect(once.indexOf('data-pru-swap-import')).toBeLessThan(once.indexOf('</head>'))
         }
         else {
           expect(once).toBe(html)

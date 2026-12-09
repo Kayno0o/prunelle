@@ -177,10 +177,10 @@ describe('#385 and #383 @prunellejs/ui fixes & pru-ui rename', () => {
     `)
     await build({ root: staticDir, static: true, assetPrefix: '/custom-assets', plugins: [ui({ grammar: false })] })
     const staticHtml = readFileSync(join(staticDir, 'dist/index.html'), 'utf8')
-    expect(staticHtml).toMatch(/data-pru-fallback="\/custom-assets\/pru-fallback-[0-9a-f]{8}\.js"/)
+    expect(staticHtml).toMatch(/data-pru-swap-import="\/custom-assets\/pru-fallback-[0-9a-f]{8}\.js"/)
     expect(existsSync(join(staticDir, 'dist/custom-assets'))).toBe(true)
 
-    // <Region> partial response with a Dialog/Popover must NOT get <script data-pru-fallback> prepended
+    // <Region> partial response with a Dialog/Popover must NOT get <script data-pru-swap-import> prepended
     const regionDir = makeTemp('prunelle-385-region-fallback-')
     mkdirSync(join(regionDir, 'src/routes'), { recursive: true })
     writeFileSync(join(regionDir, 'src/routes/index.tsx'), `
@@ -198,10 +198,10 @@ describe('#385 and #383 @prunellejs/ui fixes & pru-ui rename', () => {
     `)
     const app = await testApp({ root: regionDir, plugins: [ui({ grammar: false })] })
     const fullHtml = await (await app.get('/')).text()
-    expect(fullHtml).toContain('data-pru-fallback=')
+    expect(fullHtml).toContain('data-pru-swap-import=')
     const partialHtml = await (await app.get('/', { 'x-pru-region': 'panel' })).text()
     expect(partialHtml).toContain('data-ui="dialog-root"')
-    expect(partialHtml).not.toContain('data-pru-fallback')
+    expect(partialHtml).not.toContain('data-pru-swap-import')
     expect(partialHtml).not.toContain('<script')
   })
 })

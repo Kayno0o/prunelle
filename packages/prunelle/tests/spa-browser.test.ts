@@ -33,6 +33,12 @@ beforeAll(async () => {
       api.route('GET', '/slow', async () => { await new Promise(r => setTimeout(r, 220)); return new Response(slow, { headers: { 'content-type': 'text/html' } }) })
       api.route('GET', '/probe.js', () => new Response('export {}', { headers: { 'content-type': 'text/javascript' } }))
       api.route('GET', '/slow.css', () => new Response('.slow{margin:0}', { headers: { 'content-type': 'text/css' } }))
+      // Pages that ask for a module after a swap, unless the browser has a feature: one it has, and one it lacks.
+      const swapPage = (unless) => '<!doctype html><title>Swap</title><script type="module" data-pru-swap-import="/probe-' + unless + '.js" data-pru-swap-unless="HTMLButtonElement.' + (unless === 'lacks' ? 'noSuchMember' : 'click') + '"></script><main><h1>Swap ' + unless + '</h1></main>'
+      for (const unless of ['has', 'lacks']) {
+        api.route('GET', '/swap-' + unless, () => new Response(swapPage(unless), { headers: { 'content-type': 'text/html' } }))
+        api.route('GET', '/probe-' + unless + '.js', () => new Response('export {}', { headers: { 'content-type': 'text/javascript' } }))
+      }
       api.route('GET', '/_hits', ctx => ctx.json(hits))
       // What @prunellejs/analytics does: a prefetch of a page with ?view=1 is answered with x-pru-view, and the beacon is recorded.
       const views = []
@@ -102,6 +108,7 @@ beforeAll(async () => {
         <main>
           <h1>Persist A</h1>
           <a id="to-pb" href="/persist-b">To B</a>
+          <form id="search" action="/persist-b" method="get"><input name="q" value="cats" /><button id="search-go" type="submit">Go</button></form>
           <div data-persist="box">
             <input id="pinput" type="text" value="hello" />
             <iframe id="pframe" title="Persisted" src="/iframe-doc" />
@@ -725,6 +732,42 @@ describe('#440 a swap never half-takes a page it should not', () => {
     await addLink(page, 'styled', '/styled')
     await click(page, 'styled')
     await page.waitFor(() => (window as unknown as Record<string, unknown>).__marker === undefined && document.readyState === 'complete' && document.querySelector('h1')?.textContent === 'Styled')
+  }, 30_000)
+
+  it('submits a plain GET form as a navigation that keeps the persisted elements alive', async () => {
+    const page = await open('/persist-a')
+    await page.evaluate('document.getElementById("pinput").setAttribute("data-kept", "1")')
+    await click(page, 'search-go')
+    await page.waitFor(() => document.querySelector('h1')?.textContent === 'Persist B')
+    expect(await page.evaluate('[location.pathname + location.search, document.getElementById("pinput").getAttribute("data-kept"), window.__marker]')).toEqual(['/persist-b?q=cats', '1', 1])
+  }, 30_000)
+
+  it('imports the module a page names for after a swap, unless the browser has the features it lists', async () => {
+    const page = await open('/a')
+    await addLink(page, 'swap-has', '/swap-has')
+    await click(page, 'swap-has')
+    await page.waitFor(() => document.querySelector('h1')?.textContent === 'Swap has')
+    await addLink(page, 'swap-lacks', '/swap-lacks')
+    await click(page, 'swap-lacks')
+    await page.waitFor(() => document.querySelector('h1')?.textContent === 'Swap lacks')
+    await Bun.sleep(80)
+    expect(await page.evaluate('performance.getEntriesByType("resource").map(e => new URL(e.name).pathname).filter(p => p.startsWith("/probe-"))')).toEqual(['/probe-lacks.js'])
+  }, 30_000)
+
+  it('attaches the navigation listeners once, whatever the number of times its module is loaded', async () => {
+    const page = await open('/a')
+    await click(page, 'to-c')
+    await page.waitFor(() => document.querySelector('h1')?.textContent === 'C')
+    // A deploy that renames the runtime script makes the swap import it again, as a second copy of the module.
+    await page.evaluate(`(async () => {
+      window.__navs = 0
+      addEventListener('pru:navigate', () => window.__navs++)
+      await import(document.querySelector('script[type=module][src]').src + '?again')
+    })()`)
+    await page.evaluate('history.back()')
+    await page.waitFor(() => document.querySelector('h1')?.textContent === 'A')
+    await Bun.sleep(80)
+    expect(await page.evaluate('window.__navs')).toBe(1)
   }, 30_000)
 
   it('fetches an error page once and shows it in place', async () => {

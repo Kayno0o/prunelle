@@ -32,7 +32,7 @@ describe('Dialog and Drawer on the platform (#3686)', () => {
     const html = await (await app.get('/')).text()
 
     expect(html.match(/<script\b[^>]*\bsrc=/g)).toBeNull()
-    expect(html).toMatch(/<script type="module" data-pru-fallback="\/_pru\/pru-fallback-[0-9a-f]{8}\.js">/)
+    expect(html).toMatch(/<script type="module" data-pru-swap-import="\/_pru\/pru-fallback-[0-9a-f]{8}\.js" data-pru-swap-unless="[^"]+">/)
     expect(html).toContain('<dialog id="confirm" closedby="any"')
 
     const chromePath = findChrome()

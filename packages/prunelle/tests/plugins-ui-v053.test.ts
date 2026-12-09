@@ -3,6 +3,7 @@ import { afterAll, describe, expect, it } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createAuth } from '../../plugin-auth/src/index'
 import { i18n } from '../../plugin-i18n/src/index'
 import { createRooms } from '../../plugin-live/src/index'
 import { compactSchema, mcp } from '../../plugin-mcp/src/index'
@@ -57,7 +58,7 @@ afterAll(() => {
 })
 
 describe('Issue #70 — @prunellejs/spa navigation safety, fallback loading & skip paths', () => {
-  it('falls back to location.assign on cross-origin redirects before mutating DOM, respects data-no-spa & custom skipPaths, and loads data-pru-fallback when needed', async () => {
+  it('falls back to location.assign on cross-origin redirects before mutating DOM, respects data-no-spa & custom skipPaths, and loads data-pru-swap-import when needed', async () => {
     const dir = appWith('prunelle-70-spa-meta-', {
       'src/routes/index.tsx': `export default function Home() { return <main><a href="/sso/login">SSO</a></main> }`,
     })
@@ -78,7 +79,8 @@ describe('Issue #70 — @prunellejs/spa navigation safety, fallback loading & sk
         value: (u: string) => assigned.push(u),
       })
 
-      document.head.innerHTML = '<title>Start</title><meta name="pru-spa-skip" content="/sso,/custom-auth">'
+      // What spa() and @prunellejs/auth, on the base path /session, put in the page (#440).
+      document.head.innerHTML = '<title>Start</title><meta name="pru-spa-skip" content="/sso,/custom-auth,/account/oauth,/session/verify-email,/u/magic-link/verify">'
       document.body.innerHTML = [
         '<main id="orig-main">Original Body</main>',
         '<nav data-no-spa><a id="nested-no-spa" href="/page">Nested</a></nav>',
@@ -143,7 +145,23 @@ describe('Issue #70 — @prunellejs/spa navigation safety, fallback loading & sk
     }
   })
 
-  it('loads data-pru-fallback module lazily when SPA navigates onto a page with Dialog/Menu on browsers lacking command/closedBy', async () => {
+  it('leaves the endpoints of @prunellejs/auth to the browser without spa naming them (#440)', async () => {
+    const dir = appWith('prunelle-440-spa-auth-', {
+      'src/routes/index.tsx': `export default function Home() { return <main><h1>Home</h1></main> }`,
+    })
+    const auth = createAuth({ secret: 'spa-skip-440-secret-at-least-32-bytes!!!!', requireEmailVerification: false, basePath: '/account' })
+    try {
+      const withBoth = await testApp({ root: dir, plugins: [spa({ skipPaths: ['/sso'] }), auth] })
+      expect(await (await withBoth.get('/')).text()).toContain('<meta name="pru-spa-skip" content="/sso,/account/oauth,/account/verify-email,/account/magic-link/verify">')
+      const alone = await testApp({ root: dir, plugins: [spa()] })
+      expect(await (await alone.get('/')).text()).not.toContain('pru-spa-skip')
+    }
+    finally {
+      auth.dispose()
+    }
+  })
+
+  it('loads data-pru-swap-import module lazily when SPA navigates onto a page with Dialog/Menu on browsers lacking command/closedBy', async () => {
     const dir = appWith('prunelle-70-spa-pru-ui-', {
       'src/routes/index.tsx': `export default function Home() { return <main><h1>Home</h1><a href="/modal">Modal</a></main> }`,
       'src/routes/modal.tsx': `
@@ -157,18 +175,18 @@ describe('Issue #70 — @prunellejs/spa navigation safety, fallback loading & sk
     const homeHtml = await (await app.get('/')).text()
     const modalHtml = await (await app.get('/modal')).text()
 
-    expect(homeHtml).not.toContain('data-pru-fallback')
-    expect(modalHtml).toMatch(/data-pru-fallback="\/_pru\/pru-fallback-[0-9a-f]{8}\.js"/)
+    expect(homeHtml).not.toContain('data-pru-swap-import')
+    expect(modalHtml).toMatch(/data-pru-swap-import="\/_pru\/pru-fallback-[0-9a-f]{8}\.js"/)
 
-    // Verify the compiled spa client bundle contains the data-pru-fallback loader logic
+    // Verify the compiled spa client bundle contains the data-pru-swap-import loader logic
     const jsAssets = await Promise.all(
       app.manifest!.assets
         .filter(f => f.endsWith('.js'))
         .map(async f => await (await app.get(`/_pru/${f}`)).text()),
     )
     const allJs = jsAssets.join('\n')
-    expect(allJs).toContain('data-pru-fallback')
-    expect(allJs).toContain('pruFallback')
+    expect(allJs).toContain('data-pru-swap-import')
+    expect(allJs).toContain('pruSwapImport')
   })
 })
 

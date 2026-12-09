@@ -32,19 +32,13 @@ const PRUNELLE_BUILTIN_STYLES = new Set([
   'pru-island,pru-slot,pru-s{display:contents}',
 ])
 
-// One-time token and OAuth redirect endpoints must hit the server once via normal navigation, never via SPA fetch.
-const SKIP_SPA_PATH_RE = /(?:^|\/)(?:oauth(?:\/|$)|verify-email(?:\/|$)|magic-link\/verify(?:\/|$))/
-
 // A last path segment with an extension other than .html names a file the browser fetches itself: a second request through spa would run the endpoint twice.
 const FILE_PATH_RE = /\/[^/]*\.(?!html$)[^/.]+$/i
 
 function isSkippedPath(pathname: string): boolean {
-  if (SKIP_SPA_PATH_RE.test(pathname) || FILE_PATH_RE.test(pathname))
+  if (FILE_PATH_RE.test(pathname))
     return true
-  const raw = document.querySelector('meta[name="pru-spa-skip"]')?.getAttribute('content')
-  if (!raw)
-    return false
-  for (const entry of raw.split(',')) {
+  for (const entry of (document.querySelector('meta[name="pru-spa-skip"]')?.getAttribute('content') ?? '').split(',')) {
     const prefix = entry.trim()
     if (prefix && (pathname === prefix || pathname.startsWith(`${prefix}/`)))
       return true
@@ -89,17 +83,13 @@ function hasBlockedInlineStyle(nextDoc: Document, csp: string | null | undefined
   return false
 }
 
+const isEligibleUrl = (url: URL): boolean => url.origin === location.origin && (url.protocol === 'http:' || url.protocol === 'https:') && !isSkippedPath(url.pathname)
+
 function isEligibleLink(link: HTMLAnchorElement): URL | undefined {
   if (link.target || link.hasAttribute('download') || link.closest('[data-no-spa]') !== null)
     return undefined
   const url = new URL(link.href, location.href)
-  if (url.origin !== location.origin)
-    return undefined
-  if (url.protocol !== 'http:' && url.protocol !== 'https:')
-    return undefined
-  if (isSkippedPath(url.pathname))
-    return undefined
-  return url
+  return isEligibleUrl(url) ? url : undefined
 }
 
 const SYNC_HEAD_SELECTOR = 'meta[name="description"],meta[name="robots"],meta[property^="og:"],meta[name^="twitter:"],link[rel="canonical"],link[rel="alternate"][hreflang],link[rel="icon"],link[rel="apple-touch-icon"],link[rel="mask-icon"],script[type="application/ld+json"]'
@@ -160,6 +150,21 @@ function isFocusedPersistedField(): boolean {
     || active instanceof HTMLTextAreaElement
     || active instanceof HTMLSelectElement
     || (active as HTMLElement).isContentEditable === true
+}
+
+// Whether the browser has a feature named `Interface.member` or `css:<declaration>`.
+function hasFeature(token: string): boolean {
+  const [iface, member] = token.split('.')
+  return token.startsWith('css:') ? CSS.supports(token.slice(4)) : member! in (globalThis as unknown as Record<string, { prototype: object }>)[iface!]!.prototype
+}
+
+// A page's own inline script does not run after a swap, so a plugin that needs a module there marks its script `data-pru-swap-import="<url>"`, with the features that make it unnecessary in `data-pru-swap-unless`.
+function importSwapScripts(nextDoc: Document): void {
+  for (const script of nextDoc.querySelectorAll<HTMLScriptElement>('script[data-pru-swap-import]')) {
+    const url = new URL(script.dataset.pruSwapImport!, location.href)
+    if (url.origin === location.origin && !script.dataset.pruSwapUnless?.split(' ').every(hasFeature))
+      void import(url.href)
+  }
 }
 
 /** Imports new same-origin head module scripts (e.g. core's region client) and preserves `data-pru-build` / `data-pru-runtime` across navigations. */
@@ -424,12 +429,7 @@ export async function navigate(url: string, push = true, restore?: EntryScroll, 
       currentDocKey = `${nextParsed.pathname}${nextParsed.search}`
       writeScrolls(kept)
       syncHeadModuleScripts(nextDoc)
-      const fb = nextDoc.querySelector<HTMLScriptElement>('script[data-pru-fallback]')?.dataset.pruFallback
-      if (fb && !('command' in HTMLButtonElement.prototype && 'closedBy' in HTMLDialogElement.prototype && typeof CSS !== 'undefined' && CSS.supports?.('position-area:block-end'))) {
-        const fbUrl = new URL(fb, location.href)
-        if (fbUrl.origin === location.origin)
-          void import(fbUrl.href)
-      }
+      importSwapScripts(nextDoc)
 
       let anchor: HTMLElement | null = null
       if (restore !== undefined)
@@ -505,6 +505,20 @@ if (typeof document !== 'undefined') {
     }
 
     listenIntent(onIntent)
+
+    // A plain GET form is a navigation too, so a search box or a filter keeps [data-persist] islands alive; a POST form, a form of a region and one that opts out are left to the browser.
+    document.addEventListener('submit', (event) => {
+      const form = event.target as HTMLFormElement
+      const sub = event.submitter
+      // The attributes, not form.action: a field named "action" shadows the property.
+      const attr = (name: string): string | null => sub?.getAttribute(`form${name}`) ?? form.getAttribute(name)
+      const action = new URL(attr('action') ?? '', location.href)
+      if (event.defaultPrevented || form.matches('[data-pru-target]') || form.closest('[data-no-spa]') || !['', '_self'].includes(attr('target') ?? '') || !/^(?:get)?$/i.test(attr('method') ?? '') || !isEligibleUrl(action))
+        return
+      action.search = new URLSearchParams(new FormData(form, sub) as never).toString()
+      event.preventDefault()
+      void navigate(action.href, true)
+    })
 
     // A region swap moves the address too, so a later #hash entry of that address is no new page.
     window.addEventListener('pru:region', () => { currentDocKey = `${location.pathname}${location.search}` })

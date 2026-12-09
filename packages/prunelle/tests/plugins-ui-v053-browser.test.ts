@@ -10,7 +10,7 @@ const UI_ENTRY = join(import.meta.dir, '../../ui/src/index.ts')
 const fixtures = useTempFixtures('prunelle-70-spa-pru-ui-')
 
 describe('Issue #70 — @prunellejs/spa fallback loading (browser)', () => {
-  it('loads data-pru-fallback module lazily when SPA navigates onto a page with Dialog/Menu on browsers lacking command/closedBy', async () => {
+  it('loads data-pru-swap-import module lazily when SPA navigates onto a page with Dialog/Menu on browsers lacking command/closedBy', async () => {
     const dir = fixtures.makeApp({
       'src/routes/index.tsx': `export default function Home() { return <main><h1>Home</h1><a href="/modal">Modal</a></main> }`,
       'src/routes/modal.tsx': `
@@ -24,18 +24,18 @@ describe('Issue #70 — @prunellejs/spa fallback loading (browser)', () => {
     const homeHtml = await (await app.get('/')).text()
     const modalHtml = await (await app.get('/modal')).text()
 
-    expect(homeHtml).not.toContain('data-pru-fallback')
-    expect(modalHtml).toMatch(/data-pru-fallback="\/_pru\/pru-fallback-[0-9a-f]{8}\.js"/)
+    expect(homeHtml).not.toContain('data-pru-swap-import')
+    expect(modalHtml).toMatch(/data-pru-swap-import="\/_pru\/pru-fallback-[0-9a-f]{8}\.js"/)
 
-    // Verify the compiled spa client bundle contains the data-pru-fallback loader logic
+    // Verify the compiled spa client bundle contains the data-pru-swap-import loader logic
     const jsAssets = await Promise.all(
       app.manifest!.assets
         .filter(f => f.endsWith('.js'))
         .map(async f => await (await app.get(`/_pru/${f}`)).text()),
     )
     const allJs = jsAssets.join('\n')
-    expect(allJs).toContain('data-pru-fallback')
-    expect(allJs).toContain('pruFallback')
+    expect(allJs).toContain('data-pru-swap-import')
+    expect(allJs).toContain('pruSwapImport')
 
     // End-to-end Chromium verification: navigate from / (no Dialog) -> /modal (Dialog) with simulated missing command/closedBy under strict CSP
     const chromePath = findChrome()

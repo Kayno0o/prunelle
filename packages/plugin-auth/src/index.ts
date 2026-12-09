@@ -41,6 +41,7 @@ import { createInactivityPurge, inactivityPeriod, inactivityProblems, warnIfAcco
 import { createPasskeyManager } from './passkeys'
 import { createPasswordService } from './password'
 import { holdsRole, roleGrants } from './roles'
+import { SPA_SKIP_PATHS_SERVICE, spaSkipPaths } from './spa-skip'
 import { authFormMessages, readFormMessage } from './form-messages'
 
 import { registerServerRoutes } from './register'
@@ -633,6 +634,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     requires: ctx => [storeProblem(options.store, ctx), requireEmailVerification && deliverMail === undefined ? NO_MAILER : undefined, secretProblem(configuredSecret(options.secret)), ...inactivityProblems(period, options.store, deliverMail !== undefined, site ?? ctx.site)].filter(line => line !== undefined),
     check: authChecks(store, options.inactivity),
     ...authDeclarations(options, { cookieName, basePath, providers: [...providers.keys()], sendsMail: deliverMail !== undefined, requireEmailVerification, inactivity: period, hasTotp: totpEnabled, hasPasskeys: passkeysEnabled }),
+    build: ctx => ctx.provide(SPA_SKIP_PATHS_SERVICE, spaSkipPaths(basePath)),
     async server(api) {
       const boundStore = deferred !== undefined ? await sharedStore<TUser>(api) : undefined
       // The newest server's settings and store are the ones in use; an older server still running keeps its own store open until it stops.
