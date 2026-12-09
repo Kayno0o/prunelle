@@ -10,19 +10,19 @@ The framework comparison below comes from one harness, `bun run bench:compare`, 
 ## Framework comparison
 
 <!-- bench:start -->
-Measured on 2026-12-02 (AMD Ryzen 5 7600 6-Core Processor, Bun 1.4.5, headless Chromium 156.0.8078.4, median of 3) by `bun run bench:compare`: every app renders the same markup from the same data, built and measured by one harness on one machine. prunelle 0.8.0, kay 1.112.2, solid-js 1.9.17, svelte 5.57.1, astro 7.3.8, next 16.4.6, nuxt 4.6.2. The harness and every app are public in [`bench-compare/`](https://github.com/Kayno0o/prunelle/tree/main/bench-compare) of https://github.com/Kayno0o/prunelle: if you use one of these frameworks and your app could be written better, send the change.
+Measured on 2026-12-09 (AMD Ryzen 5 7600 6-Core Processor, Bun 1.4.5, headless Chromium 156.0.8078.4, median of 3) by `bun run bench:compare`: every app renders the same markup from the same data, built and measured by one harness on one machine. prunelle 0.11.5, kay 1.112.2, solid-js 1.9.17, @solidjs/start 2.2.5, svelte 5.57.1, @sveltejs/kit 3.5.2, astro 7.3.8, next 16.4.6, nuxt 4.6.2. The harness and every app are public in [`bench-compare/`](https://github.com/Kayno0o/prunelle/tree/main/bench-compare) of https://github.com/Kayno0o/prunelle: if you use one of these frameworks and your app could be written better, send the change.
 
-| Metric | prunelle | kay v1 | Solid | Svelte | Astro | Next.js | Nuxt |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Kind | full framework | full framework | bare library | bare library | full framework | full framework | full framework |
-| Clean build | 105 ms | 442 ms (485 ms with `kay check`) | 142 ms | **90.4 ms** | 655 ms | 2,145 ms | 1,956 ms |
-| Build output (raw) | 373.0 KB | 201.1 KB | **20.8 KB** | 59.4 KB | 479.1 KB | 1044.0 KB | 2295.6 KB |
-| Products page JS sent | **3.8 KB** | 10.0 KB | 7.4 KB | 20.0 KB | 7.8 KB | 112.5 KB | 68.7 KB |
-| Table page JS sent | 7.7 KB | 12.1 KB | **7.4 KB** | 20.0 KB | 8.7 KB | 113.4 KB | 64.9 KB |
-| Products page renders/s | **6,586** | 3,773 | 1,697 | 3,827 | 1,896 | not measured | 578 |
-| Table: create 10,000 rows | 231.9 ms | 234.8 ms | 228.3 ms | 233.4 ms | **219.8 ms** | 350.2 ms | 246.5 ms |
-| Table: replace 1,000 rows | **23.9 ms** | 24.5 ms | **23.9 ms** | 24.7 ms | 24.9 ms | 28.6 ms | 26.1 ms |
-| Table: select row | **0.10 ms** | 0.20 ms | 0.30 ms | 0.85 ms | 0.30 ms | 1.2 ms | 0.70 ms |
+| Metric | prunelle | kay v1 | Solid | SolidStart | Svelte | SvelteKit | Astro | Next.js | Nuxt |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Kind | full framework | full framework | bare library | full framework | bare library | full framework | full framework | full framework | full framework |
+| Clean build | **74.5 ms** | 432 ms (480 ms with `kay check`) | 144 ms | 2,678 ms | 97.3 ms | 736 ms | 578 ms | 2,118 ms | 1,920 ms |
+| Build output (raw) | 42.8 KB | 201.1 KB | **20.8 KB** | 514.6 KB | 59.4 KB | 506.5 KB | 479.1 KB | 1044.0 KB | 2295.6 KB |
+| Products page JS sent | **3.4 KB** | 10.0 KB | 7.4 KB | 30.6 KB | 20.0 KB | 33.7 KB | 7.8 KB | 112.5 KB | 68.7 KB |
+| Table page JS sent | **6.2 KB** | 12.1 KB | 7.4 KB | 15.3 KB | 20.0 KB | 33.9 KB | 8.7 KB | 113.4 KB | 64.9 KB |
+| Products page renders/s | **8,752** | 3,556 | 1,574 | 407 | 3,568 | 943 | 1,774 | not measured | 533 |
+| Table: create 10,000 rows | **226.5 ms** | 245.7 ms | 238.5 ms | 239.9 ms | 244.6 ms | 249.7 ms | 228.6 ms | 362.0 ms | 260.1 ms |
+| Table: replace 1,000 rows | **23.1 ms** | 26.1 ms | 25.9 ms | 24.2 ms | 26.8 ms | 26.4 ms | 26.5 ms | 30.1 ms | 27.8 ms |
+| Table: select row | **0.20 ms** | 0.25 ms | 0.30 ms | 0.35 ms | 0.95 ms | 0.75 ms | 0.30 ms | 1.5 ms | 0.70 ms |
 <!-- bench:end -->
 
 JS sent is the page's script responses as they crossed the network, the encoding the server chose included. The full output of the run, with the Chromium timings of both pages, is `bench-compare/results.md`, and the raw figures `bench-compare/results.json`.
