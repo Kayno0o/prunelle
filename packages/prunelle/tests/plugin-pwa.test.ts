@@ -25,6 +25,7 @@ import { checkProject } from '../src/cli/check'
 import { runCli } from '../src/cli/index'
 import { definePlugin, WEB_MANIFEST_SERVICE } from '../src/plugins/public'
 import { createServer } from '../src/server/index'
+import { TEST_CA, TEST_TLS } from './helpers/test-tls'
 
 function cspSha256(script: string): string {
   const hasher = new Bun.CryptoHasher('sha256')
@@ -966,45 +967,27 @@ describe('@prunellejs/pwa — VAPID (RFC 8292) & aes128gcm (RFC 8291)', () => {
   })
 
   test('Bun verifies a pinned push connection against the endpoint name and sends that name as Host (#440)', async () => {
-    const dir = makeTempDir('prunelle-pwa-tls-')
+    const serve = (name: keyof typeof TEST_TLS) => Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      tls: TEST_TLS[name],
+      fetch: req => new Response(req.headers.get('host')),
+    })
+    const right = serve('push.test.invalid')
+    const wrong = serve('other.test.invalid')
     try {
-      const openssl = async (...args: string[]): Promise<void> => {
-        const proc = Bun.spawn(['openssl', ...args], { cwd: dir, stdout: 'ignore', stderr: 'pipe' })
-        if (await proc.exited !== 0)
-          throw new Error(await new Response(proc.stderr).text())
-      }
-      await openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'ca.key', '-out', 'ca.pem', '-days', '2', '-subj', '/CN=test-ca')
-      for (const name of ['push.test.invalid', 'other.test.invalid']) {
-        await openssl('req', '-newkey', 'rsa:2048', '-nodes', '-keyout', `${name}.key`, '-out', `${name}.csr`, '-subj', `/CN=${name}`)
-        writeFileSync(join(dir, `${name}.ext`), `subjectAltName=DNS:${name}\n`)
-        await openssl('x509', '-req', '-in', `${name}.csr`, '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial', '-out', `${name}.pem`, '-days', '2', '-extfile', `${name}.ext`)
-      }
-      const ca = readFileSync(join(dir, 'ca.pem'), 'utf8')
-      const serve = (name: string) => Bun.serve({
-        port: 0,
-        hostname: '127.0.0.1',
-        tls: { cert: readFileSync(join(dir, `${name}.pem`), 'utf8'), key: readFileSync(join(dir, `${name}.key`), 'utf8') },
-        fetch: req => new Response(req.headers.get('host')),
-      })
-      const right = serve('push.test.invalid')
-      const wrong = serve('other.test.invalid')
-      try {
-        const pinned = (port: number, serverName: string) => fetch(`https://127.0.0.1:${port}/send`, {
-          headers: { Host: 'push.test.invalid' },
-          tls: { ca, serverName },
-        } as RequestInit)
-        const ok = await pinned(right.port!, 'push.test.invalid')
-        expect(await ok.text()).toBe('push.test.invalid')
-        await expect(pinned(right.port!, 'other.test.invalid')).rejects.toThrow()
-        await expect(pinned(wrong.port!, 'push.test.invalid')).rejects.toThrow()
-      }
-      finally {
-        await right.stop(true)
-        await wrong.stop(true)
-      }
+      const pinned = (port: number, serverName: string) => fetch(`https://127.0.0.1:${port}/send`, {
+        headers: { Host: 'push.test.invalid' },
+        tls: { ca: TEST_CA, serverName },
+      } as RequestInit)
+      const ok = await pinned(right.port!, 'push.test.invalid')
+      expect(await ok.text()).toBe('push.test.invalid')
+      await expect(pinned(right.port!, 'other.test.invalid')).rejects.toThrow()
+      await expect(pinned(wrong.port!, 'push.test.invalid')).rejects.toThrow()
     }
     finally {
-      rmSync(dir, { recursive: true, force: true })
+      await right.stop(true)
+      await wrong.stop(true)
     }
   })
 
