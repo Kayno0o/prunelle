@@ -153,8 +153,11 @@ function isFocusedPersistedField(): boolean {
 
 // Whether the browser has a feature named `Interface.member` or `css:<declaration>`.
 function hasFeature(token: string): boolean {
+  if (token.startsWith('css:'))
+    return CSS.supports(token.slice(4))
   const [iface, member] = token.split('.')
-  return token.startsWith('css:') ? CSS.supports(token.slice(4)) : member! in (globalThis as unknown as Record<string, { prototype: object }>)[iface!]!.prototype
+  const proto = (globalThis as unknown as Record<string, { prototype?: object } | undefined>)[iface!]?.prototype
+  return proto !== undefined && member! in proto
 }
 
 // A page's own inline script does not run after a swap, so a plugin that needs a module there marks its script `data-pru-swap-import="<url>"`, with the features that make it unnecessary in `data-pru-swap-unless`.
@@ -505,7 +508,7 @@ if (typeof document !== 'undefined') {
 
     listenIntent(onIntent)
 
-    // A plain GET form is a navigation too, so a search box or a filter keeps [data-persist] islands alive; a POST form, a form of a region and one that opts out are left to the browser.
+    // A plain GET form is a navigation too, so a search box or a filter keeps [data-persist] islands alive; a POST form, a form of a region, one with a file input and one that opts out are left to the browser.
     document.addEventListener('submit', (event) => {
       const form = event.target as HTMLFormElement
       const sub = event.submitter
@@ -514,7 +517,11 @@ if (typeof document !== 'undefined') {
       const action = new URL(attr('action') ?? '', location.href)
       if (event.defaultPrevented || form.matches('[data-pru-target]') || form.closest('[data-no-spa]') || !['', '_self'].includes(attr('target') ?? '') || !/^(?:get)?$/i.test(attr('method') ?? '') || !isEligibleUrl(action))
         return
-      action.search = new URLSearchParams(new FormData(form, sub) as never).toString()
+      const data = new FormData(form, sub)
+      // A file would be written as "[object File]": the browser sends its name.
+      if ([...data.values()].some(value => typeof value !== 'string'))
+        return
+      action.search = new URLSearchParams(data as never).toString()
       event.preventDefault()
       void navigate(action.href, true)
     })

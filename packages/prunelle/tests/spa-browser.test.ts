@@ -34,8 +34,8 @@ beforeAll(async () => {
       api.route('GET', '/probe.js', () => new Response('export {}', { headers: { 'content-type': 'text/javascript' } }))
       api.route('GET', '/slow.css', () => new Response('.slow{margin:0}', { headers: { 'content-type': 'text/css' } }))
       // Pages that ask for a module after a swap, unless the browser has a feature: one it has, and one it lacks.
-      const swapPage = (unless) => '<!doctype html><title>Swap</title><script type="module" data-pru-swap-import="/probe-' + unless + '.js" data-pru-swap-unless="HTMLButtonElement.' + (unless === 'lacks' ? 'noSuchMember' : 'click') + '"></script><main><h1>Swap ' + unless + '</h1></main>'
-      for (const unless of ['has', 'lacks']) {
+      const swapPage = (unless) => '<!doctype html><title>Swap</title><script type="module" data-pru-swap-import="/probe-' + unless + '.js" data-pru-swap-unless="' + (unless === 'missing' ? 'NoSuchInterface.click' : 'HTMLButtonElement.' + (unless === 'lacks' ? 'noSuchMember' : 'click')) + '"></script><main><h1>Swap ' + unless + '</h1></main>'
+      for (const unless of ['has', 'lacks', 'missing']) {
         api.route('GET', '/swap-' + unless, () => new Response(swapPage(unless), { headers: { 'content-type': 'text/html' } }))
         api.route('GET', '/probe-' + unless + '.js', () => new Response('export {}', { headers: { 'content-type': 'text/javascript' } }))
       }
@@ -115,6 +115,11 @@ beforeAll(async () => {
           </div>
         </main>
       )
+    }
+  `)
+  writeFileSync(join(dir, 'src/routes/file-form.tsx'), `
+    export default function FileForm() {
+      return <main><h1>File form</h1><form id="upload" action="/persist-b" method="get"><input type="file" name="f" /><button id="upload-go" type="submit">Go</button></form></main>
     }
   `)
   writeFileSync(join(dir, 'src/routes/persist-b.tsx'), `
@@ -752,6 +757,22 @@ describe('#440 a swap never half-takes a page it should not', () => {
     await page.waitFor(() => document.querySelector('h1')?.textContent === 'Swap lacks')
     await Bun.sleep(80)
     expect(await page.evaluate('performance.getEntriesByType("resource").map(e => new URL(e.name).pathname).filter(p => p.startsWith("/probe-"))')).toEqual(['/probe-lacks.js'])
+  }, 30_000)
+
+  it('still swaps a page whose swap-unless names an interface the browser lacks, and imports its module', async () => {
+    const page = await open('/a')
+    await addLink(page, 'swap-missing', '/swap-missing')
+    await click(page, 'swap-missing')
+    await page.waitFor(() => document.querySelector('h1')?.textContent === 'Swap missing')
+    await Bun.sleep(80)
+    expect(await page.evaluate('performance.getEntriesByType("resource").map(e => new URL(e.name).pathname).filter(p => p.startsWith("/probe-"))')).toEqual(['/probe-missing.js'])
+  }, 30_000)
+
+  it('leaves a GET form with a file input to the browser, which would send the file name and not "[object File]"', async () => {
+    const page = await open('/file-form')
+    await click(page, 'upload-go')
+    await page.waitFor(() => (window as unknown as Record<string, unknown>).__marker === undefined && document.readyState === 'complete' && document.querySelector('h1')?.textContent === 'Persist B')
+    expect(await page.evaluate('location.search')).not.toContain('object')
   }, 30_000)
 
   it('attaches the navigation listeners once, whatever the number of times its module is loaded', async () => {
