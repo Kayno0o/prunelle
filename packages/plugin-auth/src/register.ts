@@ -103,6 +103,7 @@ export function registerServerRoutes<TUser extends AuthUser>(api: ServerPluginAP
     isLive: w.isLive,
     sendMagicLink: w.sendMagicLink,
     requireUsername: options.requireUsername === true,
+    secrets: w.secrets,
   })
   registerPasswordRoutes({
     authRoute,

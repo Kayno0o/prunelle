@@ -29,7 +29,13 @@ export function sha256Bytes(value: string | Uint8Array): Uint8Array {
   return new Uint8Array(hasher.digest())
 }
 
-const UTF8_ENCODER = new TextEncoder()
+export function hmacSha256Bytes(secret: string, value: string): Uint8Array {
+  const hasher = new Bun.CryptoHasher('sha256', secret)
+  hasher.update(value)
+  return new Uint8Array(hasher.digest())
+}
+
+const UTF8_ENCODER =new TextEncoder()
 const UTF8_DECODER = new TextDecoder()
 const HKDF_SALT = UTF8_ENCODER.encode('prunelle-auth-v1')
 const TOTP_KEY_INFO = UTF8_ENCODER.encode('totp-secret-aes-256-gcm')

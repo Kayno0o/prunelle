@@ -12,7 +12,7 @@ import type { AuthStore, AuthUser, PublicUser } from './store'
 import type { TotpManager } from './totp'
 import { safeRedirect, wantsJson } from 'prunelle/server'
 import { revokeSquatterAccess } from './claim'
-import { hashPassword, passwordNeedsRehash, sha256Bytes, sha256Hex, verifyPassword } from './crypto'
+import { hashPassword, hmacSha256Bytes, passwordNeedsRehash, sha256Hex, verifyPassword } from './crypto'
 import { fail, formPagePath, isPasswordTooLong, isValidEmail, linkConfirmPage, respondAuthError } from './http'
 import { normalizeEmail, toPublicUser } from './store'
 import { usernameKey, usernameProblem } from './username'
@@ -117,6 +117,7 @@ export interface AuthRoutesDeps<TUser extends AuthUser = AuthUser> {
   isLive: (kind: LinkKind, rawToken: string) => Promise<boolean>
   sendMagicLink: (email: string, origin: string, redirectTo?: string, binder?: string) => Promise<string>
   requireUsername: boolean
+  secrets: () => readonly string[]
 }
 
 // A sign-up's username, refused when missing while required, unusable, or held by another address (an unverified sign-up on the same address contests it instead).
@@ -137,22 +138,23 @@ export function lockKey(email: string, user: AuthUser | undefined): string {
 // Logins that name no account share a fixed number of keys, so someone sending thousands of made-up addresses cannot push a real account's count out of the limiter (it keeps 10 000 keys), yet a made-up address still locks like a real one and the answers stay alike.
 const UNKNOWN_LOGIN_KEYS = 1024
 
-function unknownLoginKey(login: string): string {
-  const [high = 0, low = 0] = sha256Bytes(login.trim().toLowerCase())
+// The bucket comes from an HMAC under the auth secret, so a client cannot pick made-up addresses that share a bucket with a target and lock it to tell it from a real account. A rotation moves the buckets, which only restarts the counts of logins that name no account.
+function unknownLoginKey(secret: string, login: string): string {
+  const [high = 0, low = 0] = hmacSha256Bytes(secret, login.trim().toLowerCase())
   return `unknown:${(high * 256 + low) % UNKNOWN_LOGIN_KEYS}`
 }
 
 // The account a sign-in names by its email or, with no `@`, its username, and the key its failed attempts count under.
-async function signInAccount<TUser extends AuthUser>({ store, sessions }: AuthRoutesDeps<TUser>, login: string): Promise<{ user: TUser | undefined, key: string }> {
+async function signInAccount<TUser extends AuthUser>({ store, sessions, secrets }: AuthRoutesDeps<TUser>, login: string): Promise<{ user: TUser | undefined, key: string }> {
   if (login === '')
     return { user: undefined, key: '' }
   if (login.includes('@')) {
     const email = normalizeEmail(login)
     const user = await sessions.observeAsync(store.getUserByEmail(email))
-    return { user, key: user ? lockKey(email, user) : unknownLoginKey(email) }
+    return { user, key: user ? lockKey(email, user) : unknownLoginKey(secrets()[0]!, email) }
   }
   const user = await sessions.observeAsync(store.getUserByUsername(login))
-  return { user, key: user ? lockKey(user.email, user) : unknownLoginKey(usernameKey(login)) }
+  return { user, key: user ? lockKey(user.email, user) : unknownLoginKey(secrets()[0]!, usernameKey(login)) }
 }
 
 // A sign-up that waits for its mailed link: the answer is the same whether the address was new, unverified or taken, so it does not tell them apart.
