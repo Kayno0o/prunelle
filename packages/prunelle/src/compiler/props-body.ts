@@ -30,6 +30,13 @@ function declaredFunctions(stmt: Node): FunctionNode[] {
   return found
 }
 
+// A const set from a signal read at the top of a component body: `source` is the read, `init` the initializer's span.
+interface Snapshot {
+  source: string
+  start: number
+  init: { start: number, end: number }
+}
+
 interface ReactiveScope {
   signals: Set<string>
   fieldObjs: Map<string, ReadonlySet<string>>
@@ -49,7 +56,7 @@ function recordDeclaratorBinding(
   d: Extract<Node, { type: 'VariableDeclarator' }>,
   callees: ReactiveImportCallees,
   scope: ReactiveScope,
-  snapshots?: Map<string, { source: string, start: number }>,
+  snapshots?: Map<string, Snapshot>,
   isConst = false,
 ): void {
   const init = d.init === null ? undefined : unwrapTsExpr(d.init)
@@ -71,13 +78,9 @@ function recordDeclaratorBinding(
         scope.fieldObjs.set(name, fields)
       return
     }
-    if (isConst && snapshots !== undefined && init.type === 'MemberExpression' && !init.computed && init.property.type === 'Identifier' && init.property.name === 'value') {
-      const obj = unwrapTsExpr(init.object)
-      if (obj.type === 'Identifier' && scope.signals.has(obj.name))
-        snapshots.set(name, { source: `${obj.name}.value`, start: d.start })
-      else if (obj.type === 'MemberExpression' && !obj.computed && obj.object.type === 'Identifier' && obj.property.type === 'Identifier' && scope.fieldObjs.get(obj.object.name)?.has(obj.property.name))
-        snapshots.set(name, { source: `${obj.object.name}.${obj.property.name}.value`, start: d.start })
-    }
+    const source = isConst && snapshots !== undefined ? firstSignalRead(init, scope) : undefined
+    if (source !== undefined)
+      snapshots?.set(name, { source, start: d.start, init: { start: init.start, end: init.end } })
     return
   }
   const bound = new Set<string>()
@@ -96,6 +99,24 @@ function recordDeclaratorBinding(
         scope.signals.add(target.name)
     }
   }
+}
+
+// The first signal `.value` read `init` makes as it runs (`count.value * 2`, `` `${form.pending.value}` ``), leaving out a function or JSX, which read later and stay reactive.
+function firstSignalRead(init: Node, scope: ReactiveScope): string | undefined {
+  let found: string | undefined
+  walk(init, (node) => {
+    if (found !== undefined || node.type === 'ArrowFunctionExpression' || node.type === 'FunctionExpression' || node.type === 'JSXElement' || node.type === 'JSXFragment')
+      return false
+    if (node.type !== 'MemberExpression' || node.computed || node.property.type !== 'Identifier' || node.property.name !== 'value')
+      return undefined
+    const obj = unwrapTsExpr(node.object)
+    if (obj.type === 'Identifier' && scope.signals.has(obj.name))
+      found = `${obj.name}.value`
+    else if (obj.type === 'MemberExpression' && !obj.computed && obj.object.type === 'Identifier' && obj.property.type === 'Identifier' && scope.fieldObjs.get(obj.object.name)?.has(obj.property.name))
+      found = `${obj.object.name}.${obj.property.name}.value`
+    return undefined
+  })
+  return found
 }
 
 function collectModuleReactiveScope(program: Program, callees: ReactiveImportCallees): ReactiveScope {
@@ -132,7 +153,7 @@ function collectPatternIdentifierStarts(pattern: Node, out: Map<string, number>)
 function scanJsxNodeReads(
   jsxNode: JSXElement | JSXFragment,
   outerShadowed: ReadonlySet<string>,
-  snapshots: ReadonlyMap<string, { source: string, start: number }>,
+  snapshots: ReadonlyMap<string, Snapshot>,
   jsxNodes: WeakSet<Node>,
   found: Set<string>,
 ): void {
@@ -176,7 +197,7 @@ function scanJsxNodeReads(
 
 function findDirectJsxSnapshotReads(
   body: Extract<Node, { type: 'BlockStatement' }>,
-  snapshots: ReadonlyMap<string, { source: string, start: number }>,
+  snapshots: ReadonlyMap<string, Snapshot>,
   jsxNodes: WeakSet<Node>,
 ): Set<string> {
   const found = new Set<string>()
@@ -238,7 +259,7 @@ function checkComponentBody(
     collectPatternNames(p, paramNames)
   shadowNames(scope, paramNames)
 
-  const snapshots = new Map<string, { source: string, start: number }>()
+  const snapshots = new Map<string, Snapshot>()
 
   for (const inner of fn.body.body) {
     if ((inner.type === 'FunctionDeclaration' || inner.type === 'ClassDeclaration') && inner.id !== null) {
@@ -271,7 +292,7 @@ function checkComponentBody(
       if (jsxUsed.has(name)) {
         warnings.push({
           start: snap.start,
-          message: `prunelle compiler: \`const ${name} = ${snap.source}\` in ${filename} snapshots \`${snap.source}\` once at mount and never updates in JSX: read \`${snap.source}\` directly in JSX, or wrap it in \`computed(() => ...)\`.`,
+          message: `prunelle compiler: \`const ${name} = ${code.slice(snap.init.start, snap.init.end)}\` in ${filename} snapshots \`${snap.source}\` once at mount and never updates in JSX: read \`${snap.source}\` directly in JSX, or wrap it in \`computed(() => ...)\`.`,
         })
       }
     }

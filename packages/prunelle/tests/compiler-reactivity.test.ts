@@ -299,6 +299,22 @@ describe('Track C.2c, C.2d, C.2f: store destructuring, .value snapshots, and mut
     expect(warned(safeCases)).toEqual([])
   })
 
+  test('warns on a value derived from a .value read at the top of the body and rendered in JSX (#530)', () => {
+    const derived = (init: string): string => `
+      import { signal } from 'prunelle'
+      export default function Counter() {
+        const count = signal(0)
+        const shown = ${init}
+        return <button type="button" onClick={() => count.value++}>{shown}</button>
+      }
+    `
+    expect(warned(derived('count.value * 2'))).toEqual([expect.stringMatching(/`const shown = count\.value \* 2` in Comp\.tsx snapshots `count\.value` once at mount.*computed\(\(\) => \.\.\.\)/)])
+    expect(warned(derived('`${count.value} clicks`'))).toEqual([expect.stringMatching(/snapshots `count\.value` once at mount/)])
+    expect(warned(derived('count.value > 0 ? \'some\' : \'none\''))).toEqual([expect.stringMatching(/snapshots `count\.value` once at mount/)])
+    expect(warned(derived('() => count.value * 2'))).toEqual([])
+    expect(warned(derived('<b>{count.value}</b>'))).toEqual([])
+  })
+
   test('warns on top-level .value snapshot rendered in JSX, skipping callbacks/effects/refs/shadowed names', () => {
     const badSig = `
       import { signal } from 'prunelle'
