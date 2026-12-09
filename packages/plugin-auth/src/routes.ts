@@ -6,7 +6,7 @@ import type { InsertUser } from './hooks'
 import type { LinkBinder } from './link-binder'
 import type { AuthLimits, AuthRouteRegistrar } from './http'
 import type { CreateUserInput } from './index'
-import type { MailInBackground } from './links'
+import type { LinkKind, MailInBackground } from './links'
 import type { SessionManager } from './session'
 import type { AuthStore, AuthUser, PublicUser } from './store'
 import type { TotpManager } from './totp'
@@ -112,9 +112,9 @@ export interface AuthRoutesDeps<TUser extends AuthUser = AuthUser> {
   insertUser: InsertUser<TUser>
   claimUnverified: (user: TUser) => Promise<TUser>
   linkBinder: LinkBinder
-  issueLink: (kind: 'magic-link' | 'verify-email', userId: string | undefined, email: string, origin: string | undefined, redirectTo: string | undefined, background?: MailInBackground, binder?: string) => Promise<string>
-  consumeLink: (kind: 'magic-link' | 'verify-email', rawToken: string) => Promise<{ email: string, user: TUser | undefined } | undefined>
-  isLive: (kind: 'magic-link' | 'verify-email', rawToken: string) => Promise<boolean>
+  issueLink: (kind: LinkKind, userId: string | undefined, email: string, origin: string | undefined, redirectTo: string | undefined, background?: MailInBackground, binder?: string) => Promise<string>
+  consumeLink: (kind: LinkKind, rawToken: string) => Promise<{ email: string, user: TUser | undefined } | undefined>
+  isLive: (kind: LinkKind, rawToken: string) => Promise<boolean>
   sendMagicLink: (email: string, origin: string, redirectTo?: string, binder?: string) => Promise<string>
   requireUsername: boolean
 }

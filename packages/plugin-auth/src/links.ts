@@ -9,20 +9,22 @@ import { escapeHtml } from './http'
 import { bindToken, tokenTag } from './link-binder'
 import { normalizeEmail } from './store'
 
-export type LinkKind = 'magic-link' | 'verify-email' | 'reset-password'
+export type LinkKind = 'magic-link' | 'verify-email' | 'reset-password' | 'change-email'
 
 const LINK_PATHS: Record<LinkKind, string> = {
   'magic-link': 'magic-link/verify',
   'verify-email': 'verify-email',
   'reset-password': 'reset-password',
+  'change-email': 'change-email/confirm',
 }
 const LINK_MAILS: Record<LinkKind, { subject: string, text: string, html: string, label: string }> = {
   'magic-link': { subject: 'Your sign-in link', text: 'Sign in using this one-time link', html: 'Click to sign in', label: 'Sign in' },
   'verify-email': { subject: 'Verify your email address', text: 'Confirm your email address using this one-time link', html: 'Click to verify your email address', label: 'Verify email' },
   'reset-password': { subject: 'Reset your password', text: 'Reset your password using this one-time link', html: 'Click to reset your password', label: 'Reset password' },
+  'change-email': { subject: 'Confirm your new email address', text: 'Confirm that this is the new email address of your account using this one-time link', html: 'Click to use this as the email address of your account', label: 'Confirm email address' },
 }
 
-const TAG_PREFIXES: Record<LinkKind, string> = { 'magic-link': 'magic', 'verify-email': 'verify', 'reset-password': 'reset' }
+const TAG_PREFIXES: Record<LinkKind, string> = { 'magic-link': 'magic', 'verify-email': 'verify', 'reset-password': 'reset', 'change-email': 'change' }
 
 // A tag of the user's current password, carried by every emailed link so a password reset, change or first set invalidates earlier links. A magic link asked for an address with no account carries the tag of no user, so it dies once the account exists.
 function passwordTag(kind: LinkKind, user: { id: string, passwordHash?: string | undefined } | undefined): string {

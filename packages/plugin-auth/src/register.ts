@@ -16,6 +16,7 @@ import type { AuthUser } from './store'
 import type { TotpManager } from './totp'
 import { registerAccountRoutes } from './account'
 import { registerAdminRoutes } from './admin'
+import { registerChangeEmailRoutes } from './change-email'
 import { createStepUp } from './step-up'
 import { createLinkBinder } from './link-binder'
 import { authLimits, createAuthLimiters, createAuthRouteRegistrar } from './http'
@@ -76,8 +77,10 @@ export function registerServerRoutes<TUser extends AuthUser>(api: ServerPluginAP
   const limits = authLimitsObj
   const stepUp = createStepUp({ sessions, store, limits, totp, messages, maxPasswordLength: w.maxPasswordLength, enabled: options.stepUp === true })
 
+  const linkBinder = createLinkBinder(w.linkCookieName, w.tokenTtlMs, isSecureCookie)
+  registerChangeEmailRoutes({ authRoute, limits, store, sessions, stepUp, security: w.security, messages, linkBinder, defaultRedirect, hasMailTransport, mailedLinkOrigin, issueLink, consumeLink: w.consumeLink, isLive: w.isLive })
   registerAuthRoutes({
-    linkBinder: createLinkBinder(w.linkCookieName, w.tokenTtlMs, isSecureCookie),
+    linkBinder,
     authRoute,
     limits,
     store,

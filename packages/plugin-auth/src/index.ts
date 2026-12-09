@@ -147,8 +147,8 @@ export interface AuthMailPayload {
   text: string
   html?: string | undefined
   url: string
-  /** `inactive-account` warns that the account will be deleted, its `url` the page to sign in from. The security notices (`new-signin`, `password-changed`, `factor-added`, `factor-removed`) carry the `event` behind them and a `url` that is the `defaultRedirect` page on the `site`, empty without one. */
-  kind: 'magic-link' | 'verify-email' | 'reset-password' | 'org-invite' | 'inactive-account' | SecurityNoticeKind
+  /** `inactive-account` warns that the account will be deleted, its `url` the page to sign in from; `change-email` goes to the new address, its `url` the link that confirms it. The security notices (`new-signin`, `password-changed`, `factor-added`, `factor-removed`, `email-changed`, the last sent to the old address) carry the `event` behind them and a `url` that is the `defaultRedirect` page on the `site`, empty without one. */
+  kind: 'magic-link' | 'verify-email' | 'reset-password' | 'change-email' | 'org-invite' | 'inactive-account' | SecurityNoticeKind
   /** The event a security notice is about: when, from which address and device. */
   event?: AuthEvent | undefined
 }
@@ -243,7 +243,7 @@ export interface AuthOptions<TUser extends AuthUser = AuthUser> {
    * When `ctx.ip` is provided by Prunelle's `trustProxy`-aware server, `ctx.ip` is always used.
    */
   trustProxy?: TrustProxy | undefined
-  /** Whether a session older than 10 minutes can prove a sensitive change (exporting or deleting the account, adding or removing a sign-in factor) with the current password as `currentPassword`, or a current 2FA code as `code`, sent with it, instead of signing in again (default: `false`, a fresh sign-in only). Wrong ones count in the sign-in and second-factor limits. */
+  /** Whether a session older than 10 minutes can prove a sensitive change (exporting or deleting the account, changing its email, adding or removing a sign-in factor) with the current password as `currentPassword`, or a current 2FA code as `code`, sent with it, instead of signing in again (default: `false`, a fresh sign-in only). Wrong ones count in the sign-in and second-factor limits. */
   stepUp?: boolean | undefined
   /** Optional per-key rate limit on auth endpoints (`false` disables). */
   rateLimit?: RateLimitOptions | false | undefined
@@ -262,7 +262,7 @@ export interface AuthOptions<TUser extends AuthUser = AuthUser> {
   storeUserAgent?: boolean | undefined
   /** The account activity log (sign-ins, password and factor changes, admin actions: when, address, device), listed at `GET /auth/me/activity`, for admins at `GET /auth/admin/users/:id/activity`, and in the account export. `{ retentionDays }` sets how long an event is kept (default: 180); `false` keeps no log. */
   activityLog?: boolean | ActivityLogOptions | undefined
-  /** Which events mail the account's owner through `mailer` or `sendMail`: `new-signin` (a device that has not signed in before), `password-changed`, `factor-added`, `factor-removed`. `false` sends none, an object turns single kinds off (default: all on). */
+  /** Which events mail the account's owner through `mailer` or `sendMail`: `new-signin` (a device that has not signed in before), `password-changed`, `factor-added`, `factor-removed`, `email-changed` (to the old address). `false` sends none, an object turns single kinds off (default: all on). */
   securityNotices?: SecurityNotices | undefined
   /** Enable TOTP second-factor routes (`true`, or `{ issuer?, verifyPath? }`; default: `false`). */
   totp?: boolean | TotpOptions | undefined

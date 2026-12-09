@@ -23,6 +23,9 @@ export type AuthFormCode =
   | 'totp.invalid-code'
   | 'account.reauth-required'
   | 'account.last-owner'
+  | 'account.email-unchanged'
+  | 'account.email-change-sent'
+  | 'account.email-changed'
   | 'password.invalid-email'
   | 'password.reset-sent'
   | 'password.invalid-token'
@@ -66,6 +69,9 @@ export function authFormMessages(minPasswordLength: number, maxPasswordLength: n
     'totp.invalid-code': danger('totp.invalid-code', 'code', 'Invalid verification code'),
     'account.reauth-required': danger('account.reauth-required', undefined, REAUTH_REQUIRED),
     'account.last-owner': danger('account.last-owner', undefined, 'You are the last owner of an organization other members still use: make one of them owner, or delete the organization, before deleting your account'),
+    'account.email-unchanged': danger('account.email-unchanged', 'email', 'This is already the email address of your account'),
+    'account.email-change-sent': { code: 'account.email-change-sent', form: 'account', field: 'email', tone: 'success', text: 'If that address can be used, a confirmation link has been sent to it.' },
+    'account.email-changed': { code: 'account.email-changed', form: 'account', tone: 'success', text: 'Your email address has been changed.' },
     'password.invalid-email': danger('password.invalid-email', 'email', 'Please enter a valid email address'),
     'password.reset-sent': { code: 'password.reset-sent', form: 'password', tone: 'success', text: 'If an account with that email exists, a password reset link has been sent.' },
     'password.invalid-token': danger('password.invalid-token', undefined, 'Invalid or expired password reset link'),

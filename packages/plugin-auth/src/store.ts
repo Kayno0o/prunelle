@@ -66,8 +66,8 @@ export interface OAuthAccount {
   createdAt: number
 }
 
-/** Verification token purposes. `'reset-password'` powers `/forgot-password` & `/reset-password`; `'passkey-challenge'` holds a WebAuthn challenge, with no user and an empty email, for 5 minutes. */
-export type TokenKind = 'magic-link' | 'verify-email' | 'reset-password' | 'passkey-challenge'
+/** Verification token purposes. `'reset-password'` powers `/forgot-password` & `/reset-password`; `'change-email'` holds the new address of a signed-in account until its owner opens the link mailed there; `'passkey-challenge'` holds a WebAuthn challenge, with no user and an empty email, for 5 minutes. */
+export type TokenKind = 'magic-link' | 'verify-email' | 'reset-password' | 'change-email' | 'passkey-challenge'
 
 export interface VerificationToken {
   tokenHash: string

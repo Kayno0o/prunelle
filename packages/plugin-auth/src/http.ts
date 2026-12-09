@@ -59,8 +59,8 @@ export function escapeHtml(value: string): string {
 }
 
 /** The page a mailed link opens: one button posting the token back, so a mail scanner's GET leaves the link unused. No script or style, so any CSP lets it through. For a link asked for in another browser it names the address and posts `confirm` too. */
-export function linkConfirmPage(copy: { title: string, button: string }, fields: Record<string, string>, otherBrowserOf?: string): Response {
-  const warning = otherBrowserOf === undefined ? '' : `<p>This link was asked for in another browser or on another device, and it opens <strong>${escapeHtml(otherBrowserOf)}</strong>. Continue only if you asked for it with that address.</p>`
+export function linkConfirmPage(copy: { title: string, button: string, otherBrowser?: string }, fields: Record<string, string>, otherBrowserOf?: string): Response {
+  const warning = otherBrowserOf === undefined ? '' : `<p>This link was asked for in another browser or on another device, and it ${copy.otherBrowser ?? 'opens'} <strong>${escapeHtml(otherBrowserOf)}</strong>. Continue only if you asked for it with that address.</p>`
   let inputs = otherBrowserOf === undefined ? '' : '<input type="hidden" name="confirm" value="other-browser">'
   for (const [name, value] of Object.entries(fields))
     inputs += `<input type="hidden" name="${name}" value="${escapeHtml(value)}">`
@@ -160,7 +160,7 @@ export function resolveClientIp(ctx: RequestContext, trustProxy: TrustProxy): st
 }
 
 /** What a mail is for: each purpose has its own budget per address, so asking for one kind never uses up another's. */
-export type MailPurpose = 'verify-email' | 'magic-link' | 'reset-password' | 'org-invite'
+export type MailPurpose = 'verify-email' | 'magic-link' | 'reset-password' | 'org-invite' | 'change-email'
 
 export interface AuthLimits {
   /** The 429 to answer when this address is past the limit of `scope`, else `undefined`. */
