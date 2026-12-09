@@ -607,7 +607,7 @@
     "PopoverProps": "interface { id: string; triggerLabel: string; triggerVariant?: ButtonVariant | undefined; children?: PrunelleChild }",
     "Progress": "value: (props: ProgressProps) => PrunelleChild",
     "ProgressProps": "interface { [key: string]: unknown; label: string; value?: number | undefined; max?: number | undefined; class?: string | undefined }",
-    "QrCode": "value: (props: QrCodeProps) => Html",
+    "QrCode": "value: (props: QrCodeProps) => PrunelleChild",
     "QrCodeProps": "interface { value: string; label?: string | undefined; class?: string | undefined }",
     "RadioGroup": "value: (props: RadioGroupProps) => PrunelleChild",
     "RadioGroupProps": "interface { name: string; legend?: string | undefined; options: Array<RadioOption>; defaultValue?: string | undefined; class?: string | undefined }",
