@@ -14,8 +14,8 @@ describe('serverEntrySource (#3577)', () => {
       'import * as configModule from "/app/prunelle.config.ts"',
       'import * as m0 from "/app/src/routes/index.tsx"',
       'import * as m1 from "/app/src/actions/notes.ts"',
-      'import { createAppFromEntry } from "/prunelle/src/server/app-entry.ts"',
-      'export const prunelleConfig = configModule.default ?? {}',
+      'import { createAppFromEntry, withSiteConfigPlugin } from "/prunelle/src/server/app-entry.ts"',
+      'export const prunelleConfig = withSiteConfigPlugin(configModule.default ?? {})',
       'export const modules = { "server/src/routes/index.js": m0, "server/src/actions/notes.js": m1, }',
       'export const sources = { "src/routes/index.tsx": m0, "src/actions/notes.ts": m1, "prunelle.config.ts": configModule, }',
       'export function createApp(options) { return createAppFromEntry(prunelleConfig, modules, options) }',
@@ -25,7 +25,7 @@ describe('serverEntrySource (#3577)', () => {
 
   it('starts from an empty config when the app has no prunelle.config.ts', () => {
     expect(serverEntrySource({ modules: [], assembler: '/prunelle/src/server/app-entry.ts' })).toBe([
-      'import { createAppFromEntry } from "/prunelle/src/server/app-entry.ts"',
+      'import { createAppFromEntry, withSiteConfigPlugin } from "/prunelle/src/server/app-entry.ts"',
       'export const prunelleConfig = {}',
       'export const modules = { }',
       'export const sources = { }',

@@ -36,21 +36,23 @@ const asyncSchema: StandardSchemaV1<unknown, { name: string }> = {
 }
 
 describe('#3570 ecosystem packaging & shared helpers', () => {
-  test('all 20 ecosystem packages declare a peer dependency on prunelle', async () => {
+  // @prunellejs/upgrade is a one-shot CLI run with bunx, so it takes prunelle as a dependency of its own.
+  test('all 21 ecosystem packages declare a dependency on prunelle, a peer one but for the upgrade CLI', async () => {
     const pkgPaths: string[] = []
     for await (const p of new Glob('packages/*/package.json').scan(REPO_ROOT)) {
       if (p === 'packages/prunelle/package.json')
         continue
       pkgPaths.push(p)
     }
-    expect(pkgPaths.length).toBe(20)
+    expect(pkgPaths.length).toBe(21)
 
     for (const rel of pkgPaths) {
       const pkg = JSON.parse(readFileSync(join(REPO_ROOT, rel), 'utf8')) as {
         name: string
         peerDependencies?: Record<string, string>
+        dependencies?: Record<string, string>
       }
-      expect(pkg.peerDependencies?.prunelle).toBeDefined()
+      expect(pkg.name === '@prunellejs/upgrade' ? pkg.dependencies?.prunelle : pkg.peerDependencies?.prunelle).toBeDefined()
     }
   })
 
