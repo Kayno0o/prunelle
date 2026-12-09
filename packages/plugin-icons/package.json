@@ -23,6 +23,9 @@
     "url": "https://github.com/Kayno0o/prunelle",
     "directory": "packages/plugin-icons"
   },
+  "dependencies": {
+    "oxc-parser": "^0.155.0"
+  },
   "peerDependencies": {
     "@iconify/json": "*",
     "prunelle": "^0.11.3"

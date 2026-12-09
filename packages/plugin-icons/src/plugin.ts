@@ -9,6 +9,7 @@ import type { IconSet } from './types'
 import type { SvgDirSet } from './svg-dir'
 import { existsSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
+import { parseSync } from 'oxc-parser'
 import { definePlugin } from 'prunelle/config'
 import { iconData } from './icon-data'
 import { iconProblem } from './diagnose'
@@ -25,21 +26,24 @@ declare module 'prunelle/config' {
 
 const ICON_SPEC_RE = /^~icons\/([^/]+)\/(.+)$/
 const SEARCH_ENTRY_RE = /^@prunellejs\/icons\/search$/
-const ICON_IMPORT_RE = /\b(?:from|import)\s*\(?\s*(['"])(~icons\/[^/'"]+\/[^'"]+)\1/g
 const SELF_CLOSING_RE = /<([a-z][\w:-]*)([^<>]*?)\s*\/>/gi
 const LOCAL_DIR = 'src/icons'
 
-const transpilers = { ts: new Bun.Transpiler({ loader: 'ts' }), tsx: new Bun.Transpiler({ loader: 'tsx' }) }
-
-// The ~icons specifiers a file imports or loads with import(), leaving out one only spelled in a string or a comment. A file that does not parse is left to the typecheck.
-function importedIcons(code: string, file: string): Set<string> {
-  try {
-    const imports = transpilers[file.endsWith('.tsx') ? 'tsx' : 'ts'].scanImports(code)
-    return new Set(imports.map(i => i.path).filter(path => path.startsWith('~icons/')))
+// The ~icons specifiers a file imports or loads with a literal import(), each with the offset of its opening quote, the first time it is imported; one only spelled in a string or a comment is left out. A file that does not parse is left to the typecheck.
+function importedIcons(code: string, file: string): { specifier: string, offset: number }[] {
+  const { module, errors } = parseSync(file, code)
+  if (errors.length > 0)
+    return []
+  const requests = [
+    ...module.staticImports.map(i => ({ specifier: i.moduleRequest.value, offset: i.moduleRequest.start })),
+    ...module.dynamicImports.map(i => ({ specifier: code.slice(i.moduleRequest.start + 1, i.moduleRequest.end - 1), offset: i.moduleRequest.start })),
+  ]
+  const first = new Map<string, number>()
+  for (const { specifier, offset } of requests.sort((a, b) => a.offset - b.offset)) {
+    if (specifier.startsWith('~icons/') && !first.has(specifier))
+      first.set(specifier, offset)
   }
-  catch {
-    return new Set()
-  }
+  return [...first].map(([specifier, offset]) => ({ specifier, offset }))
 }
 
 // Spells `<path d="…"/>` as `<path d="…"></path>`, the way a browser serializes SVG, so hydrating an island finds the server's body unchanged and keeps its nodes.
@@ -141,21 +145,19 @@ export function icons(options: IconsPluginOptions = {}): PrunellePlugin {
       const firstImport = new Map<string, string>()
       for (const file of [...new Bun.Glob('src/**/*.{ts,tsx,mts}').scanSync({ cwd: ctx.root })].sort()) {
         const code = await Bun.file(join(ctx.root, file)).text()
-        const imported = importedIcons(code, file)
-        for (const found of code.matchAll(ICON_IMPORT_RE)) {
-          // The regex finds where a specifier is spelled; only one the file really imports is checked, once.
-          if (!imported.delete(found[2]!))
+        for (const { specifier, offset } of importedIcons(code, file)) {
+          const [, prefix, name] = ICON_SPEC_RE.exec(specifier) ?? []
+          if (prefix === undefined || name === undefined)
             continue
-          const [, prefix, name] = ICON_SPEC_RE.exec(found[2]!)!
           // A broken file is reported once above, not at each import.
-          if (await fileProblem(lookup, ctx.root, prefix!, name!) !== undefined)
+          if (await fileProblem(lookup, ctx.root, prefix, name) !== undefined)
             continue
-          const at = `${file}:${lineAndColumn(code, found.index + found[0].length - found[2]!.length - 2)}`
-          const problem = await iconProblem(prefix!, name!, '', lookup)
+          const at = `${file}:${lineAndColumn(code, offset)}`
+          const problem = await iconProblem(prefix, name, '', lookup)
           if (problem !== undefined)
             ctx.error(`${at}: error: @prunellejs/icons: ${problem}`)
-          else if (!lookup.dirs.has(prefix!) && options.sets?.[prefix!] === undefined && !firstImport.has(prefix!))
-            firstImport.set(prefix!, at)
+          else if (!lookup.dirs.has(prefix) && options.sets?.[prefix] === undefined && !firstImport.has(prefix))
+            firstImport.set(prefix, at)
         }
       }
       const credited = new Set(options.credited ?? [])

@@ -608,6 +608,16 @@ describe('an icon or set that does not exist', () => {
     expect((await checkProject(root, { skipTypecheck: true })).errors.filter(error => error.includes('@prunellejs/icons'))).toEqual([])
   })
 
+  it('reports a missing icon at its real import, not at the same specifier in an earlier comment (#442)', async () => {
+    const root = linkedApp({
+      'src/routes/index.tsx': '// was: import a from \'~icons/demo/arow\'\nimport a from \'~icons/demo/arow\'\nexport default function Home() { return <main>{String(a)}</main> }\n',
+      'prunelle.config.ts': `import { icons } from '@prunellejs/icons/plugin'\nexport default { plugins: [icons({ sets: { demo: ${JSON.stringify(DEMO)} } })] }\n`,
+    })
+    const errors = (await checkProject(root, { skipTypecheck: true })).errors.filter(error => error.includes('@prunellejs/icons'))
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toStartWith('src/routes/index.tsx:2:15: error:')
+  })
+
   it('checks only real imports, not an import spelled in a string, a template or a comment (#3618)', async () => {
     const root = linkedApp({
       'src/snippets.ts': [

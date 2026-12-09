@@ -63,6 +63,9 @@
     "packages/plugin-icons": {
       "name": "@prunellejs/icons",
       "version": "0.11.3",
+      "dependencies": {
+        "oxc-parser": "^0.155.0",
+      },
       "peerDependencies": {
         "@iconify/json": "*",
         "prunelle": "^0.11.3",
