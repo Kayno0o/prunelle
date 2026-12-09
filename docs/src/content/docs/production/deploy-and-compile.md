@@ -62,7 +62,7 @@ With neither the access log nor a plugin listening through `api.onRequestEnd()`,
 
 **Tier: experimental.** It may break in any minor release until it has been hardened, and `prunelle check` says so in each app using it ([tiers](/docs/plugins/ecosystem#tiers)).
 
-`@prunellejs/otel` sends each request to an OpenTelemetry collector as a trace: a server span with its method, route template (`/reset/:token`, never the raw path, which can hold a token), status and request id, and one child span per phase (`middleware`, `load`, `render`, `stream`). It has no dependency and speaks OTLP/HTTP JSON, which Jaeger, Tempo, Honeycomb and the OpenTelemetry Collector accept:
+`@prunellejs/otel` sends each request to an OpenTelemetry collector as a trace: a server span with its method, route template (`/reset/:token`, never the raw path, which can hold a token), status and request id, and one child span per phase (`middleware`, `load`, `render`, `stream`). It has no dependency and speaks OTLP/HTTP JSON, gzipped and retried on a 429, a 5xx or a network failure, which Jaeger, Tempo, Honeycomb and the OpenTelemetry Collector accept:
 
 ```ts
 import { otel } from '@prunellejs/otel'
