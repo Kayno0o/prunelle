@@ -452,14 +452,17 @@ describe('client pruning strips server code and statements referencing it while 
     ), { numRuns: 80 })
   })
 
-  test('clientNeeds keeps interactive top-level statements (effect) and their dependencies while dropping server-only statements (#522)', () => {
+  test('clientNeeds keeps interactive and standalone-import top-level statements while dropping statements touching pruned server bindings (#522)', () => {
     const code = [
       'import { signal, effect } from "prunelle";',
       'import { syncTitle } from "./title";',
+      'import { registerPlugin } from "./chart-plugin";',
       'import { db } from "./db";',
+      'registerPlugin();',
       'const count = signal(0);',
       'effect(() => syncTitle(count.value));',
       'try { db.warm(); } catch {}',
+      'export const load = () => db.list();',
       'export function Widget() { return <button onClick={() => { count.value++; }}>{count.value}</button>; }',
       'export default function Page() { return <main><Widget /></main>; }',
     ].join('\n')
@@ -468,11 +471,13 @@ describe('client pruning strips server code and statements referencing it while 
 
     expect(keep.has('effect')).toBe(true)
     expect(keep.has('syncTitle')).toBe(true)
+    expect(keep.has('registerPlugin')).toBe(true)
     expect(keep.has('count')).toBe(true)
     expect(keep.has('db')).toBe(false)
 
     const pruned = pruneForClient(code, analysis.program, keep)
     expect(pruned).toContain('syncTitle')
+    expect(pruned).toContain('registerPlugin();')
     expect(pruned).toContain('effect(() => syncTitle(count.value));')
     expect(pruned).not.toContain('./db')
     expect(pruned).not.toContain('db.warm')
@@ -480,6 +485,7 @@ describe('client pruning strips server code and statements referencing it while 
     const envCode = [
       'import { db } from "./db";',
       'if (process.env.NODE_ENV === "production") db.warm();',
+      'export const load = () => db.list();',
       'export function Widget() { return <button onClick={() => {}}>{process.env.NODE_ENV}</button>; }',
       'export default function Page() { return <main><Widget /></main>; }',
     ].join('\n')
@@ -501,7 +507,7 @@ describe('client pruning strips server code and statements referencing it while 
           'import { db } from "./db";',
           ...(hasSideEffect ? ['import "./base.css";'] : []),
           'export { foo } from "./reexported";',
-          'export async function load() { const m = await import("./srv-only"); return readFileSync(m.p); }',
+          'export async function load() { const m = await import("./srv-only"); return [readFileSync(m.p), db.ready]; }',
           ...(hasServerTopStmtDyn ? ['if (db.ready) { void import("./srv-stmt-only"); }'] : []),
           `export function Island() { const c = signal(0); ${hasClientDyn ? 'const run = () => import("./cli-only");' : ''} return <button onClick={() => { c.value++; ${hasClientDyn ? 'void run();' : ''} }}>{c.value}</button>; }`,
         ].join('\n')

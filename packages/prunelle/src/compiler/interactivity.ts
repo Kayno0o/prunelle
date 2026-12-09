@@ -266,7 +266,7 @@ export function statementKeptBy(binding: Pick<BindingFacts, 'refs'>, kept: Reado
   return true
 }
 
-/** What the browser runs of a module for the islands `localNames`: those bindings, any interactive module-level code, every binding they reach, and module-level statements that reference no pruned binding. */
+/** What the browser runs of a module for the islands `localNames`: those bindings, any interactive module-level code, every binding they reach, and module-level statements that reference no pruned server binding. */
 export function clientReach(bindings: readonly BindingFacts[], localNames: readonly string[]): BindingFacts[] {
   const named = new Map<string, BindingFacts>()
   const roots: BindingFacts[] = []
@@ -299,8 +299,28 @@ export function clientReach(bindings: readonly BindingFacts[], localNames: reado
       keptNames.add(b.name)
     }
   }
+  // Names owned exclusively by pruned declarations (and imports those declarations read): module-level statements referencing them belong to the server copy, while statements using only kept or standalone imports (e.g. plugin registration) stay.
+  const serverOnlyNames = new Set<string>()
   for (const b of bindings) {
-    if (b.name === '' && !reached.has(b) && statementKeptBy(b, keptNames))
+    if (b.name === '' || keptNames.has(b.name))
+      continue
+    serverOnlyNames.add(b.name)
+    for (const ref of b.refs.keys()) {
+      if (!keptNames.has(ref))
+        serverOnlyNames.add(ref)
+    }
+  }
+  for (const b of bindings) {
+    if (b.name !== '' || reached.has(b))
+      continue
+    let touchesServerOnly = false
+    for (const ref of b.refs.keys()) {
+      if (serverOnlyNames.has(ref)) {
+        touchesServerOnly = true
+        break
+      }
+    }
+    if (!touchesServerOnly)
       reached.add(b)
   }
   return [...reached]
