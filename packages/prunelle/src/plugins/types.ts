@@ -361,6 +361,8 @@ export interface ServerRuntimeConfig {
   cors?: CorsConfig | undefined
   trustProxy?: boolean | number | undefined
   maxRequestBodySize?: number | undefined
+  /** `PUBLIC_*` variables an island reads as `process.env.PUBLIC_X` with their value at server start, not at build, so one build serves several deployments; `--static` has no server start and fixes them at export. */
+  publicEnv?: readonly string[] | undefined
   /** How plain page changes feel without client JS: view transitions between pages, Speculation Rules prefetch on hover, opt-in prerender. */
   navigation?: NavigationConfig | undefined
   /** Milliseconds a streamed `<Suspense>` boundary may take before it renders its error and the response ends (default 30000). */

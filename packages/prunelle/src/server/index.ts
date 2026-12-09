@@ -57,6 +57,7 @@ import { buildFastCachedPages, compileRouteTable, createCompiledRouteRenderer } 
 import { actionRoutePrefix, createAncestorMiddlewareLookup, fastPathname, inferRoutesServerPrefix, methodNotAllowed } from './routing'
 import { hasActionErrorCookie, isRead, serveHandlers } from './serve-handlers'
 import { buildSecurityHeaderEntries, isLoopbackHost, resolveHstsValue, resolveTrustProxy, verifyOrigin } from './security'
+import { warnMissingPublicEnv } from './public-env'
 import { createStreamTracker } from './stream'
 import { createBunWebSocketHandler, createUpgradeHandler } from './websocket'
 
@@ -313,7 +314,8 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   const hasCachedRoutes = manifest.routes.some(route => route.cache !== undefined)
   const routeCache = createRouteCache(config.routeCache, isDev || config.prerender === true || !hasCachedRoutes)
 
-  const files = createAssets({ assets, assetPrefix, isDev, compressEnabled, compressCache, nosniffHeader, securityRecord, withHsts })
+  warnMissingPublicEnv(config.publicEnv ?? [])
+  const files = createAssets({ assets, assetPrefix, isDev, compressEnabled, compressCache, nosniffHeader, securityRecord, withHsts, publicEnv: config.publicEnv })
   const { assetMap, publicMap, serveFile } = files
   files.registerPublicFiles(publicAssets, publicEtags)
 

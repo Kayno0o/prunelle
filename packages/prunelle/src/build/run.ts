@@ -94,6 +94,7 @@ interface BuildRun {
   assetPrefix: string
   site: string | undefined
   lang: string | undefined
+  publicEnv: readonly string[] | undefined
   /** Byte caps from `budget` in `prunelle.config.ts`, `--max-js` taking over `js`. */
   budget: { js: number | undefined, jsSource: string, firstLoad: number | undefined }
   defaultPort: number | undefined
@@ -154,7 +155,7 @@ export async function build(options: BuildOptions): Promise<BuildManifest> {
 
   const run: BuildRun = {
     options, root, plugins: resolvePlugins(options.plugins ?? fileConfig.plugins), routesDir, publicDir, finalOutDir, stageDir, outDir, stageSuffix, assetPrefix, site,
-    lang: options.lang ?? fileConfig.lang, budget, defaultPort: fileConfig.port, compliance: fileConfig.compliance,
+    lang: options.lang ?? fileConfig.lang, publicEnv: fileConfig.publicEnv, budget, defaultPort: fileConfig.port, compliance: fileConfig.compliance,
     consentMaxAge: fileConfig.consent?.maxAge, autoPrerender: options.autoPrerender ?? fileConfig.autoPrerender ?? false, minify: options.minify ?? true, isDev, precompress: options.precompress ?? (options.static === true ? true : !isDev), nodeEnv: effectiveNodeEnv, appCtx, publicFiles,
   }
   try {
@@ -372,7 +373,7 @@ async function runBuild(run: BuildRun, bundleModPromise: Promise<typeof import('
     .map(c => resolve(root, c))
     .filter(c => existsSync(c))
   const wantsAnalyze = wantsBundleAnalysis(run)
-  const env = { root, outDir, clientDir, serverDir, assetPrefix, lang: run.lang, minify: run.minify, isDev, splitServer: options.splitServer ?? isDev, nodeEnv: run.nodeEnv, analyze: wantsAnalyze, graph, cache: options.cache, plugins, actionsByFile, islands }
+  const env = { root, outDir, clientDir, serverDir, assetPrefix, lang: run.lang, publicEnv: run.publicEnv, isStatic, minify: run.minify, isDev, splitServer: options.splitServer ?? isDev, nodeEnv: run.nodeEnv, analyze: wantsAnalyze, graph, cache: options.cache, plugins, actionsByFile, islands }
 
   const routeEntryFiles = new Set([...specialFiles, ...pageFiles])
   const standaloneActionFiles = [...actionsByFile.keys()].filter(f => !routeEntryFiles.has(f))

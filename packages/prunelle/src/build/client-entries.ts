@@ -12,6 +12,7 @@ import { literalArrayConsts } from '../compiler/scope'
 import { filterMeaningfulChildren, isComponentTag, jsxTagName, unwrapTsExpr } from '../compiler/shared'
 import { matchJsxMapCall } from '../compiler/slots'
 import { isTsFile } from './files'
+import { readsDeclaredEnv } from './public-env'
 
 const LEADING_DOT_SLASH_RE = /^\.\//
 const NOT_NEWLINE_RE = /[^\n]/g
@@ -39,6 +40,8 @@ export interface ClientRuntimeFeatures {
   hasSelectorFn: boolean
   hasKeyShortcuts: boolean
   hasDynamicIslands: boolean
+  /** Some client file reads a variable `publicEnv` declares. */
+  hasPublicEnv: boolean
 }
 
 function isPlainStaticPropExpr(expr: Parameters<typeof unwrapTsExpr>[0]): boolean {
@@ -371,6 +374,11 @@ function withoutComments(file: string, src: string): string {
   }
 }
 
+function* sourcesOf(env: BundleEnv, files: Iterable<string>): Generator<string> {
+  for (const file of files)
+    yield env.graph.analyses.has(file) ? env.graph.source(file) : existsSync(file) ? readFileSync(file, 'utf8') : ''
+}
+
 /** Static client-bundle feature flags so `Bun.build({ define })` dead-code-eliminates unused reactivity/loader paths. */
 export function clientRuntimeFeatures(env: BundleEnv, pluginClientEntries: readonly string[], hasScriptProps: boolean): ClientRuntimeFeatures {
   const { files, hasExternalDep } = collectClientFiles(env, pluginClientEntries)
@@ -390,6 +398,7 @@ export function clientRuntimeFeatures(env: BundleEnv, pluginClientEntries: reado
     hasSelectorFn: fallback,
     hasKeyShortcuts: fallback,
     hasDynamicIslands: fallback,
+    hasPublicEnv: false,
   }
   for (const file of files) {
     const analysis = env.graph.analyses.get(file)
@@ -429,6 +438,7 @@ export function clientRuntimeFeatures(env: BundleEnv, pluginClientEntries: reado
     const { signalLocals, selectorLocals, prunelleNamespaces } = scanClientImportFeatures(analysis, src, flags)
     scanClientAstFeatures(analysis, src, signalLocals, selectorLocals, prunelleNamespaces, flags, !flags.hasLoopMulti && src.includes('.map('))
   }
+  flags.hasPublicEnv = readsDeclaredEnv(env.publicEnv, sourcesOf(env, files))
   if (!flags.hasKeyShortcuts) {
     for (const file of env.graph.analyses.keys()) {
       if (env.graph.source(file).includes('aria-keyshortcuts')) {
@@ -551,8 +561,8 @@ export interface ClientEntryFiles {
   regionEntryPath: string | undefined
 }
 
-export function writeClientEntries(env: BundleEnv, entriesDir: string, options: { pluginClientEntries: string[], hasRegions: boolean, hasClientOnlyHydrate: boolean, standaloneCss: string[] }): ClientEntryFiles {
-  const { pluginClientEntries, hasRegions, hasClientOnlyHydrate } = options
+export function writeClientEntries(env: BundleEnv, entriesDir: string, options: { pluginClientEntries: string[], hasRegions: boolean, hasClientOnlyHydrate: boolean, standaloneCss: string[], publicEnvUrl?: string | undefined }): ClientEntryFiles {
+  const { pluginClientEntries, hasRegions, hasClientOnlyHydrate, publicEnvUrl } = options
   const out: ClientEntryFiles = { entryPoints: [], files: {}, islandEntryToKey: new Map(), runtimeEntryPath: undefined, regionEntryPath: undefined }
   if (env.islands.targets.size > 0 || pluginClientEntries.length > 0) {
     const runtimeLines: string[] = []
@@ -581,7 +591,8 @@ export function writeClientEntries(env: BundleEnv, entriesDir: string, options: 
     const exportStmt = target.exportName === 'default'
       ? `export { default } from ${JSON.stringify(target.file)};\n`
       : `export { ${target.exportName} as default } from ${JSON.stringify(target.file)};\n`
-    out.files[entryPath] = exportStmt + domExports
+    // Imported first, so the global it sets exists before any island code runs.
+    out.files[entryPath] = (publicEnvUrl === undefined ? '' : `import ${JSON.stringify(publicEnvUrl)};\n`) + exportStmt + domExports
     out.entryPoints.push(entryPath)
     out.islandEntryToKey.set(entryPath, key)
   }

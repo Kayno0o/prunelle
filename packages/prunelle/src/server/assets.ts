@@ -8,6 +8,7 @@ import { existsSync, statSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import { isCompressibleType } from './compress'
 import { MIME } from './http'
+import { PUBLIC_ENV_FILE, publicEnvModule } from './public-env'
 import { createFileServer, servedFile } from './served-file'
 
 export type { ServedFile } from './served-file'
@@ -21,6 +22,8 @@ export interface AssetsOptions {
   nosniffHeader: Record<string, string>
   securityRecord: Record<string, string>
   withHsts: (res: Response, request: Request) => Response
+  /** The `publicEnv` variables, served at `<assetPrefix>/env.js` with the values the process holds now. */
+  publicEnv?: readonly string[] | undefined
 }
 
 export interface PrerenderedSources {
@@ -137,6 +140,18 @@ export function createAssets(options: AssetsOptions) {
       compressible: compressible(type),
       br: sidecar('br'),
       gz: sidecar('gz'),
+    }))
+  }
+
+  if (options.publicEnv !== undefined && options.publicEnv.length > 0) {
+    const text = publicEnvModule(options.publicEnv)
+    assetMap.set(`${assetPrefix}/${PUBLIC_ENV_FILE}`, servedFile({
+      key: `a:${assetPrefix}/${PUBLIC_ENV_FILE}`,
+      source: { text },
+      etag: `W/"${Bun.hash(text).toString(36)}"`,
+      // Not immutable: the name stays and the value follows the server's environment.
+      headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache', ...nosniffHeader },
+      compressible: false,
     }))
   }
 

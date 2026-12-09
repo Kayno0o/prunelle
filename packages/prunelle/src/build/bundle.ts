@@ -26,6 +26,7 @@ import { clientLeakError, islandKey } from './islands'
 import { pluginHookError } from './plugin-host'
 import { precompressFiles } from './precompress'
 import { graphUsesRegion } from './reach'
+import { PUBLIC_ENV_FILE, publicEnvDefines, publicEnvModule, writePublicEnvFile } from './public-env'
 import { PRUNELLE_SRC_ROOT, resolvePrunelleSpecifier } from './resolve'
 import { nameModuleState } from './seed-ids'
 
@@ -37,6 +38,9 @@ export interface BundleEnv {
   assetPrefix: string
   /** `lang` from the config, handed to plugin `bunPlugins` factories. */
   lang?: string | undefined
+  /** `publicEnv` from the config: the `PUBLIC_*` variables read from `env.js` at run time. */
+  publicEnv?: readonly string[] | undefined
+  isStatic?: boolean | undefined
   minify: boolean
   isDev: boolean
   /** Split the server bundle by route so `prunelle dev` can keep unchanged chunks loaded; single-entry builds isolate every reload/test cleanly. */
@@ -166,15 +170,6 @@ export interface ClientBuild {
 }
 
 
-function publicEnvDefines(): Record<string, string> {
-  const defines: Record<string, string> = {}
-  for (const [key, value] of Object.entries(process.env)) {
-    if (key.startsWith('PUBLIC_') && value !== undefined)
-      defines[`process.env.${key}`] = JSON.stringify(value)
-  }
-  return defines
-}
-
 
 function buildClientSignature(
   env: BundleEnv,
@@ -213,6 +208,7 @@ function buildClientSignature(
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([f, list]) => [f, list.map(a => `${a.exportName}=${a.url}`)]),
     envDefines: Object.entries(envDefines).sort(([a], [b]) => a.localeCompare(b)),
+    publicEnvModule: runtimeFeatures.hasPublicEnv ? publicEnvModule(env.publicEnv ?? []) : undefined,
     bunPlugins: env.plugins.filter(p => p.bunPlugins !== undefined).map(p => p.name),
     cssSources: env.plugins.some(p => p.affectsClientCss === true)
       ? [...env.graph.analyses.keys()].filter(f => !isInNodeModules(f)).sort()
@@ -250,7 +246,7 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[], preco
   const loaderFeatures = islandLoaderFeatures(env)
   const runtimeFeatures = clientRuntimeFeatures(env, pluginClientEntries, loaderFeatures.hasScriptProps)
 
-  const envDefines = publicEnvDefines()
+  const envDefines = publicEnvDefines(env.publicEnv)
   const clientSignature = cache !== undefined
     ? buildClientSignature(env, standaloneCss, pluginClientEntries, hasRegions, hasSpa, transforms.key, strategies, hasClientOnlyHydrate, loaderFeatures, runtimeFeatures, envDefines)
     : ''
@@ -261,7 +257,7 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[], preco
 
   // Bun hashes an entry's path into its chunk name, so the entries use one stable virtual path per app: a dev rebuild or a static stage keeps every unchanged chunk name without touching disk.
   const entriesDir = join(root, '.prunelle-cache/entries')
-  const { entryPoints, files: entryFiles, islandEntryToKey, runtimeEntryPath, regionEntryPath } = writeClientEntries(env, entriesDir, { pluginClientEntries, hasRegions, hasClientOnlyHydrate, standaloneCss })
+  const { entryPoints, files: entryFiles, islandEntryToKey, runtimeEntryPath, regionEntryPath } = writeClientEntries(env, entriesDir, { pluginClientEntries, hasRegions, hasClientOnlyHydrate, standaloneCss, publicEnvUrl: runtimeFeatures.hasPublicEnv ? `${env.assetPrefix}/${PUBLIC_ENV_FILE}` : undefined })
 
   const clientLeaks = new Set<string>()
   const inlinedEnvKey = (key: string): boolean => key === 'NODE_ENV' || `process.env.${key}` in envDefines
@@ -284,7 +280,7 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[], preco
     minify: env.minify,
     metafile: true,
     naming: '[name]-[hash].[ext]',
-    external: asides.external,
+    external: runtimeFeatures.hasPublicEnv ? [...asides.external, `${env.assetPrefix}/${PUBLIC_ENV_FILE}`] : asides.external,
     define: {
       ...asides.define,
       PRUNELLE_STRATEGIES: String(hasStrategies),
@@ -344,6 +340,8 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[], preco
   recordMetafileOutputs(result, metafile, env, islandEntryToKey, runtimeEntryPath, regionEntryPath, resolveMetaPath)
 
   recordClientFiles(result, clientResult.outputs, env, asides)
+  if (runtimeFeatures.hasPublicEnv)
+    result.assetFiles.push(writePublicEnvFile(env))
 
   if (cache !== undefined) {
     const affectsClientCss = env.plugins.some(p => p.affectsClientCss === true)

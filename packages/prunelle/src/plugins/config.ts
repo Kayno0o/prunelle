@@ -7,8 +7,9 @@ export function defineConfig(config: PrunelleConfig): PrunelleConfig {
 }
 
 // Typed as records so that a key added to the config types without being listed here fails the typecheck.
-const RUNTIME_KEYS: Record<keyof ServerRuntimeConfig, true> = { site: true, lang: true, assetPrefix: true, security: true, trustedOrigins: true, cors: true, trustProxy: true, maxRequestBodySize: true, navigation: true, streamTimeout: true, consent: true, compress: true, routeCache: true, store: true, healthCheck: true, onError: true, log: true, plugins: true }
+const RUNTIME_KEYS: Record<keyof ServerRuntimeConfig, true> = { site: true, lang: true, assetPrefix: true, security: true, trustedOrigins: true, cors: true, trustProxy: true, maxRequestBodySize: true, publicEnv: true, navigation: true, streamTimeout: true, consent: true, compress: true, routeCache: true, store: true, healthCheck: true, onError: true, log: true, plugins: true }
 const BUILD_KEYS: Record<Exclude<keyof PrunelleConfig, keyof ServerRuntimeConfig>, true> = { port: true, routesDir: true, outDir: true, publicDir: true, compliance: true, autoPrerender: true, budget: true }
+const PUBLIC_ENV_NAME = /^PUBLIC_\w+$/
 const BUILD_KEY_SET = new Set<string>(Object.keys(BUILD_KEYS))
 const RUNTIME_CONFIG_KEYS = Object.keys(RUNTIME_KEYS) as (keyof ServerRuntimeConfig)[]
 const CONFIG_KEYS = [...RUNTIME_CONFIG_KEYS, ...Object.keys(BUILD_KEYS)]
@@ -67,6 +68,9 @@ export function assertKnownConfigKeys(config: object): void {
     const near = closestName(key, CONFIG_KEYS)
     problems.push(near === undefined ? `"${key}" is not a prunelle.config.ts key: remove it (the keys are ${CONFIG_KEYS.join(', ')})` : `"${key}" is not a prunelle.config.ts key: did you mean "${near}"?`)
   }
+  const publicEnv: unknown = (config as { publicEnv?: unknown }).publicEnv
+  if (publicEnv !== undefined && !(Array.isArray(publicEnv) && publicEnv.every(name => typeof name === 'string' && PUBLIC_ENV_NAME.test(name))))
+    problems.push(`publicEnv in prunelle.config.ts lists ${Array.isArray(publicEnv) ? JSON.stringify(publicEnv.find(name => typeof name !== 'string' || !PUBLIC_ENV_NAME.test(name))) : String(publicEnv)}, which is not a PUBLIC_ variable name: give an array of names starting with PUBLIC_, so a reader of the code sees the value reaches the browser`)
   if (problems.length > 0)
     throw new Error(`prunelle: ${problems.join('\nprunelle: ')}`)
 }

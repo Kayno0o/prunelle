@@ -141,3 +141,13 @@ An island ships to the browser with every module it reaches. If any reachable mo
 Action files are the exception: the browser receives a tiny RPC stub instead of server code, and importing any non-action export from an action file inside an island fails the build.
 
 Client code may read `process.env.PUBLIC_*`, which Prunelle inlines at build time — never store secrets in `PUBLIC_*` variables.
+
+To build once and deploy to several places, declare the variables that differ in `prunelle.config.ts`:
+
+```ts
+export default defineConfig({ publicEnv: ['PUBLIC_SITE_NAME'] })
+```
+
+An island still reads `process.env.PUBLIC_SITE_NAME`, but the value is the one the server had when it started. The browser gets it from `/_pru/env.js` (under your `assetPrefix`), a script on your own origin that sets one global, so the content security policy needs no new hash and a page whose islands read no declared variable loads nothing more. A name that does not start with `PUBLIC_` throws, and one that is not set when the server starts logs a warning, since the island would read `undefined`.
+
+Two limits follow. `prunelle build --static` has no server start, so the export keeps the values the build saw and says so. A page you prerender keeps the build value in its HTML, while its island reads the new one after hydration: render such a page on request, or leave the variable out of `publicEnv`.
