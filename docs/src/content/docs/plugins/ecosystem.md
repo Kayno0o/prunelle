@@ -147,7 +147,7 @@ import { tailwind } from '@prunellejs/tailwind'
 tailwind({ css: 'src/app.css' })
 ```
 
-Without `bun-plugin-tailwind` or when the `css` entry file does not exist, the build warns and `prunelle check` fails. An installed `bun-plugin-tailwind` that throws while loading, or misses a dependency of its own, fails the build with its error.
+Without `bun-plugin-tailwind` or when the `css` entry file does not exist, both the build and `prunelle check` fail with the same message. An installed `bun-plugin-tailwind` that throws while loading, or misses a dependency of its own, fails the build with its error.
 
 ## Core `<Region>` & `@prunellejs/spa`
 

@@ -18,12 +18,12 @@ export interface TailwindPluginOptions {
   bunPlugin?: BunPlugin | undefined
 }
 
-const MISSING_PLUGIN_MESSAGE = '@prunellejs/tailwind: "bun-plugin-tailwind" could not be resolved; CSS will not be processed by Tailwind. Install it with `bun add -d bun-plugin-tailwind` or pass tailwind({ bunPlugin }).'
+const MISSING_PLUGIN_MESSAGE = 'prunelle: @prunellejs/tailwind: "bun-plugin-tailwind" could not be resolved; CSS will not be processed by Tailwind. Install it with `bun add -d bun-plugin-tailwind` or pass tailwind({ bunPlugin }).'
 const MISSING_MODULE_CODES = new Set(['MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND'])
 const MISSING_TAILWIND_MSG_RE = /Cannot find (?:module|package) ['"]bun-plugin-tailwind['"]/
 
 function missingCssMessage(cssEntry: string): string {
-  return `@prunellejs/tailwind: CSS entry "${cssEntry}" does not exist; no Tailwind CSS will be generated. Create "${cssEntry}" with \`@import "tailwindcss";\` or pass tailwind({ css: '...' }).`
+  return `prunelle: @prunellejs/tailwind: CSS entry "${cssEntry}" does not exist; no Tailwind CSS will be generated. Create "${cssEntry}" with \`@import "tailwindcss";\` or pass tailwind({ css: '...' }).`
 }
 
 function loadDefaultTailwindPlugin(root: string): BunPlugin | undefined {
@@ -59,8 +59,15 @@ function isMissingTailwindPlugin(err: unknown): boolean {
 
 export function tailwind(options: TailwindPluginOptions = {}): PrunellePlugin {
   const cssEntry = options.css ?? 'src/app.css'
-  let warnedMissing = false
-  let warnedMissingCss = false
+
+  function problems(root: string): string[] {
+    const found: string[] = []
+    if (options.bunPlugin === undefined && loadDefaultTailwindPlugin(root) === undefined)
+      found.push(MISSING_PLUGIN_MESSAGE)
+    if (!existsSync(resolve(root, cssEntry)))
+      found.push(missingCssMessage(cssEntry))
+    return found
+  }
 
   return definePlugin({
     name: '@prunellejs/tailwind',
@@ -68,31 +75,19 @@ export function tailwind(options: TailwindPluginOptions = {}): PrunellePlugin {
     css: [cssEntry],
     affectsClientCss: true,
     build(ctx) {
-      if (!existsSync(resolve(ctx.root, cssEntry)) && !warnedMissingCss) {
-        warnedMissingCss = true
-        console.warn(missingCssMessage(cssEntry))
-      }
+      const [first] = problems(ctx.root)
+      if (first !== undefined)
+        throw new Error(first)
       if (ctx.inject(UI_LAYER_SERVICE) === true)
         ctx.addHead(UI_LAYER_ORDER_TAG)
     },
     bunPlugins: options.bunPlugin !== undefined
       ? [options.bunPlugin]
-      : ({ root }) => {
-          const auto = loadDefaultTailwindPlugin(root)
-          if (auto === undefined) {
-            if (!warnedMissing) {
-              warnedMissing = true
-              console.warn(MISSING_PLUGIN_MESSAGE)
-            }
-            return []
-          }
-          return [auto]
-        },
+      // A missing plugin is reported by build() and check(), not here.
+      : ({ root }) => [loadDefaultTailwindPlugin(root)].filter(plugin => plugin !== undefined),
     check(ctx) {
-      if (options.bunPlugin === undefined && loadDefaultTailwindPlugin(ctx.root) === undefined)
-        ctx.error(MISSING_PLUGIN_MESSAGE)
-      if (!existsSync(resolve(ctx.root, cssEntry)))
-        ctx.error(missingCssMessage(cssEntry))
+      for (const message of problems(ctx.root))
+        ctx.error(message)
     },
   })
 }

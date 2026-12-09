@@ -262,7 +262,7 @@ export default function Home() {
     }
   })
 
-  test('@prunellejs/tailwind without bun-plugin-tailwind warns once at startup and fails prunelle check', async () => {
+  test('@prunellejs/tailwind without bun-plugin-tailwind fails the build and prunelle check', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'prunelle-3553-tw-'))
     const warnings: string[] = []
     const origWarn = console.warn
@@ -277,9 +277,7 @@ export default { plugins: [tailwind()] }
 
       console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(' ')) }
 
-      const plugin = tailwind()
-      await build({ root: dir, plugins: [plugin] })
-      expect(warnings.filter(w => w.includes('bun-plugin-tailwind')).length).toBe(1)
+      await expect(build({ root: dir, plugins: [tailwind()] })).rejects.toThrow(/prunelle: @prunellejs\/tailwind: "bun-plugin-tailwind" could not be resolved.*bun add -d bun-plugin-tailwind/)
 
       const check = await checkProject(dir, { skipTypecheck: true })
       expect(check.ok).toBe(false)
@@ -327,7 +325,7 @@ describe('#224 @prunellejs/tailwind reports a broken bun-plugin-tailwind', () =>
     }
   })
 
-  test('#386 fails prunelle check and warns once at build when the CSS entry file does not exist', async () => {
+  test('#386 fails prunelle check and the build when the CSS entry file does not exist', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'prunelle-tw-missing-css-'))
     const warnings: string[] = []
     const origWarn = console.warn
@@ -341,9 +339,8 @@ export default { plugins: [tailwind({ css: 'src/missing.css', bunPlugin: { name:
       console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(' ')) }
 
       const plugin = tailwind({ css: 'src/missing.css', bunPlugin: { name: 'noop-tw', setup() {} } })
-      await build({ root: dir, plugins: [plugin] })
-      await build({ root: dir, plugins: [plugin] })
-      expect(warnings.filter(w => w.includes('src/missing.css'))).toHaveLength(1)
+      await expect(build({ root: dir, plugins: [plugin] })).rejects.toThrow(/prunelle: @prunellejs\/tailwind: CSS entry "src\/missing\.css" does not exist.*@import "tailwindcss"/)
+      expect(warnings).toEqual([])
 
       const check = await checkProject(dir, { skipTypecheck: true })
       expect(check.ok).toBe(false)

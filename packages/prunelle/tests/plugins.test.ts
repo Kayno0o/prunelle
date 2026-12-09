@@ -101,7 +101,7 @@ describe('PrunellePlugin API (tailwind + i18n + spa + custom transform)', () => 
     })
 
     const plugins = [
-      tailwind({ css: 'src/app.css' }),
+      tailwind({ css: 'src/app.css', bunPlugin: { name: 'noop-tw', setup() {} } }),
       i18n({
         locales: ['en', 'fr'],
         defaultLocale: 'en',

@@ -92,7 +92,7 @@ export default function About({ locals }: { locals: Record<string, unknown> }) {
     })
 
     const plugins = [
-      tailwind({ css: 'src/app.css' }),
+      tailwind({ css: 'src/app.css', bunPlugin: { name: 'noop-tw', setup() {} } }),
       i18n({
         locales: ['en', 'fr'],
         defaultLocale: 'en',
