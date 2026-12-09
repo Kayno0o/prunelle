@@ -33,6 +33,23 @@ for (const [label, makeStore] of storeKinds) {
     }
   })
 
+  test(`#472 ${label}: the device a notice names is capped and stripped of control characters`, async () => {
+    const { mails, signIn, close } = await securityApp(minimalApp(), makeStore)
+    try {
+      await signIn('alice@example.com', 'Agent/1')
+      await signIn('alice@example.com', `Agent/2\u0007${'x'.repeat(500)}`)
+      const [sent] = await settled(() => mails, 1)
+      expect(sent!.kind).toBe('new-signin')
+      expect(sent!.event?.userAgent).toBe(`Agent/2${'x'.repeat(193)}`)
+      expect(sent!.text).toContain(`Agent/2${'x'.repeat(193)}`)
+      expect(sent!.text).not.toContain('\u0007')
+      expect(sent!.text).not.toContain('x'.repeat(194))
+    }
+    finally {
+      await close()
+    }
+  })
+
   test(`#472 ${label}: a changed password and an added or removed factor each mail the owner with their own kind`, async () => {
     const { app, mails, signIn, close } = await securityApp(minimalApp(), makeStore, { totp: true })
     try {

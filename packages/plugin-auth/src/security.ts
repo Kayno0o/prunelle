@@ -30,6 +30,15 @@ const DAY_MS = 86_400_000
 // Past this many earlier sign-ins the log no longer tells a new device from an old one, so the oldest are not looked at.
 const DEVICE_HISTORY = 200
 
+const USER_AGENT_MAX = 200
+const CONTROL_CHARACTERS = /[\u0000-\u001F\u007F-\u009F]/g
+
+// The client chooses its User-Agent, and it reaches a mail body and the log: control characters go and the length is capped.
+function cleanUserAgent(raw: string | null): string | undefined {
+  const cleaned = raw?.replace(CONTROL_CHARACTERS, '').slice(0, USER_AGENT_MAX)
+  return cleaned === undefined || cleaned === '' ? undefined : cleaned
+}
+
 const NOTICE_OF: Partial<Record<AuthEventKind, SecurityNoticeKind>> = {
   'password.changed': 'password-changed',
   'email.changed': 'email-changed',
@@ -91,7 +100,7 @@ export function createSecurity<TUser extends AuthUser>(deps: SecurityDeps<TUser>
     if (ctx === undefined)
       return {}
     const ip = formatSessionIp(resolveClientIp(ctx, deps.getTrustProxy()), options.storeIp ?? 'truncate')
-    const userAgent = options.storeUserAgent !== false ?ctx.request.headers.get('user-agent') ?? undefined : undefined
+    const userAgent = options.storeUserAgent !== false ? cleanUserAgent(ctx.request.headers.get('user-agent')) : undefined
     return { ...ip !== undefined ? { ip } : {}, ...userAgent !== undefined ? { userAgent } : {} }
   }
 
