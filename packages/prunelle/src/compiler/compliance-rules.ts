@@ -16,6 +16,7 @@ export type ComplianceRule =
   | 'rgesn/large-public-file'
   | 'rgesn/declaration'
   | 'rgesn/island-by-value'
+  | 'rgesn/island-schema-weight'
   | 'rgpd/third-party-url'
   | 'rgpd/consent-retention'
   | 'rgpd/consent-preferences'
@@ -52,6 +53,7 @@ export const COMPLIANCE_RULES = new Set<ComplianceRule>([
   'rgesn/large-public-file',
   'rgesn/declaration',
   'rgesn/island-by-value',
+  'rgesn/island-schema-weight',
   'rgpd/third-party-url',
   'rgpd/consent-retention',
   'rgpd/consent-preferences',

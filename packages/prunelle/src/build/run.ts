@@ -23,6 +23,7 @@ import { assertSafeOutDir, fileSize, isHiddenPublicPath, isInNodeModules, normal
 import { ModuleGraph } from './graph'
 import { isInside } from './is-inside'
 import { formatIslandValueWarnings } from './island-promote'
+import { formatIslandSchemaWarnings } from './island-validation-weight'
 import { planIslands } from './islands'
 import { assertOwnOutDir, processSuffix, removeDeadProcessDirs, removeStaleStages, stageDirFor, swapStage } from './output'
 import { createPluginHost, createPublicFiles } from './plugin-host'
@@ -474,6 +475,8 @@ async function runBuild(run: BuildRun, bundleModPromise: Promise<typeof import('
   emitBuildWarnings(run, graph, allRouteFiles, islands.promotedWarnings)
   if (!isDev) {
     for (const warning of formatIslandValueWarnings(islands.valueUses, root, graph, f => graph.source(f), run.compliance))
+      console.warn(warning)
+    for (const warning of formatIslandSchemaWarnings(graph, islands, f => graph.source(f), run.compliance, { metafile: client.metafile, clientDir, assetPrefix, islandChunks: client.islandChunks }))
       console.warn(warning)
   }
   if (existsSync(join(root, 'tsconfig.json')))

@@ -9,6 +9,7 @@ import { basename, join, relative, resolve } from 'node:path'
 import { isInNodeModules, isNotSourceDir, isTsFile, relPosix, walkFiles, walkRoutes } from '../build/files'
 import { ModuleGraph } from '../build/graph'
 import { formatIslandValueWarnings } from '../build/island-promote'
+import { formatIslandSchemaWarnings } from '../build/island-validation-weight'
 import { nodeEnvWarning, renderProblems, serverNodeEnvReads } from '../build/render-rules'
 import { analyzeIslands } from '../build/islands'
 import { ancestorFiles, discoverRouteMatchers, fileToRoutePath, hasRouteHandlerExport, missingPathsProblem, normalizeRoutePattern, routeExportProblemLocation, routeFileProblem, SPECIAL_ROUTE_FILES } from '../build/routes'
@@ -347,6 +348,7 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
   for (const issue of islands.issues)
     errors.push(formatIslandIssue(issue, root, sources))
   warnings.push(...formatIslandValueWarnings(islands.valueUses, root, graph, f => sourceOf(f, sources), compliance))
+  warnings.push(...formatIslandSchemaWarnings(graph, islands, f => sourceOf(f, sources), compliance))
   for (const { file, warning } of islands.promotedWarnings) {
     if (shouldEmitWarning(warning, compliance, site))
       warnings.push(formatDiagnostic(locOf(root, file, sources, warning.start), warning.message.replaceAll(file, relPosix(root, file)), 'warning'))
