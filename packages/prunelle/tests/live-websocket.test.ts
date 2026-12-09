@@ -329,7 +329,11 @@ describe('WebSocket core, @prunellejs/live WebSocket rooms, and prunelle/test (#
       await Bun.sleep(50)
       roomA.publish('default', { n: 99 }, 'tick', '99')
       expect(await reconnected.nextJson()).toEqual([{ n: 99 }, 'tick', '99'])
-      expect(await remote.nextJson()).toEqual([{ n: 99 }, 'tick', '99'])
+      // roomB subscribed to the store when appB started, before 1 to 6 were published, so it relays them too: depending on its poll they reach `remote` before or after it connects, but always in order and once.
+      const seen: number[] = []
+      while (seen.at(-1) !== 99)
+        seen.push(((await remote.nextJson()) as [{ n: number }])[0].n)
+      expect([1, 2, 3, 4, 5, 6, 99].slice(-seen.length)).toEqual(seen)
     }
     finally {
       rmSync(dir, { recursive: true, force: true })
