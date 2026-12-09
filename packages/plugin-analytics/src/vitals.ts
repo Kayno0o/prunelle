@@ -36,12 +36,12 @@ const MAX_VITALS_PER_BEACON = VALID_VITAL_NAMES.size
 export function buildWebVitalsScript(endpoint: string = DEFAULT_VITALS_ENDPOINT, sampleRate = 1): string {
   const ep = JSON.stringify(endpoint)
   return `(()=>{if(typeof PerformanceObserver>"t"${sampleRate < 1 ? `||Math.random()>=${sampleRate}` : ''})return;`
-    + `let e=${ep},j="application/json",s={},q=[],l=-1,D=0,c=0,w=0,a=0,b=0,u,k,m={},R=performance,h=addEventListener,`
-    + `p=(n,v,g,P)=>{!s[n]&&v>=0&&(s[n]=1,q.push({name:n,value:+v.toFixed(3),rating:v<=g?"good":v<=P?"needs-improvement":"poor",path:location.pathname}))},`
+    + `let e=${ep},j="application/json",s={},q=[],l=-1,D=0,c=0,w=0,a=0,b=0,u,k,m={},R=performance,h=addEventListener,r=location.pathname,`
+    + `p=(n,v,g,P)=>{!s[n]&&v>=0&&(s[n]=1,q.push({name:n,value:+v.toFixed(3),rating:v<=g?"good":v<=P?"needs-improvement":"poor",path:r}))},`
     + `o=(y,f,x)=>{try{let z=new PerformanceObserver(g=>g.getEntries().map(f));return z.observe({type:y,buffered:!0,...x}),z}catch{}},`
     + `O=o("largest-contentful-paint",i=>D||(l=i.startTime)),`
     + `L=()=>{D||(D=1,O?.takeRecords?.()?.map(i=>l=i.startTime),O?.disconnect?.())},`
-    + `f=()=>{L();p("LCP",l,2500,4e3);p("CLS",c,.1,.25);let v=Object.values(m).sort((x,y)=>y-x),n=v.length;n&&(k=R.interactionCount,k=(k>n?k:n)/50|0,p("INP",v[k<n?k:n-1],200,500));`
+    + `f=()=>{L();p("LCP",l,2500,4e3);c&&p("CLS",c,.1,.25);let v=Object.values(m).sort((x,y)=>y-x),n=v.length;n&&(k=R.interactionCount,k=(k>n?k:n)/50|0,p("INP",v[k<n?k:n-1],200,500));`
     + `if(q.length){let d=JSON.stringify(q);q=[];try{if(navigator.sendBeacon?.(e,new Blob([d],{type:j})))return}catch{}`
     + `fetch(e,{method:"POST",headers:{"content-type":j},body:d,keepalive:!0}).catch(o)}};`
     + `p("TTFB",R.getEntriesByType?.("navigation")[0]?.responseStart,800,1800);`

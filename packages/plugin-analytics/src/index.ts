@@ -458,9 +458,12 @@ export function analytics(options: AnalyticsOptions): PrunellePlugin {
       if (webVitals === undefined)
         return
       if (cfg.consentCategory !== undefined) {
+        // `vitals.js` is answered by the server according to consent, so an export without a server has nothing to serve and no consent to read: no tag.
+        if (ctx.isStatic)
+          return
         const tag = `<script defer src="${escAttr(`${webVitals.endpoint}.js`)}"></script>`
         for (const route of ctx.routes) {
-          if (ctx.isStatic || route.prerender === true || route.cache !== undefined)
+          if (route.prerender === true || route.cache !== undefined)
             ctx.addRouteHead(route.path, tag)
         }
         return

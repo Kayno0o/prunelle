@@ -435,7 +435,7 @@ describe('#388 non-blocking event & vitals handlers', () => {
 })
 
 describe('#388 Umami url, prerender document.referrer, Web Vitals accuracy & dynamic consent tag', () => {
-  test('Umami sends item.url (not item.path) so includeQueryParams works for pageviews and events', async () => {
+  test('Umami sends the path with its allowed query, not the absolute URL, for pageviews and events', async () => {
     const sent: Array<Record<string, unknown>> = []
     const app = await testApp({
       root: makeApp('prunelle-analytics-388-umami-'),
@@ -462,8 +462,8 @@ describe('#388 Umami url, prerender document.referrer, Web Vitals accuracy & dyn
       })
 
       expect(sent).toHaveLength(2)
-      expect((sent[0]!.payload as Record<string, unknown>).url).toBe('https://example.com/?utm_source=newsletter&utm_campaign=launch')
-      expect((sent[1]!.payload as Record<string, unknown>).url).toBe('https://example.com/about?utm_source=blog')
+      expect((sent[0]!.payload as Record<string, unknown>).url).toBe('/?utm_source=newsletter&utm_campaign=launch')
+      expect((sent[1]!.payload as Record<string, unknown>).url).toBe('/about?utm_source=blog')
     }
     finally {
       await app.app.dispose?.()
@@ -762,5 +762,28 @@ describe('#388 Umami url, prerender document.referrer, Web Vitals accuracy & dyn
     finally {
       await app.app.dispose?.()
     }
+  })
+})
+
+describe('#443 vitals tag in a static export', () => {
+  type BuildCtx = Parameters<NonNullable<ReturnType<typeof analytics>['build']>>[0]
+
+  async function tagsAdded(isStatic: boolean): Promise<string[]> {
+    const tags: string[] = []
+    const ctx = {
+      isStatic,
+      site: undefined,
+      routes: [{ path: '/about', prerender: true }],
+      addRouteHead: (_path: string, tag: string) => tags.push(tag),
+      addHead: (tag: string) => tags.push(tag),
+      emitAsset: () => '/x.js',
+    } as unknown as BuildCtx
+    await analytics({ provider: custom({ requiresConsent: true, sendPageview() {} }), webVitals: true }).build?.(ctx)
+    return tags
+  }
+
+  test('a consent-gated tag pointing at the server-answered vitals.js is not injected when there is no server', async () => {
+    expect(await tagsAdded(false)).toEqual(['<script defer src="/_pru/analytics/vitals.js"></script>'])
+    expect(await tagsAdded(true)).toEqual([])
   })
 })

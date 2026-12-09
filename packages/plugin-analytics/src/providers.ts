@@ -134,10 +134,19 @@ export function plausible(options: PlausibleOptions): AnalyticsProvider {
   }
 }
 
+/** Umami reads `payload.url` as a path with its query, not an absolute URL. */
+function umamiUrl(url: string): string {
+  if (!URL.canParse(url))
+    return url
+  const { pathname, search } = new URL(url)
+  return pathname + search
+}
+
 /**
  * Umami Collect API provider (`POST <host>/api/send`).
  * Self-hosted Umami without `sendIp: true` uses daily-rotating hashes and zero cookies.
  */
+
 export function umami(options: UmamiOptions): AnalyticsProvider {
   const websiteId = assertNonEmpty(options.websiteId, 'umami() websiteId')
   const host = stripTrailingSlash(assertNonEmpty(options.host, 'umami() host'))
@@ -159,7 +168,7 @@ export function umami(options: UmamiOptions): AnalyticsProvider {
     const payload: Record<string, unknown> = {
       website: websiteId,
       hostname: item.hostname,
-      url: item.url,
+      url: umamiUrl(item.url),
       referrer: item.referrer ?? '',
       language: item.language ?? '',
       id: item.visitorId,

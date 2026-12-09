@@ -240,14 +240,14 @@ describe('@prunellejs/analytics server-side page views & providers (#11)', () =>
     expect(pvBody.type).toBe('event')
     expect(pvBody.payload.website).toBe('site-uuid-123')
     expect(pvBody.payload.hostname).toBe('example.com')
-    expect(pvBody.payload.url).toBe('https://example.com/')
+    expect(pvBody.payload.url).toBe('/')
     expect(pvBody.payload.language).toBe('fr-FR')
     expect(pvBody.payload.id).toMatch(/^[0-9a-f]{64}$/)
 
     const evCall = transport.calls[1]!
     const evBody = JSON.parse(evCall.body) as { type: string, payload: Record<string, unknown> }
     expect(evBody.payload.name).toBe('cta_click')
-    expect(evBody.payload.url).toBe('https://example.com/pricing')
+    expect(evBody.payload.url).toBe('/pricing')
     expect(evBody.payload.data).toEqual({ tier: 'pro', seats: 5 })
 
     await app.app.dispose?.()
