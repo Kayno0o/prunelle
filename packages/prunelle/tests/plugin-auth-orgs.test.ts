@@ -10,7 +10,7 @@ import { makeRequestContext } from '../src/server/http'
 import { testApp } from '../src/test/index'
 
 const { makeApp, minimalApp } = useTempFixtures('prunelle-auth-orgs-')
-afterAll(dropIsolatedPostgres)
+afterAll(dropIsolatedPostgres, 30_000)
 
 function extractCookie(res: Response, name: string): string | undefined {
   for (const h of res.headers.getSetCookie()) {

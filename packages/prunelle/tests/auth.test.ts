@@ -15,7 +15,7 @@ import { createMailer } from '../../plugin-mail/src/index'
 import { testApp } from '../src/test/index'
 
 const { makeTemp, makeApp, minimalApp } = useTempFixtures('prunelle-auth-')
-afterAll(dropIsolatedPostgres)
+afterAll(dropIsolatedPostgres, 30_000)
 
 // Whether `run` fails, as a store that answers synchronously throws and one that answers asynchronously rejects.
 async function throws(run: () => unknown): Promise<boolean> {

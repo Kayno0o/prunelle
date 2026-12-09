@@ -7,7 +7,7 @@ import { dropIsolatedPostgres, postgresAuthStores } from './helpers/postgres-aut
 import { testApp } from '../src/test/index'
 
 const { makeTemp, minimalApp } = useTempFixtures('prunelle-auth-totp-')
-afterAll(dropIsolatedPostgres)
+afterAll(dropIsolatedPostgres, 30_000)
 
 function extractCookie(res: Response, name: string): string | undefined {
   for (const h of res.headers.getSetCookie()) {

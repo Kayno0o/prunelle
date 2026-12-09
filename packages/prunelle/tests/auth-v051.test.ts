@@ -8,7 +8,7 @@ import { dropIsolatedPostgres, postgresAuthStores } from './helpers/postgres-aut
 import { testApp } from '../src/test/index'
 
 const { minimalApp } = useTempFixtures('prunelle-auth-v051-')
-afterAll(dropIsolatedPostgres)
+afterAll(dropIsolatedPostgres, 30_000)
 
 describe('@prunellejs/auth v0.5.1 security & session fixes (#57)', () => {
   describe('1. Password signup squatting & pre-hijacking', () => {
