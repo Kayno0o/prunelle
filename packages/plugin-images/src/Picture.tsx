@@ -20,10 +20,8 @@ export interface PictureProps {
 }
 
 function runtimeConfig(src: string): RuntimeImageConfig {
-  const app = getAppContext()
-  const config = app?.inject(RUNTIME_IMAGE_CONFIG_SERVICE)
-  if (app !== undefined)
-    noteRuntimeSrc(app.outDir, src)
+  const config = getAppContext()?.inject(RUNTIME_IMAGE_CONFIG_SERVICE)
+  noteRuntimeSrc(src)
   if (config === undefined)
     throw new Error(`@prunellejs/images: <Picture src="${src}"> resizes an image given by URL through the images() plugin: add images() to the plugins of prunelle.config.ts.`)
   const remote = !src.startsWith('/') || src.startsWith('//')

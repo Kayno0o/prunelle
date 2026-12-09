@@ -6,7 +6,7 @@ import type { CheckPluginContext, PrunellePlugin } from 'prunelle/config'
 import type { ShareCardDefaults } from './card'
 import type { ImageAsset } from './helpers'
 import type { CachedImageMeta, VariantPipelineConfig } from './pipeline'
-import type { RuntimeImageStore } from './runtime'
+import type { BuildPhase, RuntimeImageStore } from './runtime'
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, extname, join, relative, resolve } from 'node:path'
 import { CONTENT_IMAGE_RESOLVER_SERVICE, definePlugin, isInside } from 'prunelle/config'
@@ -30,19 +30,17 @@ import {
   writeFileAtomic,
 } from './pipeline'
 import {
+  activeBuildPhase,
+  BUILD_PHASE_SERVICE,
   computeEtag,
   createRuntimeImageStore,
   encodeVariantToBytesAsync,
-  enterBuildPhase,
   flushBuildPhase,
   hasMagick,
-  isBuildPhase,
-  leaveBuildPhase,
   mimeForImageExt,
-  queueBuildTask,
   registerRuntimeImageMiddleware,
   RUNTIME_IMAGE_STORE_SERVICE,
-  takeRuntimeSrcs,
+  startBuildPhase,
 } from './runtime'
 
 export { CONTENT_IMAGE_RESOLVER_SERVICE }
@@ -87,9 +85,11 @@ function walkPublicImages(dir: string, out: string[] = []): string[] {
 
 // Files in publicDir are served as they are, so a photo there hands its GPS position and camera serial to every visitor.
 // Waits for the encodes the prerender queued, and names the `<Picture src>` URLs a `--static` export leaves without an image.
-async function flushBuildTasks(outDir: string, isStatic: boolean): Promise<void> {
-  const srcs = takeRuntimeSrcs(outDir)
-  await flushBuildPhase(outDir)
+async function flushBuildTasks(phase: BuildPhase | undefined, isStatic: boolean): Promise<void> {
+  if (phase === undefined)
+    return
+  await flushBuildPhase(phase)
+  const srcs = [...phase.runtimeSrcs]
   if (isStatic && srcs.length > 0)
     console.warn(`@prunellejs/images: ${srcs.map(src => `<Picture src="${src}">`).join(', ')} point${srcs.length === 1 ? 's' : ''} at /_img, which a --static export does not serve and so shows no image: import the image from src/ so the build optimizes it, or deploy the server build.`)
 }
@@ -259,7 +259,7 @@ export function images(options: ImagesPluginOptions = {}): PrunellePlugin {
       }]
     },
     build(ctx) {
-      enterBuildPhase(ctx.outDir)
+      ctx.provide(BUILD_PHASE_SERVICE, startBuildPhase())
       const publicDir = join(ctx.outDir, 'public')
       const cacheDir = resolve(ctx.root, cacheDirRel)
       const cardWithSite: ShareCardDefaults | undefined = options.card !== undefined || ctx.site !== undefined
@@ -297,7 +297,7 @@ export function images(options: ImagesPluginOptions = {}): PrunellePlugin {
       activeCacheFiles.clear()
     },
     async afterPrerender(ctx) {
-      await flushBuildTasks(ctx.outDir, ctx.isStatic)
+      await flushBuildTasks(ctx.inject(BUILD_PHASE_SERVICE), ctx.isStatic)
       ctx.setData(knownImages(ctx.publicFiles))
       // Only a build that rendered pages registered the cards and variants it uses: without one the runtime still reads those cache files.
       if (pruneCache && lastCacheRoot !== undefined && ctx.routes.some(route => Object.keys(route.prerendered ?? {}).length > 0))
@@ -312,10 +312,6 @@ export function images(options: ImagesPluginOptions = {}): PrunellePlugin {
       registerRuntimeImageMiddleware(api, runtimeStore)
       const variants = { cacheDir, widths: persisted?.widths ?? widths, formats: persisted?.formats ?? formats, quality: persisted?.quality ?? quality, avifQuality: persisted?.avifQuality ?? avifQuality }
       registerRuntimeImages(api, { ...variants, remote: options.remote ?? [], maxBytes: options.runtimeCacheBytes ?? DEFAULT_RUNTIME_CACHE_BYTES })
-      api.onShutdown(() => {
-        if (isBuildPhase(api.outDir))
-          leaveBuildPhase(api.outDir)
-      })
       api.provide(SHARE_CARD_CONFIG_SERVICE, {
         ...(api.site !== undefined ? { site: api.site } : {}),
         ...(persisted?.card ?? options.card),
@@ -410,11 +406,11 @@ export function optimizeImageFile(absPath: string, options: OptimizeImageFileOpt
 
   const { hash, stem, rawFileName } = computeImageKey(absPath, rawBytes, pipelineCfg)
   const cacheRoot = resolve(options.cacheDir ?? '.prunelle-cache/images')
-  const inBuild = appCtx !== undefined && isBuildPhase(appCtx.outDir)
+  const buildPhase = activeBuildPhase()
 
   // Runtime server mode (including --compile): never write to dist/public or block on Bun.spawnSync.
   const runtimeStore = options.outPublicDir === undefined ? appCtx?.inject(RUNTIME_IMAGE_STORE_SERVICE) : undefined
-  if (runtimeStore !== undefined && !inBuild) {
+  if (runtimeStore !== undefined && buildPhase === undefined) {
     if (isRawOnly) {
       runtimeStore.setStatic(`/img/${rawFileName}`, rawBytes, mimeForImageExt(ext))
       return { src: `/img/${rawFileName}`, width: dims.width, height: dims.height }
@@ -443,7 +439,7 @@ export function optimizeImageFile(absPath: string, options: OptimizeImageFileOpt
     })
   }
 
-  if (!inBuild)
+  if (buildPhase === undefined)
     return emitRaw()
 
   // Build / prerender mode: queue non-blocking async Bun.spawn encoding and flush in afterPrerender().
@@ -453,7 +449,7 @@ export function optimizeImageFile(absPath: string, options: OptimizeImageFileOpt
     height: dims.height,
     files: jobs.map(j => ({ rel: `img/${j.fileName}`, width: j.width, format: j.format })),
   }
-  queueBuildTask(appCtx.outDir, (async () => {
+  buildPhase.tasks.push((async () => {
     mkdirSync(cacheRoot, { recursive: true })
     mkdirSync(imgOutDir, { recursive: true })
     const encoded = await encodeVariants(absPath, jobs)
@@ -468,7 +464,7 @@ export function optimizeImageFile(absPath: string, options: OptimizeImageFileOpt
     writeFileAtomic(metaPath, JSON.stringify({ width: dims.width, height: dims.height, files }))
   })())
   return assembleImageAsset(plannedMeta, cacheRoot, 'md-', '', (_rel, fileName) => {
-    appCtx.registerPublicFile(`img/${fileName}`)
+    appCtx?.registerPublicFile(`img/${fileName}`)
   })
 }
 

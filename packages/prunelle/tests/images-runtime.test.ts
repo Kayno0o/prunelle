@@ -1,7 +1,7 @@
 // #357: uploaded and remote images resized at runtime, at the declared widths and formats only, through a bounded disk cache.
 
 import { afterAll, describe, expect, it, spyOn } from 'bun:test'
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createFiles } from '../../plugin-files/src/index'
@@ -131,6 +131,18 @@ describe('#439 images: build state and card sources', () => {
     finally {
       warn.mockRestore()
     }
+  })
+
+  it('waits for the card a prerendered page queued in the prerender bundle, and leaves no state behind', async () => {
+    const root = tempDir()
+    mkdirSync(join(root, 'src/routes'), { recursive: true })
+    writeFileSync(join(root, 'src/routes/index.tsx'), `import { shareCard } from '${IMAGES_PKG}'\nexport const prerender = true\nexport default function Home() { return <img src={shareCard({ title: 'Build phase card' })} alt="" /> }`)
+    const manifest = await build({ root, plugins: [images({ widths: [320], formats: ['webp'] })] })
+    const html = readFileSync(join(root, 'dist', manifest.routes[0]!.prerendered!['/']!), 'utf8')
+    const url = /\/og\/[^"' >]+/.exec(html)?.[0]
+    expect(url).toBeDefined()
+    expect(existsSync(join(root, 'dist/public', url!))).toBe(true)
+    expect(Object.getOwnPropertySymbols(globalThis).some(symbol => symbol.description === 'pru.images.buildState')).toBe(false)
   })
 
   it('keeps the newest ogsrc-*.svg files up to the cap, with the PNG cached for the ones removed', () => {

@@ -13,8 +13,7 @@ import {
   computeEtag,
   hasMagick,
   hasRsvgConvert,
-  isBuildPhase,
-  queueBuildTask,
+  activeBuildPhase,
   rasterizeSvgToPngBytesAsync,
   RUNTIME_IMAGE_STORE_SERVICE,
 } from './runtime'
@@ -281,11 +280,11 @@ export function shareCard(input: ShareCardInput, overrides?: ShareCardDefaults):
   const rawSite = cfg.site ?? appCtx?.site
   const site = rawSite ? rawSite.replace(/\/$/, '') : ''
   const canRasterize = hasRsvgConvert() || hasMagick()
-  const inBuild = appCtx !== undefined && isBuildPhase(appCtx.outDir)
+  const buildPhase = activeBuildPhase()
 
   // Runtime server mode (including --compile): serve from bounded in-memory store with async Bun.spawn, zero dist/public writes.
   const runtimeStore = overrides?.publicDir === undefined ? appCtx?.inject(RUNTIME_IMAGE_STORE_SERVICE) : undefined
-  if (runtimeStore !== undefined && !inBuild) {
+  if (runtimeStore !== undefined && buildPhase === undefined) {
     if (canRasterize) {
       const fileName = `${slug}-${hash}.png`
       const urlPath = `/og/${fileName}`
@@ -325,9 +324,9 @@ export function shareCard(input: ShareCardInput, overrides?: ShareCardDefaults):
       return `${site}/og/${fileName}`
     }
 
-    if (inBuild) {
-      appCtx.registerPublicFile(`og/${fileName}`)
-      queueBuildTask(appCtx.outDir, (async () => {
+    if (buildPhase !== undefined) {
+      appCtx?.registerPublicFile(`og/${fileName}`)
+      buildPhase.tasks.push((async () => {
         const png = await rasterizeSvgToPngBytesAsync(svg)
         if (png === undefined)
           throw new Error(`@prunellejs/images: shareCard("${input.title}") failed to rasterize "og/${fileName}" to PNG (rsvg-convert and ImageMagick failed); refusing to leave a broken 404 URL in the build.`)

@@ -2,6 +2,7 @@
 
 import type { ServerPluginAPI } from 'prunelle/config'
 import { serviceKey } from 'prunelle/config'
+import { getAppContext } from 'prunelle/server'
 import { MIN_IMG_ENTRIES, MIN_OG_ENTRIES } from './cache'
 import { DROP_METADATA_KEEP_ICC, runMagick } from './pipeline'
 
@@ -163,82 +164,40 @@ export function registerRuntimeImageMiddleware(api: ServerPluginAPI, store: Runt
   api.use(serveRuntime, { scope: '/img' })
 }
 
-// Build-phase coordination shared across native and bundled copies of @prunellejs/images in the same process.
-interface BuildPhaseState {
-  activeOutDirs: Set<string>
-  tasks: Map<string, Promise<void>[]>
-  /** The `<Picture src>` URLs prerendered pages point at `/_img` for, which a `--static` export cannot serve. */
-  runtimeSrcs?: Map<string, Set<string>>
+/** What a build queues while the prerender renders: the encodes `afterPrerender` waits for, and the `<Picture src>` URLs a `--static` export cannot serve. */
+export interface BuildPhase {
+  tasks: Promise<void>[]
+  runtimeSrcs: Set<string>
+  open: boolean
 }
 
-const BUILD_STATE_KEY = Symbol.for('pru.images.buildState')
+// Provided by `build()` and read by the prerendered pages through `injectBuild`: the prerender bundle has its own copy of this plugin and its own app context.
+export const BUILD_PHASE_SERVICE = serviceKey<BuildPhase>('prunelle.images.buildPhase')
 
-function buildState(): BuildPhaseState {
-  const g = globalThis as Record<symbol, BuildPhaseState | undefined>
-  return (g[BUILD_STATE_KEY] ??= { activeOutDirs: new Set(), tasks: new Map() })
+export function startBuildPhase(): BuildPhase {
+  return { tasks: [], runtimeSrcs: new Set(), open: true }
 }
 
-export function enterBuildPhase(outDir: string): void {
-  buildState().activeOutDirs.add(outDir)
+/** The build whose prerender is rendering this page; undefined outside one, and once `afterPrerender` has waited for its tasks. */
+export function activeBuildPhase(): BuildPhase | undefined {
+  const phase = getAppContext()?.injectBuild(BUILD_PHASE_SERVICE)
+  return phase?.open === true ? phase : undefined
 }
 
-export function leaveBuildPhase(outDir: string): void {
-  const state = buildState()
-  state.activeOutDirs.delete(outDir)
-  state.tasks.delete(outDir)
-  state.runtimeSrcs?.delete(outDir)
+export function noteRuntimeSrc(src: string): void {
+  activeBuildPhase()?.runtimeSrcs.add(src)
 }
 
-export function isBuildPhase(outDir: string): boolean {
-  return buildState().activeOutDirs.has(outDir)
-}
-
-export function noteRuntimeSrc(outDir: string, src: string): void {
-  const state = buildState()
-  if (!state.activeOutDirs.has(outDir))
-    return
-  state.runtimeSrcs ??= new Map()
-  let srcs = state.runtimeSrcs.get(outDir)
-  if (srcs === undefined) {
-    srcs = new Set()
-    state.runtimeSrcs.set(outDir, srcs)
-  }
-  srcs.add(src)
-}
-
-/** The URLs `noteRuntimeSrc` recorded for `outDir`, forgotten as they are read. */
-export function takeRuntimeSrcs(outDir: string): string[] {
-  const state = buildState()
-  const srcs = state.runtimeSrcs?.get(outDir)
-  state.runtimeSrcs?.delete(outDir)
-  return srcs === undefined ? [] : [...srcs]
-}
-
-export function queueBuildTask(outDir: string, task: Promise<void>): void {
-  const state = buildState()
-  let list = state.tasks.get(outDir)
-  if (list === undefined) {
-    list = []
-    state.tasks.set(outDir, list)
-  }
-  list.push(task)
-}
-
-export async function flushBuildPhase(outDir: string): Promise<void> {
-  const state = buildState()
+/** Waits for every queued task, including the ones queued meanwhile, and closes the phase. */
+export async function flushBuildPhase(phase: BuildPhase): Promise<void> {
   try {
-    while (true) {
-      const pending = state.tasks.get(outDir)
-      if (pending === undefined || pending.length === 0)
-        break
-      state.tasks.set(outDir, [])
+    while (phase.tasks.length > 0) {
+      const pending = phase.tasks.splice(0)
       await Promise.all(pending)
     }
   }
   finally {
-    state.activeOutDirs.delete(outDir)
-    state.tasks.delete(outDir)
-    state.runtimeSrcs?.delete(outDir)
+    phase.open = false
   }
 }
 
