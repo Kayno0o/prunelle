@@ -140,6 +140,15 @@ for (const [name, database] of backends) {
         expect([...await db.sql`select name from prunelle_migrations order by name`]).toEqual([{ name: '001_notes.sql' }, { name: '002_drafts.sql' }])
         expect([...await db.sql`pragma foreign_keys`]).toEqual([{ foreign_keys: 1 }])
       })
+
+      it('keeps foreign keys on for a migration that names the pragma only in a comment', async () => {
+        const root = appWith({ ...NOTES })
+        const db = connectionTo(await database(root))
+        await db.sql`pragma foreign_keys = on`
+        await migrate(db, join(root, 'db/migrations'), root)
+        writeFileSync(join(root, 'db/migrations/003_orphan.sql'), '-- no rebuild here, so no pragma foreign_keys = off\n/* pragma foreign_keys = off */\ninsert into drafts (note_id, user_id, body, saved_at) values (99, \'u1\', \'orphan\', \'x\');\n')
+        await expect(migrate(db, join(root, 'db/migrations'), root)).rejects.toThrow('FOREIGN KEY constraint failed')
+      })
     }
 
     it('refuses a migration edited after it was applied', async () => {

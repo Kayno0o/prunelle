@@ -72,7 +72,7 @@ export async function migrate(connection: Connection, dir: string, root: string)
   const { pending } = await migrationStatus(connection, dir, root)
   const applied: string[] = []
   for (const migration of pending) {
-    const rebuild = kind === 'sqlite' && FOREIGN_KEYS_OFF_RE.test(migration.text)
+    const rebuild = kind === 'sqlite' && FOREIGN_KEYS_OFF_RE.test(migration.text.replace(SQL_COMMENT_RE, ' '))
     // SQLite takes the write lock at BEGIN IMMEDIATE, Postgres an advisory lock: both before reading what another process applied meanwhile.
     const run = async (tx: SQL): Promise<void> => {
       if (kind === 'postgres')
@@ -100,6 +100,8 @@ export async function migrate(connection: Connection, dir: string, root: string)
 
 // `pragma foreign_keys = off` does nothing inside a transaction, so a table rebuild has to start with the keys already off.
 const FOREIGN_KEYS_OFF_RE = /\bpragma\s+foreign_keys\s*=\s*(?:off|0|false|no)\b/i
+// A pragma named in a `--` or `/* */` comment turns nothing off.
+const SQL_COMMENT_RE = /--[^\n]*|\/\*[\s\S]*?\*\//g
 
 async function withForeignKeysOff(sql: SQL, run: () => Promise<unknown>): Promise<void> {
   const [before] = await sql`pragma foreign_keys` as { foreign_keys: number }[]
