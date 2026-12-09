@@ -990,7 +990,7 @@
   },
   "@prunellejs/otel/~": {
     "OtlpAttribute": "interface { key: string; value: { stringValue: string; } | { intValue: string; } }",
-    "OtlpSpan": "interface { traceId: string; spanId: string; parentSpanId?: string; name: string; kind: number; startTimeUnixNano: string; endTimeUnixNano: string; attributes: Array<OtlpAttribute>; status?: { code: number; } }"
+    "OtlpSpan": "interface { traceId: string; spanId: string; parentSpanId?: string; name: string; kind: number; startTimeUnixNano: string; endTimeUnixNano: string; attributes: Array<OtlpAttribute>; traceState?: string; status?: { code: number; }; events?: Array<{ timeUnixNano: string; name: string; attributes: OtlpAttribute[]; }> }"
   },
   "@prunellejs/pwa/~": {
     "PwaRule": "type = \"manifest-missing\" | \"manifest-name\" | \"manifest-start-url\" | \"manifest-display\" | \"manifest-icons\" | \"private-precache\""

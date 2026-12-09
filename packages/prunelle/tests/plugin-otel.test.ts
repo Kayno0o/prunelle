@@ -41,14 +41,17 @@ async function builtApp(): Promise<string> {
 }
 
 /** A collector on a free port that keeps what it receives, answering `status`, or never with `hang`. */
-function collector(status = 200, hang = false) {
+function collector(status: number | number[] = 200, hang = false) {
   const received: { body: Export, headers: Headers }[] = []
+  const statuses = [status].flat()
   const server = Bun.serve({
     port: 0,
     hostname: '127.0.0.1',
     async fetch(req) {
-      received.push({ body: await req.json() as Export, headers: req.headers })
-      return hang ? new Promise<Response>(() => {}) : new Response(null, { status })
+      const raw = new Uint8Array(await req.arrayBuffer())
+      const json = req.headers.get('content-encoding') === 'gzip' ? Bun.gunzipSync(raw) : raw
+      received.push({ body: JSON.parse(new TextDecoder().decode(json)) as Export, headers: req.headers })
+      return hang ? new Promise<Response>(() => {}) : new Response(null, { status: statuses[Math.min(received.length, statuses.length) - 1]! })
     },
   })
   return { received, endpoint: `http://127.0.0.1:${server.port}`, stop: () => server.stop(true) }
@@ -146,11 +149,49 @@ describe('@prunellejs/otel sends each request as a trace whose spans are its pha
         await (await app.handle(new Request('http://localhost/admin'))).text()
       // The refusal is logged once the 503 is read, a moment after the collector got the batch: wait for both, as a loaded machine stretches that moment (#512).
       await until(() => sink.received.length > 0 && error.mock.calls.length > 0)
-      expect(spansIn(sink.received)).toHaveLength(512)
+      expect(spansIn(sink.received.slice(0, 1))).toHaveLength(512)
       expect(String(error.mock.calls[0]?.[0])).toContain('answered 503 to 512 spans')
     }
     finally {
       await app.dispose?.()
+      error.mockRestore()
+      sink.stop()
+    }
+  })
+
+  it('gzips each batch and retries a refused one a bounded number of times, warning once when it drops it (#433)', async () => {
+    const flaky = collector([503, 200])
+    const down = collector(503)
+    const error = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      for (const [sink, tries] of [[flaky, 2], [down, 3]] as const) {
+        const app = await createServer({ root: await builtApp(), plugins: [otel({ endpoint: sink.endpoint })] })
+        await (await app.handle(new Request('http://localhost/plain'))).text()
+        await app.dispose?.()
+        expect(sink.received).toHaveLength(tries)
+        expect(sink.received[0]!.headers.get('content-encoding')).toBe('gzip')
+      }
+      expect(error.mock.calls).toHaveLength(1)
+      expect(String(error.mock.calls[0]?.[0])).toContain('answered 503 to 2 spans')
+    }
+    finally {
+      error.mockRestore()
+      flaky.stop()
+      down.stop()
+    }
+  })
+
+  it('does not retry a batch the collector refuses as malformed', async () => {
+    const sink = collector(400)
+    const error = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const app = await createServer({ root: await builtApp(), plugins: [otel({ endpoint: sink.endpoint })] })
+      await (await app.handle(new Request('http://localhost/plain'))).text()
+      await app.dispose?.()
+      expect(sink.received).toHaveLength(1)
+      expect(error.mock.calls).toHaveLength(1)
+    }
+    finally {
       error.mockRestore()
       sink.stop()
     }
@@ -196,7 +237,7 @@ describe('@prunellejs/otel sends each request as a trace whose spans are its pha
     const before = process.env.OTEL_EXPORTER_OTLP_HEADERS
     process.env.OTEL_EXPORTER_OTLP_HEADERS = 'x-key=%E0%A4%A'
     try {
-      await expect(createServer({ root: await builtApp(), plugins: [otel({ endpoint: 'http://127.0.0.1:1' })] })).rejects.toThrow(/^@prunellejs\/otel: OTEL_EXPORTER_OTLP_HEADERS .*percent/)
+      await expect(createServer({ root: await builtApp(), plugins: [otel({ endpoint: 'http://127.0.0.1:1' })] })).rejects.toThrow(/^prunelle: @prunellejs\/otel OTEL_EXPORTER_OTLP_HEADERS .*percent/)
     }
     finally {
       if (before === undefined)
@@ -261,8 +302,24 @@ describe('@prunellejs/otel sends each request as a trace whose spans are its pha
     expect(parseTraceparent('00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-02')?.sampled).toBe(false)
     expect(parseTraceparent('00-00000000000000000000000000000000-b7ad6b7169203331-01')).toBeUndefined()
     expect(parseTraceparent('00-0af7651916cd43dd8448eb211c80319c-0000000000000000-01')).toBeUndefined()
-    expect(parseTraceparent('01-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01')).toBeUndefined()
+    expect(parseTraceparent('ff-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01')).toBeUndefined()
+    expect(parseTraceparent('00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01-extra')).toBeUndefined()
     expect(parseTraceparent(null)).toBeUndefined()
+  })
+
+  it('continues a trace of a later traceparent version and keeps its tracestate (#433)', () => {
+    expect(parseTraceparent('01-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01')).toEqual({ traceId: '0af7651916cd43dd8448eb211c80319c', parentSpanId: 'b7ad6b7169203331', sampled: true })
+    expect(parseTraceparent('fe-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01-more')?.traceId).toBe('0af7651916cd43dd8448eb211c80319c')
+    const record = { request: new Request('http://localhost/x', { headers: { traceparent: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01', tracestate: 'vendor=a,other=b' } }), requestId: undefined, status: 200, start: 0, duration: 1, phases: [{ name: 'render' as const, start: 0, duration: 1 }] }
+    expect(spansOf(record).map(span => span.traceState)).toEqual(['vendor=a,other=b', 'vendor=a,other=b'])
+    expect(spansOf({ ...record, request: new Request('http://localhost/x') })[0]!.traceState).toBeUndefined()
+  })
+
+  it('records an exception event on a 5xx span (#433)', () => {
+    const record = { request: new Request('http://localhost/x'), requestId: undefined, status: 502, start: 0, duration: 1, phases: [] }
+    const [span] = spansOf(record)
+    expect(span!.events).toEqual([expect.objectContaining({ name: 'exception', attributes: expect.arrayContaining([{ key: 'exception.type', value: { stringValue: 'HTTP 502' } }]) })])
+    expect(spansOf({ ...record, status: 404 })[0]!.events).toBeUndefined()
   })
 
   it('reports a missing collector in prunelle check and production, naming the variable to set', async () => {

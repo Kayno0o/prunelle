@@ -32,7 +32,9 @@ interface OtlpSpan {
   startTimeUnixNano: string
   endTimeUnixNano: string
   attributes: OtlpAttribute[]
+  traceState?: string
   status?: { code: number }
+  events?: { timeUnixNano: string, name: string, attributes: OtlpAttribute[] }[]
 }
 
 const NAME = '@prunellejs/otel'
@@ -45,7 +47,11 @@ const MAX_QUEUED = 8192
 const EXPORT_TIMEOUT_MS = 10_000
 // A worker has 10 s after a signal before it is forced out, and a collector that is down would hold each batch for EXPORT_TIMEOUT_MS.
 const SHUTDOWN_FLUSH_MS = 2000
-const TRACEPARENT_RE = /^00-([\da-f]{32})-([\da-f]{16})-([\da-f]{2})$/
+// Version 00 has exactly four fields; a later version may append fields a reader of 00 ignores, and ff is never valid.
+const TRACEPARENT_RE = /^(?!ff)([\da-f]{2})-([\da-f]{32})-([\da-f]{16})-([\da-f]{2})(-.*)?$/
+// A batch the collector refuses with a 5xx or 429, or does not answer, is sent again after RETRY_BASE_MS, then twice that.
+const MAX_ATTEMPTS = 3
+const RETRY_BASE_MS = 250
 const ZERO_TRACE = '0'.repeat(32)
 const ZERO_SPAN = '0'.repeat(16)
 
@@ -63,17 +69,28 @@ const text = (key: string, value: string): OtlpAttribute => ({ key, value: { str
 /** The trace a request continues, from a W3C `traceparent` header; undefined when it has none or a malformed one. */
 export function parseTraceparent(header: string | null): { traceId: string, parentSpanId: string, sampled: boolean } | undefined {
   const match = header === null ? null : TRACEPARENT_RE.exec(header.trim().toLowerCase())
-  if (match === null || match[1] === ZERO_TRACE || match[2] === ZERO_SPAN)
+  if (match === null || match[2] === ZERO_TRACE || match[3] === ZERO_SPAN || (match[1] === '00' && match[5] !== undefined))
     return undefined
-  return { traceId: match[1]!, parentSpanId: match[2]!, sampled: (Number.parseInt(match[3]!, 16) & 1) === 1 }
+  return { traceId: match[2]!, parentSpanId: match[3]!, sampled: (Number.parseInt(match[4]!, 16) & 1) === 1 }
 }
 
-/** A request's spans: the server span, then one child per phase. Empty when an upstream service chose not to sample the trace. */
+// The error itself is not in the record, so the event carries the status that made the span an error.
+function exceptionEvent(record: RequestRecord): NonNullable<OtlpSpan['events']>[number] {
+  return {
+    timeUnixNano: nanos(record.start + record.duration),
+    name: 'exception',
+    attributes: [text('exception.type', `HTTP ${record.status}`), text('exception.message', `the server answered ${record.status}`)],
+  }
+}
+
+/** A request's spans:the server span, then one child per phase. Empty when an upstream service chose not to sample the trace. */
 export function spansOf(record: RequestRecord, options: Pick<OtelOptions, 'rawPath'> = {}): OtlpSpan[] {
   const parent = parseTraceparent(record.request.headers.get('traceparent'))
   if (parent?.sampled === false)
     return []
   const traceId = parent?.traceId ?? randomHex(16)
+  const traceState = parent === undefined ? undefined : record.request.headers.get('tracestate')?.trim()
+  const state = traceState ? { traceState } : {}
   const spanId = randomHex(8)
   const attributes = [
     text('http.request.method', record.request.method),
@@ -93,8 +110,9 @@ export function spansOf(record: RequestRecord, options: Pick<OtelOptions, 'rawPa
     startTimeUnixNano: nanos(record.start),
     endTimeUnixNano: nanos(record.start + record.duration),
     attributes,
+    ...state,
     ...(parent !== undefined ? { parentSpanId: parent.parentSpanId } : {}),
-    ...(record.status >= 500 ? { status: { code: STATUS_ERROR } } : {}),
+    ...(record.status >= 500 ? { status: { code: STATUS_ERROR }, events: [exceptionEvent(record)] } : {}),
   }
   const phases = record.phases.map((phase): OtlpSpan => ({
     traceId,
@@ -105,6 +123,7 @@ export function spansOf(record: RequestRecord, options: Pick<OtelOptions, 'rawPa
     startTimeUnixNano: nanos(phase.start),
     endTimeUnixNano: nanos(phase.start + phase.duration),
     attributes: [],
+    ...state,
   }))
   return [server, ...phases]
 }
@@ -120,7 +139,7 @@ function envHeaders(raw: string | undefined): Record<string, string> {
       headers[decodeURIComponent(pair.slice(0, eq).trim())] = decodeURIComponent(pair.slice(eq + 1).trim())
     }
     catch {
-      throw new Error(`${NAME}: OTEL_EXPORTER_OTLP_HEADERS holds a bad percent escape in "${pair.trim()}": write a literal \`%\` as \`%25\`, or pass \`headers\` to \`otel()\`.`)
+      throw new Error(`prunelle: ${NAME} OTEL_EXPORTER_OTLP_HEADERS holds a bad percent escape in "${pair.trim()}": write a literal \`%\` as \`%25\`, or pass \`headers\` to \`otel()\`.`)
     }
   }
   return headers
@@ -148,23 +167,37 @@ export function otel(options: OtelOptions = {}): PrunellePlugin {
       const url = tracesUrl(options)
       if (url === undefined)
         return
-      const headers = { 'content-type': 'application/json', ...(options.headers ?? envHeaders(process.env.OTEL_EXPORTER_OTLP_HEADERS)) }
+      const headers = { 'content-type': 'application/json', 'content-encoding': 'gzip',...(options.headers ?? envHeaders(process.env.OTEL_EXPORTER_OTLP_HEADERS)) }
       const resource = { attributes: [text('service.name', options.serviceName ?? process.env.OTEL_SERVICE_NAME ?? 'prunelle')] }
       const queue: OtlpSpan[] = []
       let dropped = 0
       let inFlight: Promise<void> | undefined
 
-      const send = async (spans: OtlpSpan[]): Promise<void> => {
-        const body = JSON.stringify({ resourceSpans: [{ resource, scopeSpans: [{ scope: { name: NAME }, spans }] }] })
+      // Set once shutdown gives up on the collector, so a batch in its backoff is not sent again.
+      let stopped = false
+      // One try: undefined when the collector took the batch, else the warning to print if it is lost and whether another try could help.
+      const attempt = async (body: Uint8Array<ArrayBuffer>, count: number): Promise<{ warning: string, retry: boolean, error?: unknown } | undefined> => {
         try {
           const res = await fetch(url, { method: 'POST', headers, body, signal: AbortSignal.timeout(EXPORT_TIMEOUT_MS) })
           await res.body?.cancel()
-          if (!res.ok)
-            console.error(`${NAME}: the collector at ${url} answered ${res.status} to ${spans.length} spans, which are lost.`)
+          if (res.ok)
+            return undefined
+          return { warning: `${NAME}: the collector at ${url} answered ${res.status} to ${count} spans, which are lost.`, retry: res.status === 429 || res.status >= 500 }
         }
         catch (error) {
-          console.error(`${NAME}: ${spans.length} spans could not reach the collector at ${url}, and are lost:`, error)
+          return { warning: `${NAME}: ${count} spans could not reach the collector at ${url}, and are lost:`, retry: true, error }
         }
+      }
+      const send = async (spans: OtlpSpan[]): Promise<void> => {
+        const body = Bun.gzipSync(JSON.stringify({ resourceSpans: [{ resource, scopeSpans: [{ scope: { name: NAME }, spans }] }] }))
+        let failure = await attempt(body, spans.length)
+        for (let tries = 1; failure?.retry === true && tries < MAX_ATTEMPTS && !stopped; tries++) {
+          await Bun.sleep(RETRY_BASE_MS * 2 ** (tries - 1))
+          if (!stopped)
+            failure = await attempt(body, spans.length)
+        }
+        if (failure !== undefined)
+          console.error(failure.warning, ...failure.error === undefined ? [] : [failure.error])
       }
       // One batch at a time, so the spans a slow collector has not taken yet wait in `queue`, where MAX_QUEUED bounds them.
       const flush = (): Promise<void> => {
@@ -210,6 +243,7 @@ export function otel(options: OtelOptions = {}): PrunellePlugin {
         if (timedOut) {
           console.error(`${NAME}: the collector at ${url} did not take the last spans within ${shutdownFlushMs / 1000} s of shutdown, so ${queue.length} queued spans are dropped.`)
           queue.length = 0
+          stopped = true
         }
       })
     },
