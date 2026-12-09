@@ -77,8 +77,9 @@ function hasStrictStyleCsp(csp: string | null | undefined): boolean {
   return effective !== undefined && !effective.includes("'unsafe-inline'")
 }
 
+// A static export has no header: its policy is a <meta>, and every policy applies at once, so one strict policy is enough.
 function hasBlockedInlineStyle(nextDoc: Document, csp: string | null | undefined): boolean {
-  if (!hasStrictStyleCsp(csp))
+  if (!hasStrictStyleCsp(csp) && !hasStrictStyleCsp(nextDoc.querySelector('meta[http-equiv="content-security-policy" i]')?.getAttribute('content')))
     return false
   for (const style of nextDoc.querySelectorAll('style')) {
     const txt = style.textContent ?? ''
@@ -326,7 +327,8 @@ async function fetchPageHtml(fetchKey: string, signal: AbortSignal): Promise<{ h
   })
   if (signal.aborted)
     return undefined
-  if (!res.ok || !(res.headers.get('content-type') ?? '').includes('text/html')) {
+  // An error page is html too: it is swapped in as it came, since a full navigation would fetch it a second time.
+  if (!(res.headers.get('content-type') ?? '').includes('text/html')) {
     void res.body?.cancel()
     return undefined
   }
@@ -369,7 +371,10 @@ export async function navigate(url: string, push = true, restore?: EntryScroll, 
     const nextDoc = new DOMParser().parseFromString(trustedHtml(html), 'text/html')
     resolveSuspenseTemplates(nextDoc)
 
-    if (hasBlockedInlineStyle(nextDoc, csp)) {
+    // A page of another build wants that build's scripts and chunks: only a full load brings them.
+    const build = (doc: Document) => doc.querySelector('script[data-pru-build]')?.getAttribute('data-pru-build')
+    const [nextBuild, curBuild] = [nextDoc, document].map(build)
+    if ((nextBuild && curBuild && nextBuild !== curBuild) || hasBlockedInlineStyle(nextDoc, csp)) {
       if (push)
         location.assign(nextFullUrl)
       else

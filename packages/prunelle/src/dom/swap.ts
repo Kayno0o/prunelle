@@ -143,26 +143,33 @@ export function replaceKeeping(container: HTMLElement, content: DocumentFragment
   const incoming = persistedIn(content).byKey
   const live = persistedIn(container).byKey
   const old = [...container.childNodes]
+  // A marker takes each incoming placeholder's place before the content connects, so a placeholder island never runs; `moveBefore` needs the marker's parent connected, so the kept node goes in right after.
+  const marks = new Map<Element, Comment>()
+  for (const [key, el] of live) {
+    const slot = incoming.get(key)
+    if (slot === undefined || slot.parentNode === null)
+      continue
+    const mark = document.createComment('')
+    slot.replaceWith(mark)
+    marks.set(el, mark)
+  }
   container.append(content)
   const focused = document.activeElement
   const field = focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement ? focused : undefined
   const selection = field?.selectionStart == null ? undefined : [field.selectionStart, field.selectionEnd ?? field.selectionStart, field.selectionDirection ?? 'none'] as const
   const preserved = new Set<Node>(keep)
   let refocus = false
-  for (const [key, el] of live) {
-    const slot = incoming.get(key)
-    const parent = slot?.parentNode as Movable | null | undefined
-    if (slot === undefined || parent === null || parent === undefined)
-      continue
+  for (const [el, mark] of marks) {
+    const parent = mark.parentNode as Movable
     preserved.add(el)
     if (typeof parent.moveBefore === 'function') {
-      parent.moveBefore(el, slot)
+      parent.moveBefore(el, mark)
     }
     else {
       refocus ||= focused !== null && el.contains(focused)
-      parent.insertBefore(el, slot)
+      parent.insertBefore(el, mark)
     }
-    slot.remove()
+    mark.remove()
   }
   for (const node of old) {
     if (!preserved.has(node))

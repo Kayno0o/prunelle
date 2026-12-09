@@ -26,6 +26,9 @@ beforeAll(async () => {
       for (const n of ['a', 'b']) serve('/files/' + n + '.pdf', 'application/pdf')
       for (const n of ['a', 'b']) serve('/feed-' + n, 'application/xml')
       api.route('GET', '/doc.html', () => new Response('<!doctype html><title>Doc</title><main><h1>Doc</h1></main>', { headers: { 'content-type': 'text/html' } }))
+      api.route('GET', '/gone', () => { hits['/gone'] = (hits['/gone'] ?? 0) + 1; return new Response('<!doctype html><title>Gone</title><main><h1>Gone</h1></main>', { status: 404, headers: { 'content-type': 'text/html' } }) })
+      // A page of a static export: its policy is a <meta>, and it has an inline style no hash of the document covers.
+      api.route('GET', '/styled', () => new Response('<!doctype html><meta http-equiv="content-security-policy" content="style-src https:"><title>Styled</title><style>.late{color:red}</style><main><h1>Styled</h1></main>', { headers: { 'content-type': 'text/html', 'content-security-policy': '' } }))
       const slow = '<!doctype html><title>Slow</title><link rel="modulepreload" href="/probe.js"><link rel="stylesheet" href="/slow.css"><main><h1>Slow</h1></main>'
       api.route('GET', '/slow', async () => { await new Promise(r => setTimeout(r, 220)); return new Response(slow, { headers: { 'content-type': 'text/html' } }) })
       api.route('GET', '/probe.js', () => new Response('export {}', { headers: { 'content-type': 'text/javascript' } }))
@@ -694,5 +697,43 @@ describe('#397 #421 the newest navigation wins, and a bare # link is the browser
     // The one entry is the browser's own fragment navigation, which spa() no longer doubles with a fetch and a pushState.
     expect(await page.evaluate('[window.__fetched, history.length, location.hash]')).toEqual([0, (before as number) + 1, ''])
     expect(await page.evaluate('location.href.endsWith("#")')).toBe(true)
+  }, 30_000)
+})
+
+describe('#440 a swap never half-takes a page it should not', () => {
+  it('moves a persisted element in without connecting the placeholder it replaces', async () => {
+    const page = await open('/persist-a')
+    await page.evaluate(`(() => { window.__placeholders = 0; new MutationObserver(records => { for (const r of records) for (const n of r.removedNodes) if (n.nodeType === 1 && n.matches('[data-persist]') && n.querySelector('input[value=replaced]')) window.__placeholders++ }).observe(document.body, { childList: true, subtree: true }) })()`)
+    await click(page, 'to-pb')
+    await page.waitFor(() => document.querySelector('h1')?.textContent === 'Persist B')
+    await Bun.sleep(30)
+    expect(await page.evaluate('window.__placeholders')).toBe(0)
+    expect(await page.evaluate('document.querySelectorAll("[data-persist=box]").length')).toBe(1)
+  }, 30_000)
+
+  it('does a full navigation when the next page comes from another build', async () => {
+    const page = await open('/r')
+    await page.waitFor(() => document.head.querySelector('script[data-pru-build]') !== null)
+    await page.evaluate('document.head.querySelector("script[data-pru-build]").setAttribute("data-pru-build", "older")')
+    await addLink(page, 'again', '/r?n=4')
+    await click(page, 'again')
+    await page.waitFor(() => (window as unknown as Record<string, unknown>).__marker === undefined && document.readyState === 'complete' && document.getElementById('n')?.textContent === 'n=4')
+  }, 30_000)
+
+  it('does a full navigation to a page whose policy is a meta and that carries an inline style', async () => {
+    const page = await open('/a')
+    await addLink(page, 'styled', '/styled')
+    await click(page, 'styled')
+    await page.waitFor(() => (window as unknown as Record<string, unknown>).__marker === undefined && document.readyState === 'complete' && document.querySelector('h1')?.textContent === 'Styled')
+  }, 30_000)
+
+  it('fetches an error page once and shows it in place', async () => {
+    const page = await open('/a')
+    await addLink(page, 'gone', '/gone')
+    await click(page, 'gone')
+    await page.waitFor(() => document.querySelector('h1')?.textContent === 'Gone')
+    await Bun.sleep(80)
+    expect(await hitsOf('/gone')).toBe(1)
+    expect(await page.evaluate('window.__marker')).toBe(1)
   }, 30_000)
 })
