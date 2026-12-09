@@ -29,6 +29,15 @@ function saveButton(texts: ConsentTexts, defaults: ConsentDefaults): string {
   return `<button type="submit" name="action" value="save" data-ui="button">${esc(texts.save ?? defaults.save)}</button>`
 }
 
+const bannersRendered = new WeakMap<RequestConsent, number>()
+
+// The first banner of a request keeps the plain id, so a stylesheet or test that names it still finds it; a later one gets a number.
+function nextTitleId(consent: RequestConsent): string {
+  const count = (bannersRendered.get(consent) ?? 0) + 1
+  bannersRendered.set(consent, count)
+  return count === 1 ? 'pru-consent-title' : `pru-consent-title-${count}`
+}
+
 export function renderConsentBanner(consent: RequestConsent | undefined, props: ConsentBannerProps, lang?: string): string {
   if (consent === undefined)
     return ''
@@ -43,8 +52,9 @@ export function renderConsentBanner(consent: RequestConsent | undefined, props: 
   const policy = props.policyHref !== undefined
     ? `<p><a href="${escAttr(props.policyHref)}">${esc(props.policyLabel ?? defaults.policy)}</a></p>`
     : ''
-  return `<section data-ui="consent" aria-labelledby="pru-consent-title">`
-    + `<h2 id="pru-consent-title" data-part="title">${esc(props.title ?? defaults.title)}</h2>`
+  const titleId = nextTitleId(consent)
+  return `<section data-ui="consent" aria-labelledby="${titleId}">`
+    + `<h2 id="${titleId}" data-part="title">${esc(props.title ?? defaults.title)}</h2>`
     + `<div data-part="body">${body}${policy}</div>`
     + `<form method="post" action="${escAttr(consent.endpoint)}" data-part="form">`
     + `<div data-part="actions">${decisionButtons(props, defaults)}</div>`

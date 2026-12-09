@@ -151,6 +151,17 @@ describe('#315 consent texts follow lang', () => {
       expect(renderConsentBanner(createRequestConsent(undefined, normalizeConsentConfig({ categories: ['analytics'] }, lang)), {})).toContain('Refuse all')
   })
 
+  test('a second banner in one request gets its own title id, the first keeps the default (#443)', () => {
+    const consent = french({ analytics: 'Audience' })
+    const first = renderConsentBanner(consent, {})
+    const second = renderConsentBanner(consent, {})
+    expect(first).toContain('aria-labelledby="pru-consent-title"')
+    expect(first).toContain('<h2 id="pru-consent-title"')
+    expect(second).toContain('aria-labelledby="pru-consent-title-2"')
+    expect(second).toContain('<h2 id="pru-consent-title-2"')
+    expect(renderConsentBanner(french({ analytics: 'Audience' }), {})).toContain('<h2 id="pru-consent-title"')
+  })
+
   test('a page of an app with lang fr shows the French banner', async () => {
     const dir = writeApp({ 'index.tsx': `import { ConsentBanner } from 'prunelle'\nexport default function Home() { return <main><ConsentBanner /></main> }\n` }, { lang: 'fr' })
     const html = await (await (await testApp({ root: dir })).get('/')).text()
