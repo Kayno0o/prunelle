@@ -886,7 +886,8 @@ describe('@prunellejs/live across overlapping servers and idle workers (#437, #4
   for (const kind of ['sqlite', 'postgres'] as const) {
     it.skipIf(kind === 'postgres' && postgresUrl === '')(`${kind}: hands a message published right after the first subscriber joined to it, once and in order`, async () => {
       await firstSubscriberRace(kind === 'postgres' ? await ensureIsolatedPostgresUrl() : undefined)
-    })
+      // Creating and dropping its own Postgres database runs past 5 s while the whole suite runs.
+    }, 20_000)
   }
 })
 

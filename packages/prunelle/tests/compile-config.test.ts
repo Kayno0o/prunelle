@@ -173,7 +173,8 @@ export default {
     finally {
       rmSync(dir, { recursive: true, force: true })
     }
-  })
+    // Compiling the binary runs past 5 s while the whole suite runs, as for the test below.
+  }, 30_000)
 
   test('a --compile binary reads --port and --host, refuses a bad port and warns about a loopback bind, as prunelle start does', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'prunelle-binary-flags-'))
