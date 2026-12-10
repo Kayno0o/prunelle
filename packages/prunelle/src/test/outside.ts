@@ -30,11 +30,24 @@ const scopes = new AsyncLocalStorage<Scope>()
 
 const RealDate = Date
 const movedClocks = new Set<ClockState>()
+const realNow = RealDate.now
 const scopedDate = new Proxy(RealDate, {
   construct: (target, args, newTarget) => Reflect.construct(target, args.length === 0 ? [currentTime()] : args, newTarget),
   apply: () => new RealDate(currentTime()).toString(),
-  get: (target, key, receiver) => key === 'now' ? currentTime : Reflect.get(target, key, receiver),
 })
+
+// While installed, `constructor` of every date and of `Date.prototype` names the proxy, and the real `Date.now` reads the test clock, so a `Date` held from before the first `clock.set` still tells its time (its `new Date()` cannot).
+function installDate(): void {
+  globalThis.Date = scopedDate
+  RealDate.now = currentTime
+  RealDate.prototype.constructor = scopedDate
+}
+
+function uninstallDate(): void {
+  globalThis.Date = RealDate
+  RealDate.now = realNow
+  RealDate.prototype.constructor = RealDate
+}
 
 /** The time of the app whose scope the caller runs in; outside any app, the clock moved last. */
 function currentTime(): number {
@@ -48,7 +61,7 @@ function createClock(state: ClockState): { clock: TestClock, restore: () => void
     movedClocks.delete(state)
     movedClocks.add(state)
     if (globalThis.Date === RealDate)
-      globalThis.Date = scopedDate
+      installDate()
   }
   return {
     clock: { set, advance: ms => set((state.fixed ?? RealDate.now()) + ms) },
@@ -56,7 +69,7 @@ function createClock(state: ClockState): { clock: TestClock, restore: () => void
       state.fixed = undefined
       movedClocks.delete(state)
       if (movedClocks.size === 0 && globalThis.Date === scopedDate)
-        globalThis.Date = RealDate
+        uninstallDate()
     },
   }
 }

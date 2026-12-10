@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { testApp } from 'prunelle/test'
 
-const appDir = mkdtempSync(join(tmpdir(), 'pru-concurrent-'))
+const HeldDate = Date
+const appDir =mkdtempSync(join(tmpdir(), 'pru-concurrent-'))
 mkdirSync(join(appDir, 'src/routes'), { recursive: true })
 writeFileSync(join(appDir, 'src/routes/now.ts'), `export async function GET() {
   await Bun.sleep(5)
@@ -46,6 +47,23 @@ describe('two live testApp()s', () => {
       await b.dispose()
     }
     expect(Date.now()).toBeLessThan(1_893_456_000_000)
+  })
+
+  test('a moved clock keeps Date a real constructor, and a Date held from before reads the test clock\'s now()', async () => {
+    const held = HeldDate
+    const app = await testApp({ root: appDir })
+    try {
+      app.clock.set(new Date('2030-01-01T00:00:00Z'))
+      expect(new Date().constructor === Date).toBe(true)
+      expect(Date.prototype.constructor === Date).toBe(true)
+      expect(new Date(0).constructor === Date).toBe(true)
+      expect(held.now()).toBe(1_893_456_000_000)
+    }
+    finally {
+      await app.dispose()
+    }
+    expect(new Date().constructor === Date).toBe(true)
+    expect(held.now()).toBeLessThan(1_893_456_000_000)
   })
 
   test('each sees its own stubs only', async () => {
