@@ -317,29 +317,33 @@ interface SqlitePasskeys {
 }
 
 function oauthMethods(db: Database, q: ReturnType<typeof prepareCoreQueries>, passkeyStore: SqlitePasskeys): Required<Pick<AuthStore, 'getOAuthAccount' | 'linkOAuthAccount' | 'deleteUserOAuthAccounts' | 'listOAuthAccounts' | 'deleteOAuthAccount' | 'deleteOAuthAccountIfOtherWayIn' | 'deletePasskeyIfOtherWayIn'>> {
-  const hasPassword = (userId: string): boolean => rowToUser(q.qUserById.get(userId))?.passwordHash !== undefined
-  const unlinkTx = db.transaction((userId: string, provider: string, passkeys: boolean): UnlinkOAuthResult => {
+  // A password, or a verified email when a mailer lets it sign in by magic link.
+  const hasLogin = (userId: string, email: boolean): boolean => {
+    const user = rowToUser(q.qUserById.get(userId))
+    return user?.passwordHash !== undefined || (email && user?.emailVerified === true)
+  }
+  const unlinkTx = db.transaction((userId: string, provider: string, passkeys: boolean, email: boolean): UnlinkOAuthResult => {
     const own = q.qListUserOAuth.all(userId)
     if (!own.some(r => r.provider === provider))
       return 'not-linked'
-    const otherWay = own.length > 1 || hasPassword(userId) || (passkeys && passkeyStore.list(userId).length > 0)
+    const otherWay = own.length > 1 || hasLogin(userId, email) || (passkeys && passkeyStore.list(userId).length > 0)
     if (!otherWay)
       return 'last-way-in'
     q.qDelUserProviderOAuth.run(userId, provider)
     return 'unlinked'
   })
-  const removePasskeyTx = db.transaction((userId: string, credentialId: string): RemovePasskeyResult => {
+  const removePasskeyTx = db.transaction((userId: string, credentialId: string, email: boolean): RemovePasskeyResult => {
     const own = passkeyStore.list(userId)
     if (!own.some(p => p.id === credentialId))
       return 'not-found'
-    if (own.length < 2 && !hasPassword(userId) && q.qListUserOAuth.all(userId).length === 0)
+    if (own.length < 2 && !hasLogin(userId, email) && q.qListUserOAuth.all(userId).length === 0)
       return 'last-way-in'
     passkeyStore.remove(userId, credentialId)
     return 'deleted'
   })
   return {
-    deleteOAuthAccountIfOtherWayIn: (userId, provider, { passkeys }) => unlinkTx.immediate(userId, provider, passkeys),
-    deletePasskeyIfOtherWayIn: (userId, credentialId) => removePasskeyTx.immediate(userId, credentialId),
+    deleteOAuthAccountIfOtherWayIn: (userId, provider, { passkeys, email }) => unlinkTx.immediate(userId, provider, passkeys, email),
+    deletePasskeyIfOtherWayIn: (userId, credentialId, { email }) => removePasskeyTx.immediate(userId, credentialId, email),
     getOAuthAccount(provider, providerAccountId) {
       const r = q.qGetOAuth.get(provider, providerAccountId)
       return r === null ? undefined : { provider: r.provider, providerAccountId: r.provider_account_id, userId: r.user_id, createdAt: r.created_at }

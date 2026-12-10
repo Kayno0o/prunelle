@@ -132,11 +132,11 @@ export interface AuthStore<TUser extends AuthUser = AuthUser> extends AuthStoreE
   listOAuthAccounts?(userId: string): OAuthAccount[] | Promise<OAuthAccount[]>
   /** Removes the account's link to `provider`; `true` when it had one. */
   deleteOAuthAccount?(userId: string, provider: string): boolean | Promise<boolean>
-  /** Removes the account's link to `provider` unless that leaves no way in (no password, no other link, and with `passkeys` no passkey), checking and removing in one step so two unlinks cannot each leave the other as the way in. Optional: without it prunelle checks then removes under a lock that only holds within one process. */
-  deleteOAuthAccountIfOtherWayIn?(userId: string, provider: string, options: { passkeys: boolean }): UnlinkOAuthResult | Promise<UnlinkOAuthResult>
+  /** Removes the account's link to `provider` unless that leaves no way in (no password, no other link, with `passkeys` no passkey, and with `email` no verified email), checking and removing in one step so two unlinks cannot each leave the other as the way in. Optional: without it prunelle checks then removes under a lock that only holds within one process. */
+  deleteOAuthAccountIfOtherWayIn?(userId: string, provider: string, options: { passkeys: boolean, email: boolean }): UnlinkOAuthResult | Promise<UnlinkOAuthResult>
 
-  /** Removes the passkey unless that leaves the account with no way in (no password, no provider link, no other passkey), checking and removing in one step, so it and `deleteOAuthAccountIfOtherWayIn` cannot each leave the other as the way in. Optional: without it prunelle checks then removes under a lock that only holds within one process. */
-  deletePasskeyIfOtherWayIn?(userId: string, credentialId: string): RemovePasskeyResult | Promise<RemovePasskeyResult>
+  /** Removes the passkey unless that leaves the account with no way in (no password, no provider link, no other passkey, and with `email` no verified email), checking and removing in one step, so it and `deleteOAuthAccountIfOtherWayIn` cannot each leave the other as the way in. Optional: without it prunelle checks then removes under a lock that only holds within one process. */
+  deletePasskeyIfOtherWayIn?(userId: string, credentialId: string, options: { email: boolean }): RemovePasskeyResult | Promise<RemovePasskeyResult>
 
   createToken(token: VerificationToken): void | Promise<void>
   consumeToken(tokenHash: string, kind: TokenKind): VerificationToken | undefined | Promise<VerificationToken | undefined>
@@ -468,22 +468,24 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
     setBan: state.security.setBan,
     clearBan: state.security.clearBan,
     ...memoryUsers(state, ext),
-    deleteOAuthAccountIfOtherWayIn(userId, provider, { passkeys }) {
+    deleteOAuthAccountIfOtherWayIn(userId, provider, { passkeys, email }) {
       const own = [...state.oauth].filter(([, a]) => a.userId === userId)
       const found = own.find(([, a]) => a.provider === provider)
       if (found === undefined)
         return 'not-linked'
-      const otherWay = own.length > 1 || state.users.get(userId)?.passwordHash !== undefined || (passkeys && (ext.methods.listPasskeys(userId) as PasskeyRecord[]).length > 0)
+      const user = state.users.get(userId)
+      const otherWay = own.length > 1 || user?.passwordHash !== undefined || (email && user?.emailVerified === true) || (passkeys && (ext.methods.listPasskeys(userId) as PasskeyRecord[]).length > 0)
       if (!otherWay)
         return 'last-way-in'
       state.oauth.delete(found[0])
       return 'unlinked'
     },
-    deletePasskeyIfOtherWayIn(userId, credentialId) {
+    deletePasskeyIfOtherWayIn(userId, credentialId, { email }) {
       const own = ext.methods.listPasskeys(userId) as PasskeyRecord[]
       if (!own.some(p => p.id === credentialId))
         return 'not-found'
-      const otherWay = own.length > 1 || state.users.get(userId)?.passwordHash !== undefined || [...state.oauth.values()].some(a => a.userId === userId)
+      const user = state.users.get(userId)
+      const otherWay = own.length > 1 || user?.passwordHash !== undefined || (email && user?.emailVerified === true) || [...state.oauth.values()].some(a => a.userId === userId)
       if (!otherWay)
         return 'last-way-in'
       ext.methods.deletePasskey(userId, credentialId)

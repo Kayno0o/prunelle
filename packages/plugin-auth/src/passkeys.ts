@@ -84,6 +84,8 @@ export interface PasskeyManagerDeps<TUser extends AuthUser = AuthUser> {
   getSite: () => string | undefined
   options?: PasskeyOptions | undefined
   isSecureCookie: (ctx: RequestContext) => boolean
+  /** Whether a mailer is set, so a verified email is a way in by magic link. */
+  emailSignIn?: boolean | undefined
 }
 
 export interface PasskeyManager {
@@ -93,7 +95,7 @@ export interface PasskeyManager {
   verifyAssertion(ctx: RequestContext, purpose: 'login' | '2fa', input: AssertionVerifyInput, expectedUserId?: string): Promise<{ passkey: PasskeyRecord, userId: string }>
   listPasskeys(userId: string): Promise<PasskeySummary[]>
   deletePasskey(userId: string, credentialId: string): Promise<boolean>
-  /** `deletePasskey` unless it is the account's last way in (no password, provider link or other passkey), checked and removed in one step. */
+  /** `deletePasskey` unless it is the account's last way in (no password, provider link, other passkey, or verified email with a mailer), checked and removed in one step. */
   removePasskey(userId: string, credentialId: string): Promise<RemovePasskeyResult>
 }
 
@@ -322,7 +324,7 @@ function decoyCredentialId(secret: string, email: string, index = 0): string {
 }
 
 export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: PasskeyManagerDeps<TUser>): PasskeyManager {
-  const { store, sessions, secrets, challengeCookieName, getSite, options, isSecureCookie } = deps
+  const { store, sessions, secrets, challengeCookieName, getSite, options, isSecureCookie, emailSignIn = false } = deps
   const challengeCookie = createScopedCookie(challengeCookieName, isSecureCookie)
   const userVerificationFor = (purpose: 'register' | 'login' | '2fa'): PasskeyUserVerification =>
     options?.userVerification ?? (purpose === '2fa' ? 'preferred' : 'required')
@@ -470,13 +472,13 @@ export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: Pa
     async removePasskey(userId, credentialId) {
       const ps = requirePasskeyStore(store)
       if (store.deletePasskeyIfOtherWayIn)
-        return await sessions.observeAsync(store.deletePasskeyIfOtherWayIn(userId, credentialId))
+        return await sessions.observeAsync(store.deletePasskeyIfOtherWayIn(userId, credentialId, { email: emailSignIn }))
       return waysInLockFor(store)(userId, async () => {
         const own = await sessions.observeAsync(ps.listPasskeys(userId))
         if (!own.some(p => p.id === credentialId))
           return 'not-found'
-        const otherWay = own.length > 1
-          || (await sessions.observeAsync(store.getUserById(userId)))?.passwordHash !== undefined
+        const user = await sessions.observeAsync(store.getUserById(userId))
+        const otherWay = own.length > 1 || user?.passwordHash !== undefined || (emailSignIn && user?.emailVerified === true)
           || ((await sessions.observeAsync(store.listOAuthAccounts?.(userId))) ?? []).length > 0
         if (!otherWay)
           return 'last-way-in'

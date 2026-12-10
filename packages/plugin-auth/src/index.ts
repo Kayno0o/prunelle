@@ -547,7 +547,7 @@ function buildAuthServices<TUser extends AuthUser>(cfg: {
       return site === undefined ? undefined : new URL(defaultRedirect, site).href
     },
   })
-  const passkeys = createPasskeyManager({ store, sessions, secrets, challengeCookieName: `${cookieName}_webauthn`, getSite, options: passkeyOptions, isSecureCookie })
+  const passkeys = createPasskeyManager({ store, sessions, secrets, challengeCookieName: `${cookieName}_webauthn`, getSite, options: passkeyOptions, isSecureCookie, emailSignIn: deliverMail !== undefined })
   const orgs = createOrgManager({
     store,
     sessions,

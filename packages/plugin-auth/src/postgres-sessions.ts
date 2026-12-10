@@ -124,25 +124,25 @@ export function postgresSessionMethods(using: Using): Required<SessionMethods> {
       return rows.length > 0
     }),
     // The user row stays locked until the commit, so unlinks of one account run one after the other.
-    deleteOAuthAccountIfOtherWayIn: async (userId, provider, { passkeys }) => using(async sql => sql.begin(async (tx): Promise<UnlinkOAuthResult> => {
-      const [user]: Array<{ password_hash: string | null }> = await tx`select password_hash from prunelle_auth_users where id = ${userId} for update`
+    deleteOAuthAccountIfOtherWayIn: async (userId, provider, { passkeys, email }) => using(async sql => sql.begin(async (tx): Promise<UnlinkOAuthResult> => {
+      const [user]: Array<{ password_hash: string | null, email_verified: boolean }> = await tx`select password_hash, email_verified from prunelle_auth_users where id = ${userId} for update`
       const own: Array<{ provider: string }> = await tx`select provider from prunelle_auth_oauth where user_id = ${userId}`
       if (!own.some(row => row.provider === provider))
         return 'not-linked'
       const [{ count }] = await tx`select count(*) as count from prunelle_auth_passkeys where user_id = ${userId}` as [{ count: number | string }]
-      const otherWay = own.length > 1 || user?.password_hash != null || (passkeys && Number(count) > 0)
+      const otherWay = own.length > 1 || user?.password_hash != null || (email && user?.email_verified === true) || (passkeys && Number(count) > 0)
       if (!otherWay)
         return 'last-way-in'
       await tx`delete from prunelle_auth_oauth where user_id = ${userId} and provider = ${provider}`
       return 'unlinked'
     })),
-    deletePasskeyIfOtherWayIn: async (userId, credentialId) => using(async sql => sql.begin(async (tx): Promise<RemovePasskeyResult> => {
-      const [user]: Array<{ password_hash: string | null }> = await tx`select password_hash from prunelle_auth_users where id = ${userId} for update`
+    deletePasskeyIfOtherWayIn: async (userId, credentialId, { email }) => using(async sql => sql.begin(async (tx): Promise<RemovePasskeyResult> => {
+      const [user]: Array<{ password_hash: string | null, email_verified: boolean }> = await tx`select password_hash, email_verified from prunelle_auth_users where id = ${userId} for update`
       const own: Array<{ id: string }> = await tx`select id from prunelle_auth_passkeys where user_id = ${userId}`
       if (!own.some(row => row.id === credentialId))
         return 'not-found'
       const [{ count }] = await tx`select count(*) as count from prunelle_auth_oauth where user_id = ${userId}` as [{ count: number | string }]
-      if (own.length < 2 && user?.password_hash == null && Number(count) === 0)
+      if (own.length < 2 && user?.password_hash == null && !(email && user?.email_verified === true) && Number(count) === 0)
         return 'last-way-in'
       await tx`delete from prunelle_auth_passkeys where user_id = ${userId} and id = ${credentialId}`
       return 'deleted'

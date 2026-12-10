@@ -134,7 +134,7 @@ export function registerServerRoutes<TUser extends AuthUser>(api: ServerPluginAP
     registerOrgRoutes({ authRoute, limits, sessions, orgs, defaultRedirect, hasMailTransport, mailedLinkOrigin })
   registerAccountRoutes({ authRoute, sessions, stepUp, account, clearPendingCookie: ctx => totp.clearPendingCookie(ctx) })
   if (w.providers.size > 0)
-    registerProviderRoutes({ authRoute, store, sessions, security: w.security, messages, stepUp, providers: w.providers, defaultRedirect, passkeysEnabled: w.passkeysEnabled })
+    registerProviderRoutes({ authRoute, store, sessions, security: w.security, messages, stepUp, providers: w.providers, defaultRedirect, passkeysEnabled: w.passkeysEnabled, emailSignIn: hasMailTransport })
   registerOAuthRoutes({
     route: (method, path, handler) => api.route(method, path, handler, method === 'POST' ? w.authRouteOpts : undefined),
     store,

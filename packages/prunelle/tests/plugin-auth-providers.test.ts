@@ -24,7 +24,10 @@ const mock = oauthProvider({
 })
 const other = oauthProvider({ ...mock, id: 'other' })
 
-const sessionCookie = (res: Response): string => res.headers.getSetCookie().map(h => h.split(';')[0] ?? '').find(pair => pair.startsWith('pru_session=') && !pair.endsWith('='))!
+// Without a mailer no magic link is sent, so a verified email is no way in.
+const noMailer = { sendMail: undefined }
+
+const sessionCookie =(res: Response): string => res.headers.getSetCookie().map(h => h.split(';')[0] ?? '').find(pair => pair.startsWith('pru_session=') && !pair.endsWith('='))!
 
 async function settled<T>(read: () => T[], count: number): Promise<T[]> {
   for (let i = 0; i < 100 && read().length < count; i++)
@@ -174,7 +177,7 @@ for (const [label, makeStore] of storeKinds) {
   })
 
   test(`#475 ${label}: the last way to sign in is never unlinked, and another provider or a passkey keeps one`, async () => {
-    const { auth, app, signInWith, link, links, close } = await setup()
+    const { auth, app, signInWith, link, links, close } = await setup(noMailer)
     try {
       const user = await auth.createUser({ email: 'oauth@example.com', emailVerified: true })
       await auth.store.linkOAuthAccount({ provider: 'mock', providerAccountId: 'p-9', userId: user.id, createdAt: Date.now() })
@@ -201,8 +204,32 @@ for (const [label, makeStore] of storeKinds) {
     }
   })
 
-  test(`#475 ${label}: two unlinks sent together cannot each pass the last-way-in check and leave the account with none`, async () => {
+  test(`#475 ${label}: a verified email is a way in while a mailer sends magic links, so the last provider or passkey may go; an unverified one is not`, async () => {
     const { auth, app, signInWith, links, close } = await setup()
+    try {
+      const user = await auth.createUser({ email: 'oauth@example.com', emailVerified: true })
+      await auth.store.linkOAuthAccount({ provider: 'mock', providerAccountId: 'p-9', userId: user.id, createdAt: Date.now() })
+      await auth.store.createPasskey!({ id: 'cred-1', userId: user.id, publicKeyJwk: '{}', algorithm: -7, signCount: 0, createdAt: Date.now() })
+      await signInWith({ id: 'p-9', email: 'oauth@example.com', emailVerified: true })
+      expect((await app.post('/auth/passkeys/delete', { id: 'cred-1' }, JSON_HEADERS)).status).toBe(200)
+      expect((await app.post('/auth/oauth/mock/unlink', {}, JSON_HEADERS)).status).toBe(200)
+      expect(await links(user.id)).toEqual([])
+
+      app.clearCookies()
+      const unverified = await auth.createUser({ email: 'unverified@example.com', emailVerified: false })
+      await auth.store.linkOAuthAccount({ provider: 'mock', providerAccountId: 'p-8', userId: unverified.id, createdAt: Date.now() })
+      await auth.store.createPasskey!({ id: 'cred-8', userId: unverified.id, publicKeyJwk: '{}', algorithm: -7, signCount: 0, createdAt: Date.now() })
+      await signInWith({ id: 'p-8', email: 'unverified@example.com', emailVerified: false })
+      expect((await app.post('/auth/oauth/mock/unlink', {}, JSON_HEADERS)).status).toBe(200)
+      expect((await app.post('/auth/passkeys/delete', { id: 'cred-8' }, JSON_HEADERS)).status).toBe(409)
+    }
+    finally {
+      await close()
+    }
+  })
+
+  test(`#475 ${label}: two unlinks sent together cannot each pass the last-way-in check and leave the account with none`, async () => {
+    const { auth, app, signInWith, links, close } = await setup(noMailer)
     try {
       const user = await auth.createUser({ email: 'oauth@example.com', emailVerified: true })
       await auth.store.linkOAuthAccount({ provider: 'mock', providerAccountId: 'p-9', userId: user.id, createdAt: Date.now() })
@@ -219,7 +246,7 @@ for (const [label, makeStore] of storeKinds) {
   })
 
   test(`#475 ${label}: the last passkey of an account with no password and no provider is not removed`, async () => {
-    const { auth, app, signInWith, links, close } = await setup()
+    const { auth, app, signInWith, links, close } = await setup(noMailer)
     try {
       const user = await auth.createUser({ email: 'oauth@example.com', emailVerified: true })
       await auth.store.linkOAuthAccount({ provider: 'mock', providerAccountId: 'p-9', userId: user.id, createdAt: Date.now() })
@@ -243,7 +270,7 @@ for (const [label, makeStore] of storeKinds) {
   })
 
   test(`#475 ${label}: a passkey removal and a provider unlink sent together leave the account one way in`, async () => {
-    const { auth, app, signInWith, links, close } = await setup()
+    const { auth, app, signInWith, links, close } = await setup(noMailer)
     try {
       const user = await auth.createUser({ email: 'oauth@example.com', emailVerified: true })
       await auth.store.linkOAuthAccount({ provider: 'mock', providerAccountId: 'p-9', userId: user.id, createdAt: Date.now() })

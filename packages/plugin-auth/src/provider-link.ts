@@ -54,6 +54,8 @@ interface ProviderRoutesDeps<TUser extends AuthUser> extends ProviderLinkDeps<TU
   providers: ReadonlyMap<string, OAuthProvider>
   defaultRedirect: string
   passkeysEnabled: boolean
+  /** Whether a mailer is set, so a verified email is a way in by magic link. */
+  emailSignIn: boolean
 }
 
 export function registerProviderRoutes<TUser extends AuthUser>(deps: ProviderRoutesDeps<TUser>): void {
@@ -67,18 +69,20 @@ export function registerProviderRoutes<TUser extends AuthUser>(deps: ProviderRou
     return ctx.json({ ok: true, providers: links.map(link => ({ provider: link.provider, createdAt: link.createdAt })) })
   })
 
-  // An account keeps a way in: a password, a passkey or another provider besides the one going. The store does check and removal in one step; without that they run under a lock held within this process.
+  // An account keeps a way in: a password, a verified email with a mailer, a passkey or another provider besides the one going. The store does check and removal in one step; without that they run under a lock held within this process.
   const unlinkLock = waysInLockFor(store)
   async function unlinkKeepingAWayIn(userId: string, providerId: string): Promise<UnlinkOAuthResult> {
-    const options = { passkeys: deps.passkeysEnabled }
+    const options = { passkeys: deps.passkeysEnabled, email: deps.emailSignIn }
     if (store.deleteOAuthAccountIfOtherWayIn)
       return await sessions.observeAsync(store.deleteOAuthAccountIfOtherWayIn(userId, providerId, options))
     return unlinkLock(userId, async () => {
       const links = await sessions.observeAsync(store.listOAuthAccounts!(userId))
       if (!links.some(link => link.provider === providerId))
         return 'not-linked'
+      const user = await sessions.observeAsync(store.getUserById(userId))
       const otherWay = links.length > 1
-        || (await sessions.observeAsync(store.getUserById(userId)))?.passwordHash !== undefined
+        || user?.passwordHash !== undefined
+        || (options.email && user?.emailVerified === true)
         || (options.passkeys && ((await sessions.observeAsync(store.listPasskeys?.(userId))) ?? []).length > 0)
       if (!otherWay)
         return 'last-way-in'
