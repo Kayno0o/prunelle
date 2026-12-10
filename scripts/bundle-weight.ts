@@ -27,7 +27,7 @@ async function measure(report: boolean): Promise<Weights> {
       const plugins = app.plugins?.()
       const manifest = await build({ root: dir, outDir, minify: true, prerender: false, copyPublic: false, analyze: report, plugins })
       const routes = analyzeBundleWeights(manifest, join(dir, outDir, 'client')).routes
-      // A plugin's inline scripts sit in every page's HTML, outside the client chunks the analysis sums.
+      // A plugin's inline scripts sit outside the client chunks the analysis sums; one a plugin writes only into some pages (the i18n link script) is counted on every page, an upper bound.
       const inline = (plugins ?? []).flatMap(plugin => plugin.inlineScripts ?? []).reduce((sum, script) => sum + Bun.gzipSync(script, { level: 9 }).byteLength, 0)
       weights[app.name] = Object.fromEntries(routes.map(r => [r.path, r.jsGzip + inline]))
     }
