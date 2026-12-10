@@ -146,8 +146,8 @@ export interface AuthStore<TUser extends AuthUser = AuthUser> extends AuthStoreE
 
   /** The accounts last active (a session opened or renewed, else created) at or before `before`, oldest first. `createSession` and `updateSessionExpiry` record the activity, never moving it back, and clear the warning. Optional: `inactivity` needs it. */
   listInactiveUsers?(before: number): InactiveUser[] | Promise<InactiveUser[]>
-  /** Records that the owner was mailed the deletion warning at `at`. */
-  markInactivityWarned?(userId: string, at: number): void | Promise<void>
+  /** Sets the account's deletion warning to `at` (none for `undefined`) only while it is `expected` (none when omitted), in one step, and returns whether it did: of several processes running the purge, one wins each account. A store returning nothing is taken to have won. */
+  markInactivityWarned?(userId: string, at: number | undefined, expected?: number): boolean | void | Promise<boolean | void>
 
   /** Appends an event to the account's activity log. Optional: without it nothing is logged, and a new-device notice cannot tell the device. */
   recordEvent?(event: AuthEvent): void | Promise<void>
@@ -306,10 +306,12 @@ function memoryActivity<TUser extends AuthUser>(state: MemoryState<TUser>): Requ
       }
       return idle.sort((a, b) => a.activeAt - b.activeAt)
     },
-    markInactivityWarned(userId, at) {
+    markInactivityWarned(userId, at, expected) {
       const user = state.users.get(userId)
-      if (user)
-        state.activity.set(userId, { activeAt: state.activity.get(userId)?.activeAt ?? user.createdAt, warnedAt: at })
+      if (!user || state.activity.get(userId)?.warnedAt !== expected)
+        return false
+      state.activity.set(userId, { activeAt: state.activity.get(userId)?.activeAt ?? user.createdAt, ...at !== undefined ? { warnedAt: at } : {} })
+      return true
     },
   }
 }

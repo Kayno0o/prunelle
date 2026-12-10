@@ -91,8 +91,12 @@ export function postgresSessionMethods(using: Using): Required<SessionMethods> {
       })
     }),
     listInactiveUsers: async before => using(async sql => listInactiveUsers(sql, before)),
-    markInactivityWarned: async (userId, at) => using(async (sql) => {
-      await sql`insert into prunelle_auth_activity (user_id, active_at, warned_at) select id, created_at, ${at} from prunelle_auth_users where id = ${userId} on conflict (user_id) do update set warned_at = ${at}`
+    markInactivityWarned: async (userId, at, expected) => using(async (sql) => {
+      const next = at ?? null
+      const rows: unknown[] = expected === undefined
+        ? await sql`insert into prunelle_auth_activity (user_id, active_at, warned_at) select id, created_at, ${next}::bigint from prunelle_auth_users where id = ${userId} on conflict (user_id) do update set warned_at = ${next}::bigint where prunelle_auth_activity.warned_at is null returning user_id`
+        : await sql`update prunelle_auth_activity set warned_at = ${next}::bigint where user_id = ${userId} and warned_at = ${expected} returning user_id`
+      return rows.length > 0
     }),
     deleteSession: async tokenHash => using(async (sql) => {
       await sql`delete from prunelle_auth_sessions where id = ${tokenHash}`

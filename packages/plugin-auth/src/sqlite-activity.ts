@@ -8,7 +8,7 @@ export interface SqliteActivity {
   renewed: (sessionId: string, at: number) => void
   deleteUser: (userId: string) => void
   listInactiveUsers: (before: number) => InactiveUser[]
-  markInactivityWarned: (userId: string, at: number) => void
+  markInactivityWarned: (userId: string, at: number | undefined, expected?: number) => boolean
 }
 
 interface InactiveRow { id: string, email: string, last_active: number, warned_at: number | null }
@@ -29,8 +29,9 @@ export function sqliteActivity(db: Database): SqliteActivity {
       max(u.created_at, coalesce(a.active_at, 0), coalesce((SELECT max(s.created_at) FROM prunelle_auth_sessions s WHERE s.user_id = u.id), 0)) AS last_active
     FROM prunelle_auth_users u LEFT JOIN prunelle_auth_activity a ON a.user_id = u.id
     WHERE last_active <= ? ORDER BY last_active`)
-  const qWarned = db.query<null, [number, string]>(`INSERT INTO prunelle_auth_activity (user_id, active_at, warned_at) SELECT id, created_at, ?1 FROM prunelle_auth_users WHERE id = ?2
-    ON CONFLICT(user_id) DO UPDATE SET warned_at = ?1`)
+  const qWarned = db.query<null, [number | null, string]>(`INSERT INTO prunelle_auth_activity (user_id, active_at, warned_at) SELECT id, created_at, ?1 FROM prunelle_auth_users WHERE id = ?2
+    ON CONFLICT(user_id) DO UPDATE SET warned_at = ?1 WHERE warned_at IS NULL`)
+  const qWarnedFrom = db.query<null, [number | null, string, number]>('UPDATE prunelle_auth_activity SET warned_at = ?1 WHERE user_id = ?2 AND warned_at = ?3')
   return {
     signedIn: (userId, at) => void qSignedIn.run(userId, at),
     renewed: (sessionId, at) => void qRenewed.run(at, sessionId),
@@ -41,6 +42,6 @@ export function sqliteActivity(db: Database): SqliteActivity {
       activeAt: row.last_active,
       ...row.warned_at !== null ? { warnedAt: row.warned_at } : {},
     })),
-    markInactivityWarned: (userId, at) => void qWarned.run(at, userId),
+    markInactivityWarned: (userId, at, expected) => (expected === undefined ? qWarned.run(at ?? null, userId) : qWarnedFrom.run(at ?? null, userId, expected)).changes > 0,
   }
 }

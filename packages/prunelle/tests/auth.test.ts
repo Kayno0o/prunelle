@@ -1146,6 +1146,29 @@ describe('accounts nobody signs in to are deleted after a warning mail (#334)', 
     auth.dispose()
   })
 
+  for (const [kind, makeStore] of Object.entries(stores)) {
+    test(`#443 ${kind}: two instances on one store warn and delete an account once between them`, async () => {
+      const store = makeStore()
+      const slow = { sendMail: async (m: { to: string }) => { await Bun.sleep(10); mails.push(m.to) } }
+      const mails: string[] = []
+      const first = idleAuth(store, slow)
+      const second = idleAuth(store, slow)
+      at(0)
+      await first.auth.createUser({ email: 'once@example.com' })
+      at(700)
+      const warned = await Promise.all([first.auth.purgeInactive(), second.auth.purgeInactive()])
+      expect(mails).toEqual(['once@example.com'])
+      expect(warned.reduce((sum, run) => sum + run.warned, 0)).toBe(1)
+
+      at(731)
+      const deleted = await Promise.all([first.auth.purgeInactive(), second.auth.purgeInactive()])
+      expect(deleted.reduce((sum, run) => sum + run.deleted, 0)).toBe(1)
+      expect([...first.deleted, ...second.deleted]).toEqual(['once@example.com'])
+      first.auth.dispose()
+      second.auth.dispose()
+    })
+  }
+
   test('createAuth refuses a warning that would not come before the deletion', () => {
     expect(() => createAuth({ secret, inactivity: { days: 30, warnDays: 30 } })).toThrow('prunelle: createAuth({ inactivity }) needs `days` above `warnDays`, and `warnDays` above 0: got days 30, warnDays 30.')
     expect(() => createAuth({ secret, inactivity: { warnDays: 0 } })).toThrow('got days 730, warnDays 0')

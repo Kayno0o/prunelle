@@ -83,14 +83,28 @@ export function createInactivityPurge<TUser extends AuthUser>(deps: PurgeDeps<TU
     if (period === undefined || deliverMail === undefined || url === undefined || store.listInactiveUsers === undefined || store.markInactivityWarned === undefined)
       return done
     const now = Date.now()
+    const markWarned = store.markInactivityWarned.bind(store)
+    // Of several processes running this purge (`prunelle start --workers`), the one whose compare-and-set lands warns or deletes the account, and the others pass it by.
+    const claim = async (userId: string, at: number | undefined, expected?: number): Promise<boolean> => await markWarned(userId, at, expected) !== false
     for (const user of await store.listInactiveUsers(now - (period.days - period.warnDays) * DAY_MS)) {
       try {
         if (user.warnedAt === undefined) {
-          await deliverMail(warningMail(user.email, url, period))
-          await store.markInactivityWarned(user.id, now)
+          if (!await claim(user.id, now))
+            continue
+          try {
+            await deliverMail(warningMail(user.email, url, period))
+          }
+          catch (error) {
+            // A warning that was not sent is claimed back, so the next run mails it again.
+            await claim(user.id, undefined, now)
+            throw error
+          }
           done.warned++
         }
         else if (user.warnedAt <= now - period.warnDays * DAY_MS && user.activeAt <= now - period.days * DAY_MS) {
+          // The stamp moves by a millisecond to claim the deletion.
+          if (!await claim(user.id, user.warnedAt + 1, user.warnedAt))
+            continue
           await account.deleteUser(user.id)
           done.deleted++
         }
