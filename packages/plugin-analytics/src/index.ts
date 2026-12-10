@@ -176,14 +176,16 @@ function createPageviewMiddleware(
     const res = await next()
     if (ctx.request.method !== 'GET' || isInternalPath(ctx.url.pathname) || !isHtmlSuccessResponse(res, ctx.url.pathname) || !isCountable(cfg, ctx))
       return res
-    if (!isPrefetchRequest(ctx.request)) {
+    // A region swap is not a view of its own: the client posts the page to the view endpoint when the swap moves to another path.
+    const region = ctx.request.headers.has('x-pru-region')
+    if (!region && !isPrefetchRequest(ctx.request)) {
       countPageview(cfg, site, dispatch, ctx, res.status)
       return cfg.viewEndpoint === false ? res : withVaryPurpose(res)
     }
     // A 304 has no body to carry the beacon: the cached copy the browser reuses has it already.
     if (cfg.viewEndpoint === false || res.status === 304)
       return res
-    if (ctx.request.headers.has('x-pru-spa') || ctx.request.headers.has('x-pru-region'))
+    if (region || ctx.request.headers.has('x-pru-spa'))
       return withViewHeader(res, cfg.viewEndpoint)
     return withPrerenderBeacon(res, cfg.viewEndpoint, beaconScript!, beaconHash!)
   }

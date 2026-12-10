@@ -612,7 +612,7 @@ describe('#249 a page opened from the prefetch cache is posted to the view endpo
     expect(await waitViews('/slow?view=1')).toHaveLength(1)
   }, 30_000)
 
-  it('posts a region swap taken from a prefetched region answer', async () => {
+  it('posts no view for a region swap taken from a prefetched answer when the path stays (#443)', async () => {
     const page = await open('/r')
     await page.evaluate('document.getElementById("next").setAttribute("href", "/r?n=3&view=1")')
     await page.evaluate('document.getElementById("next").parentElement.setAttribute("data-pru-prefetch", "")')
@@ -620,7 +620,8 @@ describe('#249 a page opened from the prefetch cache is posted to the view endpo
     await page.waitFor(() => performance.getEntriesByType('resource').some(e => e.name.includes('/r?n=3&view=1')))
     await click(page, 'next')
     await page.waitFor(() => document.getElementById('n')?.textContent === 'n=3')
-    expect(await waitViews('/r?n=3&view=1')).toHaveLength(1)
+    await Bun.sleep(150)
+    expect((await viewsOf()).filter(v => v.body === '/r?n=3&view=1')).toEqual([])
   }, 30_000)
 })
 

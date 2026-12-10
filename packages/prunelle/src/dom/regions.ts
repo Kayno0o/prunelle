@@ -116,7 +116,7 @@ async function load(swap: Swap, region: string, signal: AbortSignal): Promise<Pr
   }
   if (isValidationHtml && !res.redirected)
     swap.history = 'none'
-  return { html: await res.text(), url: res.url || fetchKeyOf(url), ts: Date.now(), region: res.headers.get('x-pru-region'), title: res.headers.get('x-pru-title'), icon: res.headers.get('x-pru-icon'), attrs: res.headers.get('x-pru-attrs'), build: res.headers.get('x-pru-build') }
+  return { html: await res.text(), url: res.url || fetchKeyOf(url), ts: Date.now(), region: res.headers.get('x-pru-region'), title: res.headers.get('x-pru-title'), icon: res.headers.get('x-pru-icon'), attrs: res.headers.get('x-pru-attrs'), build: res.headers.get('x-pru-build'), view: res.headers.get('x-pru-view') }
 }
 
 // A page and an answer that both name their build and name different ones: the tab was opened before a deploy.
@@ -317,7 +317,9 @@ async function swapRegion(swap: Swap): Promise<boolean> {
       console.error(`prunelle: data-persist="${twice}" is on two elements of the region "${name}" that ${finalUrl.pathname}${finalUrl.search} answers: give each its own key. The page loads whole instead.`)
       return false
     }
-    countView(entry.view, finalUrl)
+    // A swap that keeps the path (a filter, a tab, a form result) is not a page view.
+    if (finalUrl.pathname !== shown.split('?')[0])
+      countView(entry.view, finalUrl)
     await apply(region, content, swap, finalUrl)
     return true
   }
