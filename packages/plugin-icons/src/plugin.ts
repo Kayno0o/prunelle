@@ -9,7 +9,6 @@ import type { IconSet } from './types'
 import type { SvgDirSet } from './svg-dir'
 import { existsSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
-import { parseSync } from 'oxc-parser'
 import { definePlugin } from 'prunelle/config'
 import { iconData } from './icon-data'
 import { iconProblem } from './diagnose'
@@ -29,8 +28,16 @@ const SEARCH_ENTRY_RE = /^@prunellejs\/icons\/search$/
 const SELF_CLOSING_RE = /<([a-z][\w:-]*)([^<>]*?)\s*\/>/gi
 const LOCAL_DIR = 'src/icons'
 
+type ParseSync = typeof import('oxc-parser').parseSync
+
+// Loaded only during `prunelle check`, never at server runtime, so `prunelle build --compile` never bundles oxc-parser's native binding (#538).
+async function loadParseSync(): Promise<ParseSync> {
+  const specifier = ['oxc', 'parser'].join('-')
+  return (await import(specifier) as typeof import('oxc-parser')).parseSync
+}
+
 // The ~icons specifiers a file imports or loads with a literal import(), each with the offset of its opening quote, the first time it is imported; one only spelled in a string or a comment is left out. A file that does not parse is left to the typecheck.
-function importedIcons(code: string, file: string): { specifier: string, offset: number }[] {
+function importedIcons(code: string, file: string, parseSync: ParseSync): { specifier: string, offset: number }[] {
   const { module, errors } = parseSync(file, code)
   if (errors.length > 0)
     return []
@@ -143,9 +150,11 @@ export function icons(options: IconsPluginOptions = {}): PrunellePlugin {
       }
       // Where each installed set is first imported, for the one warning its licence may need.
       const firstImport = new Map<string, string>()
-      for (const file of [...new Bun.Glob('src/**/*.{ts,tsx,mts}').scanSync({ cwd: ctx.root })].sort()) {
+      const files = [...new Bun.Glob('src/**/*.{ts,tsx,mts}').scanSync({ cwd: ctx.root })].sort()
+      const parseSync = files.length > 0 ? await loadParseSync() : undefined
+      for (const file of files) {
         const code = await Bun.file(join(ctx.root, file)).text()
-        for (const { specifier, offset } of importedIcons(code, file)) {
+        for (const { specifier, offset } of importedIcons(code, file, parseSync!)) {
           const [, prefix, name] = ICON_SPEC_RE.exec(specifier) ?? []
           if (prefix === undefined || name === undefined)
             continue
