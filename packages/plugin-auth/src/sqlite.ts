@@ -1,7 +1,7 @@
 // Zero-dependency production SQLite AuthStore built natively on `bun:sqlite`.
 // Works out-of-the-box in single-binary `prunelle build --compile` deployments.
 
-import type { AuthSession, AuthStore, AuthUser, DeleteUserResult, OAuthAccount, TokenKind, UserExport, VerificationToken } from './store'
+import type { AuthSession, AuthStore, AuthUser, DeleteUserResult, OAuthAccount, TokenKind, UnlinkOAuthResult, UserExport, VerificationToken } from './store'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, resolve } from 'node:path'
 import { Database } from 'bun:sqlite'
@@ -311,8 +311,19 @@ function exportSqliteUser(
   }
 }
 
-function oauthMethods(q: ReturnType<typeof prepareCoreQueries>): Required<Pick<AuthStore, 'getOAuthAccount' | 'linkOAuthAccount' | 'deleteUserOAuthAccounts' | 'listOAuthAccounts' | 'deleteOAuthAccount'>> {
+function oauthMethods(db: Database, q: ReturnType<typeof prepareCoreQueries>, hasPasskey: (userId: string) => boolean): Required<Pick<AuthStore, 'getOAuthAccount' | 'linkOAuthAccount' | 'deleteUserOAuthAccounts' | 'listOAuthAccounts' | 'deleteOAuthAccount' | 'deleteOAuthAccountIfOtherWayIn'>> {
+  const unlinkTx = db.transaction((userId: string, provider: string, passkeys: boolean): UnlinkOAuthResult => {
+    const own = q.qListUserOAuth.all(userId)
+    if (!own.some(r => r.provider === provider))
+      return 'not-linked'
+    const otherWay = own.length > 1 || rowToUser(q.qUserById.get(userId))?.passwordHash !== undefined || (passkeys && hasPasskey(userId))
+    if (!otherWay)
+      return 'last-way-in'
+    q.qDelUserProviderOAuth.run(userId, provider)
+    return 'unlinked'
+  })
   return {
+    deleteOAuthAccountIfOtherWayIn: (userId, provider, { passkeys }) => unlinkTx.immediate(userId, provider, passkeys),
     getOAuthAccount(provider, providerAccountId) {
       const r = q.qGetOAuth.get(provider, providerAccountId)
       return r === null ? undefined : { provider: r.provider, providerAccountId: r.provider_account_id, userId: r.user_id, createdAt: r.created_at }
@@ -513,7 +524,7 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
     deleteUserSessions(userId) {
       qDelUserSessions.run(userId)
     },
-    ...oauthMethods(queries),
+    ...oauthMethods(db, queries, userId => ext.methods.listPasskeys(userId).length > 0),
     createToken(token: VerificationToken) {
       qInsertToken.run(token.tokenHash, token.userId ?? null, normalizeEmail(token.email), token.kind, token.expiresAt)
     },

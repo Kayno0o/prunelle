@@ -7,10 +7,11 @@ import type { OAuthProfile, OAuthProvider } from './oauth'
 import type { SecurityService } from './security'
 import type { SessionManager } from './session'
 import type { StepUp } from './step-up'
-import type { AuthStore, AuthUser } from './store'
+import type { AuthStore, AuthUser, UnlinkOAuthResult } from './store'
 import { wantsJson } from 'prunelle/server'
 import { keepOnlyThisSession, refuse } from './account'
 import { fail, formPagePath, respondAuthError, withQueryParam } from './http'
+import { createKeyedLock } from './store-ext'
 
 interface ProviderLinkDeps<TUser extends AuthUser> {
   store: AuthStore<TUser>
@@ -66,13 +67,24 @@ export function registerProviderRoutes<TUser extends AuthUser>(deps: ProviderRou
     return ctx.json({ ok: true, providers: links.map(link => ({ provider: link.provider, createdAt: link.createdAt })) })
   })
 
-  // An account keeps a way in: a password, a passkey or another provider besides the one going.
-  async function hasOtherWayIn(userId: string, others: number): Promise<boolean> {
-    if (others > 0)
-      return true
-    if ((await sessions.observeAsync(store.getUserById(userId)))?.passwordHash !== undefined)
-      return true
-    return deps.passkeysEnabled && ((await sessions.observeAsync(store.listPasskeys?.(userId))) ?? []).length > 0
+  // An account keeps a way in: a password, a passkey or another provider besides the one going. The store does check and removal in one step; without that they run under a lock held within this process.
+  const unlinkLock = createKeyedLock()
+  async function unlinkKeepingAWayIn(userId: string, providerId: string): Promise<UnlinkOAuthResult> {
+    const options = { passkeys: deps.passkeysEnabled }
+    if (store.deleteOAuthAccountIfOtherWayIn)
+      return await sessions.observeAsync(store.deleteOAuthAccountIfOtherWayIn(userId, providerId, options))
+    return unlinkLock(userId, async () => {
+      const links = await sessions.observeAsync(store.listOAuthAccounts!(userId))
+      if (!links.some(link => link.provider === providerId))
+        return 'not-linked'
+      const otherWay = links.length > 1
+        || (await sessions.observeAsync(store.getUserById(userId)))?.passwordHash !== undefined
+        || (options.passkeys && ((await sessions.observeAsync(store.listPasskeys?.(userId))) ?? []).length > 0)
+      if (!otherWay)
+        return 'last-way-in'
+      await sessions.observeAsync(store.deleteOAuthAccount!(userId, providerId))
+      return 'unlinked'
+    })
   }
 
   authRoute('POST', '/oauth/:provider/unlink', { limit: 'oauth-unlink', readBody: true }, async (ctx, body) => {
@@ -83,12 +95,11 @@ export function registerProviderRoutes<TUser extends AuthUser>(deps: ProviderRou
     if (store.listOAuthAccounts === undefined || store.deleteOAuthAccount === undefined)
       return fail(ctx, 501, 'This store cannot unlink a provider: it has no listOAuthAccounts and deleteOAuthAccount')
     const userId = resolved.user.id
-    const links = await sessions.observeAsync(store.listOAuthAccounts(userId))
-    if (!links.some(link => link.provider === providerId))
+    const outcome = await unlinkKeepingAWayIn(userId, providerId)
+    if (outcome === 'not-linked')
       return respondAuthError(ctx, 404, messages['account.oauth-not-linked'])
-    if (!await hasOtherWayIn(userId, links.length - 1))
+    if (outcome === 'last-way-in')
       return refuse(ctx, 'account.last-signin-method', () => ctx.json({ ok: false, error: messages['account.last-signin-method'].text, code: 'account.last-signin-method' }, { status: 409 }))
-    await sessions.observeAsync(store.deleteOAuthAccount(userId, providerId))
     await security.record(userId, 'oauth.unlinked', { ctx, detail: providerId })
     await keepOnlyThisSession(ctx, sessions, store, userId)
     const done = messages['account.oauth-unlinked']

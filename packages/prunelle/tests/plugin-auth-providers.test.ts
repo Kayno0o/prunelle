@@ -201,6 +201,23 @@ for (const [label, makeStore] of storeKinds) {
     }
   })
 
+  test(`#475 ${label}: two unlinks sent together cannot each pass the last-way-in check and leave the account with none`, async () => {
+    const { auth, app, signInWith, links, close } = await setup()
+    try {
+      const user = await auth.createUser({ email: 'oauth@example.com', emailVerified: true })
+      await auth.store.linkOAuthAccount({ provider: 'mock', providerAccountId: 'p-9', userId: user.id, createdAt: Date.now() })
+      await auth.store.linkOAuthAccount({ provider: 'other', providerAccountId: 'o-9', userId: user.id, createdAt: Date.now() + 1 })
+      await signInWith({ id: 'p-9', email: 'oauth@example.com', emailVerified: true })
+
+      const answers = await Promise.all([app.post('/auth/oauth/mock/unlink', {}, JSON_HEADERS), app.post('/auth/oauth/other/unlink', {}, JSON_HEADERS)])
+      expect(answers.map(res => res.status).sort()).toEqual([200, 409])
+      expect(await links(user.id)).toHaveLength(1)
+    }
+    finally {
+      await close()
+    }
+  })
+
   test(`#475 ${label}: an account made through a provider sets its first password, once, and then signs in with it`, async () => {
     const { auth, app, signInWith, close } = await setup()
     try {

@@ -96,6 +96,8 @@ export type DeleteUserResult
   = | { status: 'deleted' }
     | { status: 'last-owner', orgName: string }
 
+export type UnlinkOAuthResult = 'unlinked' | 'not-linked' | 'last-way-in'
+
 export interface AuthStore<TUser extends AuthUser = AuthUser> extends AuthStoreExt {
   getUserById(id: string): TUser | undefined | Promise<TUser | undefined>
   getUserByEmail(email: string): TUser | undefined | Promise<TUser | undefined>
@@ -129,6 +131,8 @@ export interface AuthStore<TUser extends AuthUser = AuthUser> extends AuthStoreE
   listOAuthAccounts?(userId: string): OAuthAccount[] | Promise<OAuthAccount[]>
   /** Removes the account's link to `provider`; `true` when it had one. */
   deleteOAuthAccount?(userId: string, provider: string): boolean | Promise<boolean>
+  /** Removes the account's link to `provider` unless that leaves no way in (no password, no other link, and with `passkeys` no passkey), checking and removing in one step so two unlinks cannot each leave the other as the way in. Optional: without it prunelle checks then removes under a lock that only holds within one process. */
+  deleteOAuthAccountIfOtherWayIn?(userId: string, provider: string, options: { passkeys: boolean }): UnlinkOAuthResult | Promise<UnlinkOAuthResult>
 
   createToken(token: VerificationToken): void | Promise<void>
   consumeToken(tokenHash: string, kind: TokenKind): VerificationToken | undefined | Promise<VerificationToken | undefined>
@@ -455,6 +459,17 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
     setBan: state.security.setBan,
     clearBan: state.security.clearBan,
     ...memoryUsers(state, ext),
+    deleteOAuthAccountIfOtherWayIn(userId, provider, { passkeys }) {
+      const own = [...state.oauth].filter(([, a]) => a.userId === userId)
+      const found = own.find(([, a]) => a.provider === provider)
+      if (found === undefined)
+        return 'not-linked'
+      const otherWay = own.length > 1 || state.users.get(userId)?.passwordHash !== undefined || (passkeys && ext.methods.listPasskeys(userId).length > 0)
+      if (!otherWay)
+        return 'last-way-in'
+      state.oauth.delete(found[0])
+      return 'unlinked'
+    },
     exportUser(userId) {
       return exportMemoryUser(state, ext, userId)
     },
