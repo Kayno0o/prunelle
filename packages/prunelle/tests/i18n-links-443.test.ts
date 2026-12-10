@@ -51,7 +51,7 @@ describe('single-language routes', () => {
 })
 
 describe('islands', () => {
-  test('a link the island renders on the server is localised, and one it renders after hydration is followed to the locale', async () => {
+  test('a link the island renders on the server is localised, and so is one it renders after hydration', async () => {
     const chromePath = findChrome()
     if (chromePath === undefined)
       return
@@ -81,6 +81,7 @@ export function Menu() {
       expect(await page.getAttribute('#static', 'href')).toBe('/fr/about')
       await page.click('#toggle')
       await page.waitForSelector('#late')
+      expect(await page.getAttribute('#late', 'href')).toBe('/fr/about')
       await page.click('#late')
       await page.waitForFunction(() => location.pathname !== '/fr')
       expect(new URL(page.url()).pathname).toBe('/fr/about')

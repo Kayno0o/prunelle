@@ -6,10 +6,10 @@
     "/table": 6988
   },
   "bench-app (spa)": {
-    "/about": 6724,
-    "/": 9930,
-    "/regions": 10570,
-    "/table": 12957
+    "/about": 6764,
+    "/": 9970,
+    "/regions": 10610,
+    "/table": 12997
   },
   "bench-app (+analytics)": {
     "/about": 0,
@@ -36,10 +36,10 @@
     "/table": 6988
   },
   "bench-app (+i18n)": {
-    "/about": 0,
-    "/": 3908,
-    "/regions": 5612,
-    "/table": 6988
+    "/about": 683,
+    "/": 4591,
+    "/regions": 6295,
+    "/table": 7671
   },
   "bench-app (+jobs)": {
     "/about": 0,
