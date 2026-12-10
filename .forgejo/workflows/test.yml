@@ -64,7 +64,7 @@ jobs:
           apk add --cache-dir /tmp/apk-cache postgresql
           install -d -o postgres -g postgres /tmp/pg-data /run/postgresql
           su postgres -c "initdb -D /tmp/pg-data -A trust -U postgres" >/dev/null
-          su postgres -c "pg_ctl -D /tmp/pg-data -o '-c listen_addresses=127.0.0.1 -p 55432' -w start" >/dev/null
+          su postgres -c "pg_ctl -D /tmp/pg-data -o '-c listen_addresses=127.0.0.1 -c max_connections=300 -p 55432' -w start" >/dev/null
           su postgres -c "createdb -h 127.0.0.1 -p 55432 prunelle_test"
           echo "PRUNELLE_TEST_POSTGRES_URL=postgres://postgres@127.0.0.1:55432/prunelle_test" >> "$GITHUB_ENV"
 
