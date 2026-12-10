@@ -1,7 +1,7 @@
 // Deep reactive proxy store (tree-shakable: 0 B if unused).
 
 import type { HmrHost } from './hmr'
-import { batch, beginBatch, bumpWrites, endBatch, isBatching, isObserving, isSharedWrite, isTracking, pauseTracking, recordSharedWrite, resumeTracking, shareOutsideRender, sharedPath, SignalNode, untrack, writeRecorder } from './index'
+import { batch, beginBatch, bumpWrites, endBatch, forgetLastSharedWrite, isBatching, isObserving, isSharedWrite, isTracking, pauseTracking, recordSharedWrite, resumeTracking, shareOutsideRender, sharedPath, SignalNode, untrack, writeRecorder } from './index'
 
 declare const PRUNELLE_BROWSER: boolean | undefined
 declare const PRUNELLE_RECORD_WRITES: boolean | undefined
@@ -201,6 +201,7 @@ function setRaw(obj: object, key: PropertyKey, value: unknown, receiver: object,
   const recorder = (typeof PRUNELLE_RECORD_WRITES === 'undefined' || PRUNELLE_RECORD_WRITES) ? writeRecorder() : undefined
   const isShared = (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && isSharedWrite(obj)
   let dropped: [number, unknown][] | undefined
+  let recorded = false
   let restore: ((fixLen: boolean) => void) | undefined
   if (recorder || isShared) {
     if (isArr && key === 'length') {
@@ -226,14 +227,19 @@ function setRaw(obj: object, key: PropertyKey, value: unknown, receiver: object,
         self.length = prevLength
       }
     }
-    if (isShared && (!had || !Object.is(prev, rawValue))) {
+    // Recorded before the write, which a key or value the browser cannot be handed refuses; a write the object itself refuses (frozen, no setter) is forgotten again below.
+    recorded = isShared && (!had || !Object.is(prev, rawValue))
+    if (recorded) {
       const self = proxy as Record<PropertyKey, unknown>
       recordWrite(obj, key, () => self[key] = rawValue, () => restore!(isArr), rawValue)
     }
   }
   const ok = Reflect.set(obj, key, rawValue, receiver)
-  if (!ok)
+  if (!ok) {
+    if (recorded)
+      forgetLastSharedWrite()
     return false
+  }
   const changed = !had || !Object.is(prev, rawValue)
   const lenChanged = isArr && (obj as unknown[]).length !== prevLength
   // Undone through the proxy so readers hear it, and only while it still holds what this write put there, so a write confirmed since stays (#508). An element appended is spliced out, so the ones written after it move down; truncating `length` restores dropped elements.
@@ -273,11 +279,14 @@ function setRaw(obj: object, key: PropertyKey, value: unknown, receiver: object,
 function deleteRaw(obj: object, key: PropertyKey, handler: StoreHandler | undefined): boolean {
   const had = Object.hasOwn(obj, key)
   const prev = Reflect.get(obj, key, obj)
-  if (had && (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && isSharedWrite(obj)) {
+  const shared = had && (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && isSharedWrite(obj)
+  if (shared) {
     const self = wrap(obj) as Record<PropertyKey, unknown>
     recordWrite(obj, key, () => delete self[key], () => self[key] = prev, undefined, true)
   }
   const ok = Reflect.deleteProperty(obj, key)
+  if (shared && !ok)
+    forgetLastSharedWrite()
   if (had && ok) {
     const recorder = (typeof PRUNELLE_RECORD_WRITES === 'undefined' || PRUNELLE_RECORD_WRITES) ? writeRecorder() : undefined
     if (recorder) {

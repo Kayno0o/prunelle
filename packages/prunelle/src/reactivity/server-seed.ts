@@ -46,6 +46,11 @@ function replay(ops: readonly SharedWrite[], to: number, step: 'redo' | 'undo'):
   }
 }
 
+/** Internal, server only: forgets the write recorded last, when the object refused it. */
+export function forgetLastSharedWrite(): void {
+  seedsInUse?.ops.pop()
+}
+
 /** Internal, server only: starts a seeded server render and replays earlier islands' writes. */
 export function beginServerRender(seeds: RequestSeeds): number {
   const start = seeds.ops.length

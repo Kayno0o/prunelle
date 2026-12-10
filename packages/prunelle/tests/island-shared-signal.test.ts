@@ -76,6 +76,10 @@ describe('a build names module state only when something could write it during a
     expect(writes({ 'cart.ts': stateOnly, 'index.ts': "export * from './cart'", 'a.tsx': view('items.value = n').replace('./cart', './index') })).toBe(true)
   })
 
+  it('says yes for a signal no file exports, written by a render of its own file (#443)', () => {
+    expect(writes({ 'a.tsx': `import { signal } from 'prunelle'\nconst n = signal(0)\nexport function A() { n.value = 1\n return <output>{n.value}</output> }` })).toBe(true)
+  })
+
   it('says yes when a function beside the state writes it, as a render may call it', () => {
     expect(writes({ 'cart.ts': state, 'a.tsx': view('') })).toBe(true)
   })

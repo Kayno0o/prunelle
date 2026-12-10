@@ -104,8 +104,5 @@ function writesState(analysis: ModuleAnalysis, graph: Pick<ModuleGraph, 'analyse
 
 /** Whether a module of the app could write module-level state while an island renders on the server. */
 export function writesModuleState(graph: Pick<ModuleGraph, 'analyses' | 'resolve'>): boolean {
-  const files = [...graph.analyses].filter(([file]) => !isInNodeModules(file))
-  if (!files.some(([, a]) => a.stateExports.length > 0))
-    return false
-  return files.some(([, a]) => writesState(a, graph))
+  return [...graph.analyses].some(([file, a]) => !isInNodeModules(file) && writesState(a, graph))
 }
