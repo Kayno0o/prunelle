@@ -53,8 +53,13 @@ export interface SentMail {
   sentAt: string
 }
 
+export interface MailSendOptions {
+  /** `false`: try once and throw, because the caller (the `@prunellejs/jobs` queue) retries with its own backoff. Left out, a transport may retry inline a few times. */
+  retry?: false | undefined
+}
+
 export interface MailTransport {
-  send(mail: SentMail): Promise<void>
+  send(mail: SentMail, options?: MailSendOptions): Promise<void>
 }
 
 export interface MailPreviewEntry {

@@ -20,7 +20,7 @@ export type { SmtpOptions } from './smtp'
 export { postmark, resend, transportFromUrl } from './transports'
 export type { PostmarkOptions, ResendOptions } from './transports'
 export { MailDeliveryError, MailDeliveryUnknownError, MailNotConfiguredError } from './types'
-export type { MailAddress, MailAttachment, MailBody, Mailer, MailerOptions, MailMessage, MailPreviewEntry, MailPreviewOptions, MailPreviewRegisterOptions, MailRetryOptions, MailTransport, RenderedMail, RenderedMailPreview, SentMail } from './types'
+export type { MailAddress, MailAttachment, MailBody, Mailer, MailerOptions, MailMessage, MailPreviewEntry, MailPreviewOptions, MailPreviewRegisterOptions, MailRetryOptions, MailSendOptions, MailTransport, RenderedMail, RenderedMailPreview, SentMail } from './types'
 
 const DEFAULT_QUEUE_NAME = 'mail.deliver'
 const DEFAULT_RETRY_OPTIONS: JobsQueueOptions = { attempts: 3, backoff: 'exponential' }
@@ -157,7 +157,7 @@ async function deliverRecord(params: {
   }
 
   try {
-    await transport.send(record)
+    await transport.send(record, jobs !== undefined ? { retry: false } : undefined)
   }
   catch (error) {
     if (jobs !== undefined && !isNonRetryableMailError(error)) {
@@ -236,7 +236,7 @@ export function createMailer(options: MailerOptions = {}): Mailer {
         if (transport === undefined)
           throw new MailNotConfiguredError()
         try {
-          await transport.send(record)
+          await transport.send(record, { retry: false })
         }
         catch (error) {
           if (error instanceof MailDeliveryUnknownError)

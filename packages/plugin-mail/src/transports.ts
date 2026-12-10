@@ -1,6 +1,6 @@
 // Built-in HTTP transports (Resend, Postmark) and `MAIL_URL` transport parser (`smtp://`, `smtps://`, `resend://`, `postmark://`).
 
-import type { MailTransport, SentMail } from './types'
+import type { MailSendOptions, MailTransport, SentMail } from './types'
 import { smtp } from './smtp'
 import { attachmentToBase64, MailDeliveryError, MailDeliveryUnknownError, MailNotConfiguredError, validateAttachments, validateHeaders } from './types'
 
@@ -93,7 +93,7 @@ export function resend(options: ResendOptions = {}): MailTransport {
   const retries = options.retries ?? 2
   const retryBaseMs = options.retryBaseMs ?? DEFAULT_RETRY_BASE_MS
   return {
-    async send(mail: SentMail) {
+    async send(mail: SentMail, sendOptions?: MailSendOptions) {
       const apiKey = options.apiKey ?? process.env.RESEND_API_KEY
       if (!apiKey)
         throw new MailNotConfiguredError('RESEND_API_KEY is not set')
@@ -130,7 +130,7 @@ export function resend(options: ResendOptions = {}): MailTransport {
         },
         body,
         timeoutMs,
-        retries,
+        retries: sendOptions?.retry === false ? 0 : retries,
         retryBaseMs,
         idempotent: true,
       })
@@ -145,7 +145,7 @@ export function postmark(options: PostmarkOptions = {}): MailTransport {
   const retries = options.retries ?? 2
   const retryBaseMs = options.retryBaseMs ?? DEFAULT_RETRY_BASE_MS
   return {
-    async send(mail: SentMail) {
+    async send(mail: SentMail, sendOptions?: MailSendOptions) {
       const serverToken = options.serverToken ?? process.env.POSTMARK_SERVER_TOKEN
       if (!serverToken)
         throw new MailNotConfiguredError('POSTMARK_SERVER_TOKEN is not set')
@@ -183,7 +183,7 @@ export function postmark(options: PostmarkOptions = {}): MailTransport {
         },
         body,
         timeoutMs,
-        retries,
+        retries: sendOptions?.retry === false ? 0 : retries,
         retryBaseMs,
         idempotent: false,
       })

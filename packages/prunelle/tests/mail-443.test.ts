@@ -2,7 +2,8 @@ import { afterAll, describe, expect, it } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createMailer, MailDeliveryUnknownError, MailNotConfiguredError, postmark } from '../../plugin-mail/src/index'
+import { createJobs } from '../../plugin-jobs/src/index'
+import { createMailer, MailDeliveryUnknownError, MailNotConfiguredError, postmark, resend } from '../../plugin-mail/src/index'
 import { isCertificateError } from '../../plugin-mail/src/smtp'
 import { testApp } from '../src/test/index'
 
@@ -34,6 +35,45 @@ describe('mail correctness (#437, #443)', () => {
     expect(isCertificateError(coded('ERR_SSL_PROTOCOL_ERROR'))).toBe(false)
     expect(isCertificateError(new Error('no code'))).toBe(false)
     expect(isCertificateError(null)).toBe(false)
+  })
+
+  describe('retries are the job queue\'s alone when @prunellejs/jobs is present', () => {
+    async function requestsFor(status: number, withJobs: boolean): Promise<number> {
+      let requests = 0
+      const server = Bun.serve({ port: 0, fetch: () => { requests++; return new Response('nope', { status }) } })
+      const dir = mkdtempSync(join(tmpdir(), 'prunelle-mail-retry-'))
+      tempDirs.push(dir)
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Hi</h1> }\n')
+      const mailer = createMailer({
+        from: 'App <noreply@example.test>',
+        transport: resend({ apiKey: 'k', endpoint: `http://127.0.0.1:${server.port}/`, retryBaseMs: 1 }),
+      })
+      const jobs = createJobs({ autoStart: false })
+      const app = await testApp({ root: dir, plugins: withJobs ? [jobs, mailer] : [mailer] })
+      try {
+        await mailer.send({ to: 'b@example.test', subject: 'S', text: 't' }).catch(() => undefined)
+        if (withJobs)
+          await jobs.drain({ includeDelayed: true })
+        return requests
+      }
+      finally {
+        await app.app.dispose?.()
+        server.stop(true)
+      }
+    }
+
+    it('tries once inline and once per job attempt, not three times inside each', async () => {
+      expect(await requestsFor(503, true)).toBe(4)
+    })
+
+    it('keeps its small inline retry without jobs', async () => {
+      expect(await requestsFor(503, false)).toBe(3)
+    })
+
+    it('never retries a permanent 4xx', async () => {
+      expect(await requestsFor(422, true)).toBe(1)
+    })
   })
 
   it('forgets the server flags on shutdown', async () => {

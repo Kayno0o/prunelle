@@ -27,7 +27,7 @@ Tier: experimental. It may break in any minor release, outside prunelle's two-we
 - `optional`: when `false`/omitted, calling `send()` in `NODE_ENV=production` without a transport throws `MailNotConfiguredError`.
 - `previewRoute`: dev outbox URL (default `'/_pru/mail'`). `preview: false` disables the preview.
 - `previews`: array of `{ name, subject?, props?, render: () => MailBody }` templates rendered live in the dev outbox. You can also register previews imperatively via `mail.preview(name, Component, sampleProps, { subject? })` or `mail.preview(name, () => <Welcome ... />, { subject? })`.
-- `retries`: `{ queue?: string, attempts?: number, backoff?: 'exponential' | 'fixed' | number }` used when `@prunellejs/jobs` (`JOBS_SERVICE`) is registered. On transport failure, delivery is enqueued on `mail.deliver` with `{ key: record.id }` for durable deduplicated retries. Set `asyncQueue: true` to enqueue upfront without attempting inline send first.
+- `retries`: `{ queue?: string, attempts?: number, backoff?: 'exponential' | 'fixed' | number }` used when `@prunellejs/jobs` (`JOBS_SERVICE`) is registered. On transport failure, delivery is enqueued on `mail.deliver` with `{ key: record.id }` for durable deduplicated retries: with jobs the queue holds every retry, so `send()` and each job attempt call `transport.send(mail, { retry: false })` (one try, the transport's inline `retries` unused); without jobs `resend()`/`postmark()` keep their inline retry. Set `asyncQueue: true` to enqueue upfront without attempting inline send first.
 
 ## JSX/TSX Templates & Components
 
