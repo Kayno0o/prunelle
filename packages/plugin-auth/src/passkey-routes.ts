@@ -1,6 +1,7 @@
 // HTTP routes for WebAuthn passkeys: registration, passwordless login, 2FA verification, listing, and deletion.
 
 import type { RequestContext } from 'prunelle/server'
+import type { AuthFormMessages } from './form-messages'
 import type { AuthLimits, AuthRouteRegistrar } from './http'
 import type { AssertionVerifyInput, PasskeyError, PasskeyManager, RegisterVerifyInput } from './passkeys'
 import type { SecurityService } from './security'
@@ -9,7 +10,7 @@ import type { StepUp } from './step-up'
 import type { AuthStore, AuthUser } from './store'
 import type { TotpManager } from './totp'
 import { safeRedirect, wantsJson } from 'prunelle/server'
-import { keepOnlyThisSession } from './account'
+import { keepOnlyThisSession, refuse } from './account'
 import { fail, parseJsonBody } from './http'
 import { toPublicUser } from './store'
 import { respondTwoFactorChallenge } from './totp'
@@ -26,6 +27,7 @@ export interface PasskeyRoutesDeps<TUser extends AuthUser = AuthUser> {
   defaultRedirect: string
   requireEmailVerification: boolean
   security: SecurityService
+  messages: AuthFormMessages
 }
 
 // The step-up proof a JSON body carries next to the passkey's own fields.
@@ -241,9 +243,11 @@ export function registerPasskeyRoutes<TUser extends AuthUser = AuthUser>(deps: P
     const credentialId = (body.id ?? body.credentialId ?? '').trim()
     if (!credentialId)
       return fail(ctx, 400, 'Passkey id is required')
-    const deleted = await passkeys.deletePasskey(resolved.user.id, credentialId)
-    if (!deleted)
+    const outcome = await passkeys.removePasskey(resolved.user.id, credentialId)
+    if (outcome === 'not-found')
       return fail(ctx, 404, 'Passkey not found')
+    if (outcome === 'last-way-in')
+      return refuse(ctx, 'account.last-signin-method', () => ctx.json({ ok: false, error: deps.messages['account.last-signin-method'].text, code: 'account.last-signin-method' }, { status: 409 }))
     await deps.security.record(resolved.user.id, 'passkey.removed', { ctx })
     await keepOnlyThisSession(ctx, sessions, store, resolved.user.id)
     if (wantsJson(ctx.request))

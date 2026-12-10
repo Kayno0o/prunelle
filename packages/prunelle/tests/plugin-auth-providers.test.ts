@@ -218,6 +218,47 @@ for (const [label, makeStore] of storeKinds) {
     }
   })
 
+  test(`#475 ${label}: the last passkey of an account with no password and no provider is not removed`, async () => {
+    const { auth, app, signInWith, links, close } = await setup()
+    try {
+      const user = await auth.createUser({ email: 'oauth@example.com', emailVerified: true })
+      await auth.store.linkOAuthAccount({ provider: 'mock', providerAccountId: 'p-9', userId: user.id, createdAt: Date.now() })
+      await signInWith({ id: 'p-9', email: 'oauth@example.com', emailVerified: true })
+      await auth.store.createPasskey!({ id: 'cred-1', userId: user.id, publicKeyJwk: '{}', algorithm: -7, signCount: 0, createdAt: Date.now() })
+      expect((await app.post('/auth/oauth/mock/unlink', {}, JSON_HEADERS)).status).toBe(200)
+
+      const refused = await app.post('/auth/passkeys/delete', { id: 'cred-1' }, JSON_HEADERS)
+      expect([refused.status, ((await refused.json()) as { code: string }).code]).toEqual([409, 'account.last-signin-method'])
+      expect(await auth.store.listPasskeys!(user.id)).toHaveLength(1)
+      expect(await links(user.id)).toEqual([])
+
+      // A second passkey makes the first removable.
+      await auth.store.createPasskey!({ id: 'cred-2', userId: user.id, publicKeyJwk: '{}', algorithm: -7, signCount: 0, createdAt: Date.now() })
+      expect((await app.post('/auth/passkeys/delete', { id: 'cred-1' }, JSON_HEADERS)).status).toBe(200)
+      expect((await app.post('/auth/passkeys/delete', { id: 'cred-9' }, JSON_HEADERS)).status).toBe(404)
+    }
+    finally {
+      await close()
+    }
+  })
+
+  test(`#475 ${label}: a passkey removal and a provider unlink sent together leave the account one way in`, async () => {
+    const { auth, app, signInWith, links, close } = await setup()
+    try {
+      const user = await auth.createUser({ email: 'oauth@example.com', emailVerified: true })
+      await auth.store.linkOAuthAccount({ provider: 'mock', providerAccountId: 'p-9', userId: user.id, createdAt: Date.now() })
+      await auth.store.createPasskey!({ id: 'cred-1', userId: user.id, publicKeyJwk: '{}', algorithm: -7, signCount: 0, createdAt: Date.now() })
+      await signInWith({ id: 'p-9', email: 'oauth@example.com', emailVerified: true })
+
+      const answers = await Promise.all([app.post('/auth/oauth/mock/unlink', {}, JSON_HEADERS), app.post('/auth/passkeys/delete', { id: 'cred-1' }, JSON_HEADERS)])
+      expect(answers.map(res => res.status).sort()).toEqual([200, 409])
+      expect((await links(user.id)).length + (await auth.store.listPasskeys!(user.id)).length).toBe(1)
+    }
+    finally {
+      await close()
+    }
+  })
+
   test(`#475 ${label}: an account made through a provider sets its first password, once, and then signs in with it`, async () => {
     const { auth, app, signInWith, close } = await setup()
     try {

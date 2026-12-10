@@ -1,7 +1,7 @@
 // Sessions, OAuth links, sign-in tokens and the activity `inactivity` reads, for `postgresAuthStore`.
 
 import type { SQL } from 'bun'
-import type { AuthSession, AuthStore, InactiveUser, OAuthAccount, TokenKind, UnlinkOAuthResult, VerificationToken } from './store'
+import type { AuthSession, AuthStore, InactiveUser, OAuthAccount, RemovePasskeyResult, TokenKind, UnlinkOAuthResult, VerificationToken } from './store'
 import { normalizeEmail } from './store'
 
 export interface SessionRow {
@@ -59,7 +59,7 @@ async function listInactiveUsers(sql: SQL, before: number): Promise<InactiveUser
   }))
 }
 
-type SessionMethods = Pick<AuthStore, 'getSession' | 'listSessions' | 'createSession' | 'updateSessionExpiry' | 'listInactiveUsers' | 'markInactivityWarned' | 'deleteSession' | 'deleteUserSessions' | 'getOAuthAccount' | 'linkOAuthAccount' | 'deleteUserOAuthAccounts' | 'listOAuthAccounts' | 'deleteOAuthAccount' | 'deleteOAuthAccountIfOtherWayIn' | 'createToken' | 'hasToken' | 'consumeToken' | 'deleteUserTokens'>
+type SessionMethods = Pick<AuthStore, 'getSession' | 'listSessions' | 'createSession' | 'updateSessionExpiry' | 'listInactiveUsers' | 'markInactivityWarned' | 'deleteSession' | 'deleteUserSessions' | 'getOAuthAccount' | 'linkOAuthAccount' | 'deleteUserOAuthAccounts' | 'listOAuthAccounts' | 'deleteOAuthAccount' | 'deleteOAuthAccountIfOtherWayIn' | 'deletePasskeyIfOtherWayIn' | 'createToken' | 'hasToken' | 'consumeToken' | 'deleteUserTokens'>
 
 export function postgresSessionMethods(using: Using): Required<SessionMethods> {
   return {
@@ -135,6 +135,17 @@ export function postgresSessionMethods(using: Using): Required<SessionMethods> {
         return 'last-way-in'
       await tx`delete from prunelle_auth_oauth where user_id = ${userId} and provider = ${provider}`
       return 'unlinked'
+    })),
+    deletePasskeyIfOtherWayIn: async (userId, credentialId) => using(async sql => sql.begin(async (tx): Promise<RemovePasskeyResult> => {
+      const [user]: Array<{ password_hash: string | null }> = await tx`select password_hash from prunelle_auth_users where id = ${userId} for update`
+      const own: Array<{ id: string }> = await tx`select id from prunelle_auth_passkeys where user_id = ${userId}`
+      if (!own.some(row => row.id === credentialId))
+        return 'not-found'
+      const [{ count }] = await tx`select count(*) as count from prunelle_auth_oauth where user_id = ${userId}` as [{ count: number | string }]
+      if (own.length < 2 && user?.password_hash == null && Number(count) === 0)
+        return 'last-way-in'
+      await tx`delete from prunelle_auth_passkeys where user_id = ${userId} and id = ${credentialId}`
+      return 'deleted'
     })),
     createToken: async (token: VerificationToken) => using(async (sql) => {
       await sql`insert into prunelle_auth_tokens (token_hash, user_id, email, kind, expires_at) values (${token.tokenHash}, ${token.userId ?? null}, ${normalizeEmail(token.email)}, ${token.kind}, ${token.expiresAt})`

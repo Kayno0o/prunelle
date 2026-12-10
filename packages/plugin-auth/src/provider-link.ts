@@ -11,7 +11,7 @@ import type { AuthStore, AuthUser, UnlinkOAuthResult } from './store'
 import { wantsJson } from 'prunelle/server'
 import { keepOnlyThisSession, refuse } from './account'
 import { fail, formPagePath, respondAuthError, withQueryParam } from './http'
-import { createKeyedLock } from './store-ext'
+import { waysInLockFor } from './store-ext'
 
 interface ProviderLinkDeps<TUser extends AuthUser> {
   store: AuthStore<TUser>
@@ -68,7 +68,7 @@ export function registerProviderRoutes<TUser extends AuthUser>(deps: ProviderRou
   })
 
   // An account keeps a way in: a password, a passkey or another provider besides the one going. The store does check and removal in one step; without that they run under a lock held within this process.
-  const unlinkLock = createKeyedLock()
+  const unlinkLock = waysInLockFor(store)
   async function unlinkKeepingAWayIn(userId: string, providerId: string): Promise<UnlinkOAuthResult> {
     const options = { passkeys: deps.passkeysEnabled }
     if (store.deleteOAuthAccountIfOtherWayIn)

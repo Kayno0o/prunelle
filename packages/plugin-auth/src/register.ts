@@ -128,7 +128,7 @@ export function registerServerRoutes<TUser extends AuthUser>(api: ServerPluginAP
   if (w.totpEnabled)
     registerTotpRoutes({ authRoute, limits, store, sessions, stepUp, totp, basePath, defaultRedirect, messages, security: w.security })
   if (w.passkeysEnabled)
-    registerPasskeyRoutes({ authRoute, limits, store, sessions, stepUp, passkeys, totp, twoFactorRedirect, defaultRedirect, requireEmailVerification, security: w.security })
+    registerPasskeyRoutes({ authRoute, limits, store, sessions, stepUp, passkeys, totp, twoFactorRedirect, defaultRedirect, requireEmailVerification, security: w.security, messages })
   registerAdminRoutes({ authRoute, sessions, admin: w.admin, hasRole: w.hasRole })
   if (w.orgsEnabled)
     registerOrgRoutes({ authRoute, limits, sessions, orgs, defaultRedirect, hasMailTransport, mailedLinkOrigin })

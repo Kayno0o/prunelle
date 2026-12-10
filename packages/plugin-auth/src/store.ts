@@ -97,6 +97,7 @@ export type DeleteUserResult
     | { status: 'last-owner', orgName: string }
 
 export type UnlinkOAuthResult = 'unlinked' | 'not-linked' | 'last-way-in'
+export type RemovePasskeyResult = 'deleted' | 'not-found' | 'last-way-in'
 
 export interface AuthStore<TUser extends AuthUser = AuthUser> extends AuthStoreExt {
   getUserById(id: string): TUser | undefined | Promise<TUser | undefined>
@@ -133,6 +134,9 @@ export interface AuthStore<TUser extends AuthUser = AuthUser> extends AuthStoreE
   deleteOAuthAccount?(userId: string, provider: string): boolean | Promise<boolean>
   /** Removes the account's link to `provider` unless that leaves no way in (no password, no other link, and with `passkeys` no passkey), checking and removing in one step so two unlinks cannot each leave the other as the way in. Optional: without it prunelle checks then removes under a lock that only holds within one process. */
   deleteOAuthAccountIfOtherWayIn?(userId: string, provider: string, options: { passkeys: boolean }): UnlinkOAuthResult | Promise<UnlinkOAuthResult>
+
+  /** Removes the passkey unless that leaves the account with no way in (no password, no provider link, no other passkey), checking and removing in one step, so it and `deleteOAuthAccountIfOtherWayIn` cannot each leave the other as the way in. Optional: without it prunelle checks then removes under a lock that only holds within one process. */
+  deletePasskeyIfOtherWayIn?(userId: string, credentialId: string): RemovePasskeyResult | Promise<RemovePasskeyResult>
 
   createToken(token: VerificationToken): void | Promise<void>
   consumeToken(tokenHash: string, kind: TokenKind): VerificationToken | undefined | Promise<VerificationToken | undefined>
@@ -474,6 +478,16 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
         return 'last-way-in'
       state.oauth.delete(found[0])
       return 'unlinked'
+    },
+    deletePasskeyIfOtherWayIn(userId, credentialId) {
+      const own = ext.methods.listPasskeys(userId) as PasskeyRecord[]
+      if (!own.some(p => p.id === credentialId))
+        return 'not-found'
+      const otherWay = own.length > 1 || state.users.get(userId)?.passwordHash !== undefined || [...state.oauth.values()].some(a => a.userId === userId)
+      if (!otherWay)
+        return 'last-way-in'
+      ext.methods.deletePasskey(userId, credentialId)
+      return 'deleted'
     },
     exportUser(userId) {
       return exportMemoryUser(state, ext, userId)

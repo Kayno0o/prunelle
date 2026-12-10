@@ -1,7 +1,7 @@
 // Zero-dependency production SQLite AuthStore built natively on `bun:sqlite`.
 // Works out-of-the-box in single-binary `prunelle build --compile` deployments.
 
-import type { AuthSession, AuthStore, AuthUser, DeleteUserResult, OAuthAccount, PasskeyRecord, TokenKind, UnlinkOAuthResult, UserExport, VerificationToken } from './store'
+import type { AuthSession, AuthStore, AuthUser, DeleteUserResult, OAuthAccount, PasskeyRecord, RemovePasskeyResult, TokenKind, UnlinkOAuthResult, UserExport, VerificationToken } from './store'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, resolve } from 'node:path'
 import { Database } from 'bun:sqlite'
@@ -311,19 +311,35 @@ function exportSqliteUser(
   }
 }
 
-function oauthMethods(db: Database, q: ReturnType<typeof prepareCoreQueries>, hasPasskey: (userId: string) => boolean): Required<Pick<AuthStore, 'getOAuthAccount' | 'linkOAuthAccount' | 'deleteUserOAuthAccounts' | 'listOAuthAccounts' | 'deleteOAuthAccount' | 'deleteOAuthAccountIfOtherWayIn'>> {
+interface SqlitePasskeys {
+  list: (userId: string) => PasskeyRecord[]
+  remove: (userId: string, credentialId: string) => void
+}
+
+function oauthMethods(db: Database, q: ReturnType<typeof prepareCoreQueries>, passkeyStore: SqlitePasskeys): Required<Pick<AuthStore, 'getOAuthAccount' | 'linkOAuthAccount' | 'deleteUserOAuthAccounts' | 'listOAuthAccounts' | 'deleteOAuthAccount' | 'deleteOAuthAccountIfOtherWayIn' | 'deletePasskeyIfOtherWayIn'>> {
+  const hasPassword = (userId: string): boolean => rowToUser(q.qUserById.get(userId))?.passwordHash !== undefined
   const unlinkTx = db.transaction((userId: string, provider: string, passkeys: boolean): UnlinkOAuthResult => {
     const own = q.qListUserOAuth.all(userId)
     if (!own.some(r => r.provider === provider))
       return 'not-linked'
-    const otherWay = own.length > 1 || rowToUser(q.qUserById.get(userId))?.passwordHash !== undefined || (passkeys && hasPasskey(userId))
+    const otherWay = own.length > 1 || hasPassword(userId) || (passkeys && passkeyStore.list(userId).length > 0)
     if (!otherWay)
       return 'last-way-in'
     q.qDelUserProviderOAuth.run(userId, provider)
     return 'unlinked'
   })
+  const removePasskeyTx = db.transaction((userId: string, credentialId: string): RemovePasskeyResult => {
+    const own = passkeyStore.list(userId)
+    if (!own.some(p => p.id === credentialId))
+      return 'not-found'
+    if (own.length < 2 && !hasPassword(userId) && q.qListUserOAuth.all(userId).length === 0)
+      return 'last-way-in'
+    passkeyStore.remove(userId, credentialId)
+    return 'deleted'
+  })
   return {
     deleteOAuthAccountIfOtherWayIn: (userId, provider, { passkeys }) => unlinkTx.immediate(userId, provider, passkeys),
+    deletePasskeyIfOtherWayIn: (userId, credentialId) => removePasskeyTx.immediate(userId, credentialId),
     getOAuthAccount(provider, providerAccountId) {
       const r = q.qGetOAuth.get(provider, providerAccountId)
       return r === null ? undefined : { provider: r.provider, providerAccountId: r.provider_account_id, userId: r.user_id, createdAt: r.created_at }
@@ -525,7 +541,10 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
     deleteUserSessions(userId) {
       qDelUserSessions.run(userId)
     },
-    ...oauthMethods(db, queries, userId => (ext.methods.listPasskeys(userId) as PasskeyRecord[]).length > 0),
+    ...oauthMethods(db, queries, {
+      list: userId => ext.methods.listPasskeys(userId) as PasskeyRecord[],
+      remove: (userId, credentialId) => void ext.methods.deletePasskey(userId, credentialId),
+    }),
     createToken(token: VerificationToken) {
       qInsertToken.run(token.tokenHash, token.userId ?? null, normalizeEmail(token.email), token.kind, token.expiresAt)
     },

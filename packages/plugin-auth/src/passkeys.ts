@@ -2,14 +2,14 @@
 
 import type { RequestContext } from 'prunelle/server'
 import type { SessionManager } from './session'
-import type { AuthStore, AuthUser, PasskeyRecord, PasskeySummary } from './store'
+import type { AuthStore, AuthUser, PasskeyRecord, PasskeySummary, RemovePasskeyResult } from './store'
 import { safeEqual } from 'prunelle/server'
 import { fromBase64Url, randomToken, sha256Bytes, sha256Hex, signJson, toBase64Url, verifyJson } from './crypto'
 import { linkOrigin } from './http'
 import { createScopedCookie } from './session-cookie'
 import { normalizeEmail, toPasskeySummary } from './store'
 import { AuthStoreConflict } from './store-errors'
-import { createKeyedLock } from './store-ext'
+import { createKeyedLock, waysInLockFor } from './store-ext'
 import { COSE_ALG_EDDSA, COSE_ALG_ES256, COSE_ALG_RS256, coseKeyToJwk, decodeCborExact, importPasskeyKey, parseAuthenticatorData, verifyWebAuthnSignature } from './webauthn-crypto'
 
 export const CHALLENGE_TTL_MS = 5 * 60 * 1000
@@ -93,6 +93,8 @@ export interface PasskeyManager {
   verifyAssertion(ctx: RequestContext, purpose: 'login' | '2fa', input: AssertionVerifyInput, expectedUserId?: string): Promise<{ passkey: PasskeyRecord, userId: string }>
   listPasskeys(userId: string): Promise<PasskeySummary[]>
   deletePasskey(userId: string, credentialId: string): Promise<boolean>
+  /** `deletePasskey` unless it is the account's last way in (no password, provider link or other passkey), checked and removed in one step. */
+  removePasskey(userId: string, credentialId: string): Promise<RemovePasskeyResult>
 }
 
 function requirePasskeyStore<TUser extends AuthUser>(store: AuthStore<TUser>) {
@@ -463,6 +465,24 @@ export function createPasskeyManager<TUser extends AuthUser = AuthUser>(deps: Pa
     async deletePasskey(userId, credentialId) {
       const ps = requirePasskeyStore(store)
       return await sessions.observeAsync(ps.deletePasskey(userId, credentialId))
+    },
+
+    async removePasskey(userId, credentialId) {
+      const ps = requirePasskeyStore(store)
+      if (store.deletePasskeyIfOtherWayIn)
+        return await sessions.observeAsync(store.deletePasskeyIfOtherWayIn(userId, credentialId))
+      return waysInLockFor(store)(userId, async () => {
+        const own = await sessions.observeAsync(ps.listPasskeys(userId))
+        if (!own.some(p => p.id === credentialId))
+          return 'not-found'
+        const otherWay = own.length > 1
+          || (await sessions.observeAsync(store.getUserById(userId)))?.passwordHash !== undefined
+          || ((await sessions.observeAsync(store.listOAuthAccounts?.(userId))) ?? []).length > 0
+        if (!otherWay)
+          return 'last-way-in'
+        await sessions.observeAsync(ps.deletePasskey(userId, credentialId))
+        return 'deleted'
+      })
     },
   }
 }

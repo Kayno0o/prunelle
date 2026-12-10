@@ -104,6 +104,18 @@ export type UpdateOrgMemberRoleResult
 
 export type RemoveOrgMemberResult = 'removed' | 'not-found' | 'last-owner'
 
+const waysInLocks = new WeakMap<object, ReturnType<typeof createKeyedLock>>()
+
+/** The lock, per store, that a provider unlink and a passkey removal share when the store cannot do their check and write in one step. */
+export function waysInLockFor(store: object): ReturnType<typeof createKeyedLock> {
+  let lock = waysInLocks.get(store)
+  if (lock === undefined) {
+    lock = createKeyedLock()
+    waysInLocks.set(store, lock)
+  }
+  return lock
+}
+
 /** Serializes async operations sharing a key within one process, cleaning up map entries once idle. */
 export function createKeyedLock(): <T>(key: string, fn: () => Promise<T>) => Promise<T> {
   const queues = new Map<string, Promise<void>>()
