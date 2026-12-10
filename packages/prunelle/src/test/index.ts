@@ -16,7 +16,7 @@ import { POSTGRES_RE } from '../server/shared-store'
 import { isPlainObject } from '../server/page'
 import { hasBuildHooks, hasPrerenderedRoutes, rememberBuild, reusableBuild, type TestBuild } from './build-reuse'
 import type { StubAnswer, TestClock } from './outside'
-import { guardOutgoing, testClock } from './outside'
+import { appOutside } from './outside'
 import type { TestWebSocket, TestWebSocketOptions } from './websocket'
 import { openTestWebSocket } from './websocket'
 
@@ -213,8 +213,7 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
   const { outDir, manifest } = options.prebuilt ? { outDir: options.outDir ?? latestOutDirs.get(root), manifest: undefined } : await buildForTest(root, options)
 
   const errors: string[] = []
-  const outside = guardOutgoing(errors)
-  const time = testClock()
+  const outside = appOutside(errors)
   // A SQLite store of the app's config, or `:memory:`, becomes a temp file of this app alone, so a test never touches the database `prunelle dev` uses.
   let storeDir: string | undefined
   const tempStore = (): string => {
@@ -225,7 +224,7 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
     if (storeDir !== undefined)
       rmSync(storeDir, { recursive: true, force: true })
   }
-  const { app, entry } = await startBuiltApp({
+  const { app, entry } = await outside.run(() => startBuiltApp({
     root: options.root,
     outDir,
     dev: options.dev,
@@ -236,9 +235,8 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
     errorSink: ({ error, request, source }) => {
       errors.push(`${source} ${request.method} ${new URL(request.url).pathname}: ${error instanceof Error ? error.message : String(error)}`)
     },
-  }).catch((error: unknown) => {
+  })).catch((error: unknown) => {
     outside.release()
-    time.restore()
     removeStore()
     throw error
   })
@@ -284,7 +282,7 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
       withCookies = new Request(req, { headers })
     }
 
-    const res = await app.handle(withCookies)
+    const res = await outside.run(() => app.handle(withCookies))
     storeSetCookies(res)
     return res
   }
@@ -299,11 +297,10 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
     for (const closeSocket of [...activeSockets])
       closeSocket()
     try {
-      await disposeApp?.()
+      await outside.run(async () => disposeApp?.())
     }
     finally {
       removeStore()
-      time.restore()
       outside.release()
     }
   }
@@ -336,7 +333,7 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
       })
     },
     ws(path, wsOptions) {
-      return openTestWebSocket(app, path, cookieHeader, storeSetCookiesFromHeaders, activeSockets, wsOptions)
+      return outside.run(() => openTestWebSocket(app, path, cookieHeader, storeSetCookiesFromHeaders, activeSockets, wsOptions))
     },
     async import<P extends string>(path: P) {
       const source = relPosix(options.root, resolve(options.root, path))
@@ -358,7 +355,7 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
     clearCookies() {
       cookies.clear()
     },
-    clock: time.clock,
+    clock: outside.clock,
     stub: outside.stub,
     dispose,
     [Symbol.asyncDispose]: dispose,
