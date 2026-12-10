@@ -55,7 +55,7 @@ export interface InactiveUser {
   id: string
   email: string
   activeAt: number
-  /** When its owner was mailed that the account will be deleted; cleared by the next sign-in. */
+  /** The purge's stamp: when its owner was mailed that the account will be deleted, or a claim of that mail or of the deletion (a negative number, or one above 2^50), which a run that dies leaves to lapse. Kept as given and cleared by the next sign-in. */
   warnedAt?: number | undefined
 }
 

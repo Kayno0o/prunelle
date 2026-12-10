@@ -19,6 +19,21 @@ export interface InactivityPeriod { days: number, warnDays: number }
 
 const DAY_MS = 86_400_000
 
+// How long a claim of a warning or of a deletion holds before another run takes it over.
+const LEASE_MS = 3_600_000
+// The warning stamp of an account says where it stands: absent is not warned, `-t` a warning claimed at t and not yet sent, `t` a warning sent at t, `DELETING + t` a deletion claimed at t.
+const DELETING = 2 ** 50
+
+function nextStep(stamp: number | undefined, now: number, warnMs: number): 'warn' | 'delete' | 'wait' {
+  if (stamp === undefined)
+    return 'warn'
+  if (stamp < 0)
+    return now + stamp >= LEASE_MS ? 'warn' : 'wait'
+  if (stamp >= DELETING)
+    return now - (stamp - DELETING) >= LEASE_MS ? 'delete' : 'wait'
+  return stamp <= now - warnMs ? 'delete' : 'wait'
+}
+
 export function inactivityPeriod(option: boolean | InactivityOptions | undefined): InactivityPeriod | undefined {
   if (option === undefined || option === false)
     return undefined
@@ -87,23 +102,32 @@ export function createInactivityPurge<TUser extends AuthUser>(deps: PurgeDeps<TU
     // Of several processes running this purge (`prunelle start --workers`), the one whose compare-and-set lands warns or deletes the account, and the others pass it by.
     const claim = async (userId: string, at: number | undefined, expected?: number): Promise<boolean> => await markWarned(userId, at, expected) !== false
     for (const user of await store.listInactiveUsers(now - (period.days - period.warnDays) * DAY_MS)) {
+      const stamp = user.warnedAt
+      const step = nextStep(stamp, now, period.warnDays * DAY_MS)
       try {
-        if (user.warnedAt === undefined) {
-          if (!await claim(user.id, now))
+        if (step === 'warn') {
+          // A claim the deletion ignores, until the mail is sent: a process that dies in between leaves it to lapse, and the next run warns again.
+          if (!await claim(user.id, -now, stamp))
             continue
           try {
             await deliverMail(warningMail(user.email, url, period))
           }
           catch (error) {
             // A warning that was not sent is claimed back, so the next run mails it again.
-            await claim(user.id, undefined, now)
+            try {
+              await claim(user.id, stamp, -now)
+            }
+            catch (backError) {
+              console.error(`prunelle: @prunellejs/auth could not release the warning claim of the inactive account ${user.id}; it is mailed again once the claim lapses.`, backError)
+            }
             throw error
           }
           done.warned++
+          await claim(user.id, Date.now(), -now)
         }
-        else if (user.warnedAt <= now - period.warnDays * DAY_MS && user.activeAt <= now - period.days * DAY_MS) {
-          // The stamp moves by a millisecond to claim the deletion.
-          if (!await claim(user.id, user.warnedAt + 1, user.warnedAt))
+        else if (step === 'delete' && user.activeAt <= now - period.days * DAY_MS) {
+          // A deletion claim the listing still returns but no run takes before it lapses, so two runs never delete one account and one that died mid-way is retried.
+          if (!await claim(user.id, DELETING + now, stamp))
             continue
           await account.deleteUser(user.id)
           done.deleted++
@@ -111,7 +135,7 @@ export function createInactivityPurge<TUser extends AuthUser>(deps: PurgeDeps<TU
       }
       catch (error) {
         // A mail that failed is sent again at the next run; an account its deletion refused (the last owner of a shared organization, an app hook) stays.
-        console.error(`prunelle: @prunellejs/auth could not ${user.warnedAt === undefined ? 'warn' : 'delete'} the inactive account ${user.id}; it tries again tomorrow.`, error)
+        console.error(`prunelle: @prunellejs/auth could not ${step === 'warn' ? 'warn' : 'delete'} the inactive account ${user.id}; it tries again tomorrow.`, error)
       }
     }
     return done

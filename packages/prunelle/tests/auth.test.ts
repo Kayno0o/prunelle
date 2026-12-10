@@ -1169,6 +1169,84 @@ describe('accounts nobody signs in to are deleted after a warning mail (#334)', 
     })
   }
 
+  for (const [kind, makeStore] of Object.entries(stores)) {
+    test(`#443 ${kind}: a process that dies after claiming a warning leaves a warning for the next run, never a deletion without one`, async () => {
+      const store = makeStore()
+      const crashed = idleAuth(store, { sendMail: () => new Promise<void>(() => {}) })
+      at(0)
+      const user = await crashed.auth.createUser({ email: 'lost@example.com' })
+      at(700)
+      void crashed.auth.purgeInactive()
+      await Bun.sleep(50)
+
+      // The claim is still held: another process does not warn it a second time at once.
+      const mailed: string[] = []
+      const next = idleAuth(store, { sendMail: (m) => { mailed.push(m.to) } })
+      expect(await next.auth.purgeInactive()).toEqual({ warned: 0, deleted: 0 })
+
+      // A day on the lease has run out: the account is warned, not deleted.
+      at(731)
+      expect(await next.auth.purgeInactive()).toEqual({ warned: 1, deleted: 0 })
+      expect(mailed).toEqual(['lost@example.com'])
+      expect(next.deleted).toEqual([])
+      expect((await store.getUserById(user.id))?.email).toBe('lost@example.com')
+
+      at(762)
+      expect(await next.auth.purgeInactive()).toEqual({ warned: 0, deleted: 1 })
+      expect(next.deleted).toEqual(['lost@example.com'])
+    })
+
+    test(`#443 ${kind}: a second process listing after the first claimed the deletion does not delete again, and a crashed deletion is retried later`, async () => {
+      const store = makeStore()
+      let release = (): void => {}
+      const hooks: string[] = []
+      let hang = true
+      const first = idleAuth(store, { onDeleteUser: async (u) => {
+        hooks.push(u.email)
+        if (hang)
+          await new Promise<void>((resolve) => { release = resolve })
+      } })
+      const second = idleAuth(store, { onDeleteUser: (u) => { hooks.push(u.email) } })
+      at(0)
+      await first.auth.createUser({ email: 'twice@example.com' })
+      at(700)
+      await first.auth.purgeInactive()
+      at(731)
+      const running = first.auth.purgeInactive()
+      await Bun.sleep(50)
+      expect(await second.auth.purgeInactive()).toEqual({ warned: 0, deleted: 0 })
+      expect(hooks).toEqual(['twice@example.com'])
+      release()
+      expect(await running).toEqual({ warned: 0, deleted: 1 })
+      expect(hooks).toEqual(['twice@example.com'])
+      hang = false
+    })
+  }
+
+  test('#443 a failing claim-back does not hide the mail error', async () => {
+    const store = memoryAuthStore()
+    const real = store.markInactivityWarned!.bind(store)
+    const { auth } = idleAuth(store, { sendMail: () => { throw new Error('SMTP down') } })
+    store.markInactivityWarned = async (id, to, expected) => {
+      if (to === undefined)
+        throw new Error('store down')
+      return await real(id, to, expected)
+    }
+    at(0)
+    await auth.createUser({ email: 'masked@example.com' })
+    at(700)
+    const errors: unknown[][] = []
+    const original = console.error
+    console.error = (...args: unknown[]) => { errors.push(args) }
+    try {
+      await auth.purgeInactive()
+    }
+    finally {
+      console.error = original
+    }
+    expect(errors.flat().map(String).join('\n')).toContain('SMTP down')
+  })
+
   test('createAuth refuses a warning that would not come before the deletion', () => {
     expect(() => createAuth({ secret, inactivity: { days: 30, warnDays: 30 } })).toThrow('prunelle: createAuth({ inactivity }) needs `days` above `warnDays`, and `warnDays` above 0: got days 30, warnDays 30.')
     expect(() => createAuth({ secret, inactivity: { warnDays: 0 } })).toThrow('got days 730, warnDays 0')
