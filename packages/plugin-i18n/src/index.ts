@@ -8,6 +8,7 @@ import type { I18nKey, I18nVars, Messages } from './messages'
 import type { CanonicalRouteIndex, I18nBuildData, RouteLangIndex } from './routes'
 import { definePlugin, I18N_CONFIG_SERVICE } from 'prunelle/config'
 import { escAttr, isTrustedOrigin, safeRedirect } from 'prunelle/server'
+import { clientLinkScript, withClientLinks } from './client-links'
 import { createDetectMiddleware, isRtl, LOCALE_COOKIE, LOCALE_COOKIE_DECLARATION, LOCALE_COOKIE_MAX_AGE, SWITCH_PATH } from './detect'
 import { cachedIntl } from './intl-cache'
 import { missingKeys, orphanKeys, pluralProblems, runI18nCheck, translate, writeMessageKeyTypes } from './messages'
@@ -496,6 +497,7 @@ function expandPrerenderPaths(state: I18nState, paths: readonly string[], routeP
 export function i18n(options: I18nOptions): PrunellePlugin {
   validateOptions(options)
   const { locales, defaultLocale, messages = {}, prefixDefault = false, detectLocale = true } = options
+  const linkScript = clientLinkScript(locales, NON_HTML_EXT_RE)
   const state: I18nState = {
     locales,
     defaultLocale,
@@ -517,6 +519,7 @@ export function i18n(options: I18nOptions): PrunellePlugin {
     enforce: 'pre',
     providesLocals: ['locale', 't', 'localize', 'switchLocale', 'alternates'],
     cookies: detectLocale ? [LOCALE_COOKIE_DECLARATION] : [],
+    inlineScripts: [linkScript],
 
     build(ctx) {
       if (ctx.routesDir !== undefined)
@@ -573,7 +576,7 @@ export function i18n(options: I18nOptions): PrunellePlugin {
       // Prefix internal <a href="/..."> links for non-default locales only
       if (locale === defaultLocale && !prefixDefault)
         return html
-      return localizeHtmlLinks(html, locale, state.localeSet, state.activeAssetPrefix)
+      return withClientLinks(localizeHtmlLinks(html, locale, state.localeSet, state.activeAssetPrefix), linkScript, state.activeAssetPrefix)
     },
 
     check(ctx) {
