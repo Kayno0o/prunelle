@@ -1,7 +1,7 @@
 // Deep reactive proxy store (tree-shakable: 0 B if unused).
 
 import type { HmrHost } from './hmr'
-import { batch, beginBatch, bumpWrites, endBatch, forgetLastSharedWrite, isBatching, isObserving, isSharedWrite, isTracking, pauseTracking, recordSharedWrite, resumeTracking, shareOutsideRender, sharedPath, SignalNode, untrack, writeRecorder } from './index'
+import { batch, beginBatch, bumpWrites, endBatch, forgetSharedWrite, isBatching, isObserving, isSharedWrite, isTracking, pauseTracking, recordSharedWrite, resumeTracking, shareOutsideRender, sharedPath, SignalNode, untrack, writeRecorder } from './index'
 
 declare const PRUNELLE_BROWSER: boolean | undefined
 declare const PRUNELLE_RECORD_WRITES: boolean | undefined
@@ -174,9 +174,9 @@ function evictTruncated(handler: StoreHandler | undefined, nextLen: number, prev
 }
 
 // A write to a store every request shares, kept in the request: `redo` applies it again for the islands after, `undo` takes it back.
-function recordWrite(obj: object, key: PropertyKey, redo: () => void, undo: () => void, value: unknown, deleted = false): void {
+function recordWrite(obj: object, key: PropertyKey, redo: () => void, undo: () => void, value: unknown, deleted = false): number {
   const { root, path } = sharedPath(obj)
-  recordSharedWrite(metaCache.get(root)!.proxy, [...path, key], redo, undo, value, deleted)
+  return recordSharedWrite(metaCache.get(root)!.proxy, [...path, key], redo, undo, value, deleted)
 }
 
 function notifySet(obj: object, handler: StoreHandler | undefined, key: PropertyKey, had: boolean, isArr: boolean, changed: boolean, lenChanged: boolean, prevLength: number): void {
@@ -201,7 +201,7 @@ function setRaw(obj: object, key: PropertyKey, value: unknown, receiver: object,
   const recorder = (typeof PRUNELLE_RECORD_WRITES === 'undefined' || PRUNELLE_RECORD_WRITES) ? writeRecorder() : undefined
   const isShared = (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && isSharedWrite(obj)
   let dropped: [number, unknown][] | undefined
-  let recorded = false
+  let recordedAt = -1
   let restore: ((fixLen: boolean) => void) | undefined
   if (recorder || isShared) {
     if (isArr && key === 'length') {
@@ -228,16 +228,15 @@ function setRaw(obj: object, key: PropertyKey, value: unknown, receiver: object,
       }
     }
     // Recorded before the write, which a key or value the browser cannot be handed refuses; a write the object itself refuses (frozen, no setter) is forgotten again below.
-    recorded = isShared && (!had || !Object.is(prev, rawValue))
-    if (recorded) {
+    if (isShared && (!had || !Object.is(prev, rawValue))) {
       const self = proxy as Record<PropertyKey, unknown>
-      recordWrite(obj, key, () => self[key] = rawValue, () => restore!(isArr), rawValue)
+      recordedAt = recordWrite(obj, key, () => self[key] = rawValue, () => restore!(isArr), rawValue)
     }
   }
   const ok = Reflect.set(obj, key, rawValue, receiver)
   if (!ok) {
-    if (recorded)
-      forgetLastSharedWrite()
+    if (recordedAt >= 0)
+      forgetSharedWrite(recordedAt)
     return false
   }
   const changed = !had || !Object.is(prev, rawValue)
@@ -280,13 +279,14 @@ function deleteRaw(obj: object, key: PropertyKey, handler: StoreHandler | undefi
   const had = Object.hasOwn(obj, key)
   const prev = Reflect.get(obj, key, obj)
   const shared = had && (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && isSharedWrite(obj)
+  let recordedAt = -1
   if (shared) {
     const self = wrap(obj) as Record<PropertyKey, unknown>
-    recordWrite(obj, key, () => delete self[key], () => self[key] = prev, undefined, true)
+    recordedAt = recordWrite(obj, key, () => delete self[key], () => self[key] = prev, undefined, true)
   }
   const ok = Reflect.deleteProperty(obj, key)
-  if (shared && !ok)
-    forgetLastSharedWrite()
+  if (recordedAt >= 0 && !ok)
+    forgetSharedWrite(recordedAt)
   if (had && ok) {
     const recorder = (typeof PRUNELLE_RECORD_WRITES === 'undefined' || PRUNELLE_RECORD_WRITES) ? writeRecorder() : undefined
     if (recorder) {

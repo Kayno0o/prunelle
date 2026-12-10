@@ -46,9 +46,9 @@ function replay(ops: readonly SharedWrite[], to: number, step: 'redo' | 'undo'):
   }
 }
 
-/** Internal, server only: forgets the write recorded last, when the object refused it. */
-export function forgetLastSharedWrite(): void {
-  seedsInUse?.ops.pop()
+/** Internal, server only: forgets the write `recordSharedWrite` gave `index` to, when the object refused it; writes recorded after it stay. */
+export function forgetSharedWrite(index: number): void {
+  seedsInUse?.ops.splice(index, 1)
 }
 
 /** Internal, server only: starts a seeded server render and replays earlier islands' writes. */
@@ -214,7 +214,7 @@ function carry(value: unknown, at: string, owner: string, up: object[] = []): un
  * Internal, server only: an island's write to state every request shares stays in this request, as the writes undone after the render, and reaches the browser by the id of `owner`.
  * `owner` is the signal or the store's root proxy, `path` the keys down to what was written, `value` what it became and `deleted` a key removed.
  */
-export function recordSharedWrite(owner: object, path: readonly PropertyKey[], redo: () => void, undo: () => void, value: unknown, deleted = false): void {
+export function recordSharedWrite(owner: object, path: readonly PropertyKey[], redo: () => void, undo: () => void, value: unknown, deleted = false): number {
   const named = seedIds.get(owner)
   if (named === undefined || serverRenders === 0)
     throw new Error('prunelle: an island wrote a signal or store made outside its own render, and prunelle cannot hand its value to the browser, while it rendered on the server, where the next visitor could see the value. Make it with `const cart = signal(0)` or `store({ … })` at a module\'s top level (not in load() or another function that runs per request), write it in onMount() or an event handler, or make the signal inside the component.')
@@ -228,5 +228,5 @@ export function recordSharedWrite(owner: object, path: readonly PropertyKey[], r
     return k
   })
   const entry = deleted ? [named.id, keys, 0, 1] : value === undefined ? [named.id, keys] : [named.id, keys, carry(value, '', owned)]
-  ;(seedsInUse ??= { ops: [], out: undefined }).ops.push({ key: JSON.stringify([named.id, keys]), entry, redo, undo })
+  return (seedsInUse ??= { ops: [], out: undefined }).ops.push({ key: JSON.stringify([named.id, keys]), entry, redo, undo }) - 1
 }
