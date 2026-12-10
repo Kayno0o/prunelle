@@ -21,7 +21,7 @@ export async function startServer(options: StartOptions): Promise<{ app: Prunell
   const outDir = built.outDir
   const isStatic = built.entry === undefined
   if (workerOf() !== undefined)
-    reportServing({ root: options.root, outDir, isStatic })
+    await reportServing({ root: options.root, outDir, isStatic })
   const server = app.serve(options.port, options.hostname, { reusePort: options.reusePort })
   if (app.reloadInto !== undefined)
     holdDuringSwaps(app, server)

@@ -49,14 +49,30 @@ export interface ServingInfo {
 }
 
 const SERVING_TYPE = 'prunelle:serving'
+/** What the primary answers `reportServing()` with once it watches the build. */
+const WATCHING_MESSAGE = 'prunelle:watching'
+/** How long a worker waits for that answer before it listens anyway. */
+const WATCHING_TIMEOUT_MS = 5000
 
 function isServingInfo(message: unknown): message is ServingInfo & { type: string } {
   return typeof message === 'object' && message !== null && (message as { type?: unknown }).type === SERVING_TYPE
 }
 
-/** In a worker: tells the primary which build it loaded, before it listens, so the primary watches for the next one from the moment the first is served. */
-export function reportServing(serving: ServingInfo): void {
-  process.send?.({ type: SERVING_TYPE, ...serving })
+/** In a worker: tells the primary which build it loaded and waits until it watches it, so a build that lands once this worker listens is never missed. */
+export async function reportServing(serving: ServingInfo): Promise<void> {
+  if (process.send === undefined)
+    return
+  const watching = Promise.withResolvers<void>()
+  const onMessage = (message: unknown): void => {
+    if (message === WATCHING_MESSAGE)
+      watching.resolve()
+  }
+  process.on('message', onMessage)
+  const timer = setTimeout(watching.resolve, WATCHING_TIMEOUT_MS)
+  process.send({ type: SERVING_TYPE, ...serving })
+  await watching.promise
+  clearTimeout(timer)
+  process.off('message', onMessage)
 }
 
 /** In a worker: tells the primary it listens, so a later exit is a crash to recover from rather than a failure to start. */
@@ -212,6 +228,7 @@ export function superviseWorkers(options: SuperviseOptions): Supervisor {
       ipc: (message) => {
         if (isServingInfo(message)) {
           watch(message)
+          worker.send(WATCHING_MESSAGE)
           return
         }
         if (message !== READY_MESSAGE)

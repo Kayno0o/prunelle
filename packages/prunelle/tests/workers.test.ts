@@ -156,6 +156,29 @@ appendFileSync(${JSON.stringify(logFile)}, 'start\\n')`)
     expect(readFileSync(logFile, 'utf8')).toBe('start\n')
   })
 
+  it('watches the served build before the worker goes on, so a deploy right after it listens is seen (#512)', async () => {
+    const dir = tempDir()
+    mkdirSync(join(dir, 'dist'))
+    writeFileSync(join(dir, 'dist', 'index.html'), 'v1')
+    const workersModule = join(import.meta.dir, '../src/server/workers.ts')
+    const command = script(dir, `import { rmSync } from 'node:fs'
+import { reportServing } from ${JSON.stringify(workersModule)}
+process.on('SIGTERM', () => process.exit(0))
+await reportServing({ root: ${JSON.stringify(dir)}, outDir: ${JSON.stringify(join(dir, 'dist'))}, isStatic: true })
+process.send!('prunelle:ready')
+rmSync(${JSON.stringify(join(dir, 'dist'))}, { recursive: true })
+setInterval(() => {}, 1000)`)
+    const messages: string[] = []
+    const supervisor = superviseWorkers({ count: 1, command, env, log: message => messages.push(message) })
+    try {
+      await until('the missing build reported', async () => messages.some(m => m.includes('dist/ is missing or empty')) ? true : undefined, 10_000)
+    }
+    finally {
+      supervisor.stop()
+      await supervisor.exited
+    }
+  }, 20_000)
+
   it('stops every worker once the primary is killed, so none keeps the port', async () => {
     const dir = tempDir()
     const worker = script(dir, `import { appendFileSync } from 'node:fs'
