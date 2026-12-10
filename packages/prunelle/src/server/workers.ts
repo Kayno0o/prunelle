@@ -11,10 +11,12 @@ export const WORKER_ENV = 'PRUNELLE_WORKER'
 const GENERATION_ENV = 'PRUNELLE_GENERATION'
 /** The secret every worker signs with when the app sets none, so a form one rendered is accepted by the others. */
 export const WORKERS_SECRET_ENV = 'PRUNELLE_WORKERS_SECRET'
+/** The token the primary hands its workers: without it a worker believes no forwarded client address. */
+export const FORWARD_TOKEN_ENV = 'PRUNELLE_FORWARD_TOKEN'
 
 /** What a worker sends the primary once it listens. */
 export const READY_MESSAGE = 'prunelle:ready'
-/** What the primary tells a worker around a deploy: hold new requests while a build is swapped in, answer again when none comes, and answer what it holds then stop once the new workers listen. */
+/** What the primary tells a worker around a deploy: hold new requests while a build is swapped in, answer again when none comes, and hand what it holds to the new workers and stop once they listen. */
 export const SWAPPING_MESSAGE = 'prunelle:swapping'
 export const RESUME_MESSAGE = 'prunelle:resume'
 export const RETIRE_MESSAGE = 'prunelle:retire'
@@ -139,6 +141,7 @@ export function superviseWorkers(options: SuperviseOptions): Supervisor {
     throw new Error(`prunelle: a worker of prunelle start --workers cannot start workers of its own: unset ${WORKER_ENV} in the environment that runs prunelle start`)
   const log = options.log ?? ((message: string) => console.error(message))
   const secret = env.PRUNELLE_FORM_SECRET || env.AUTH_SECRET ? undefined : Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex')
+  const forwardToken = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex')
   const live = new Set<Bun.Subprocess>()
   const timers = new Set<ReturnType<typeof setTimeout>>()
   let generations = 0
@@ -204,7 +207,7 @@ export function superviseWorkers(options: SuperviseOptions): Supervisor {
   // The others wait for the first to listen: a config that fails to load is then reported by one worker, not by each.
   const start = (gen: Generation, index: number): void => {
     const worker = Bun.spawn(options.command, {
-      env: { ...env, [WORKER_ENV]: `${index}/${options.count}`, [GENERATION_ENV]: String(gen.id), ...(secret === undefined ? {} : { [WORKERS_SECRET_ENV]: secret }) },
+      env: { ...env, [WORKER_ENV]: `${index}/${options.count}`, [GENERATION_ENV]: String(gen.id), [FORWARD_TOKEN_ENV]: forwardToken, ...(secret === undefined ? {} : { [WORKERS_SECRET_ENV]: secret }) },
       stdio: ['ignore', 'inherit', 'inherit'],
       ipc: (message) => {
         if (isServingInfo(message)) {
@@ -275,7 +278,7 @@ export function superviseWorkers(options: SuperviseOptions): Supervisor {
     next.candidate = false
     serving = next
     previous.retired = true
-    // The old workers answer what they hold, then stop as a SIGTERM does: the requests they accepted finish first.
+    // The old workers hand what they hold to the new ones, then stop as a SIGTERM does: the requests they accepted finish first.
     tell(previous, RETIRE_MESSAGE)
     return true
   }

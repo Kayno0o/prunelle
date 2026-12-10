@@ -2,6 +2,7 @@
 
 import { afterAll, describe, expect, it } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build } from '../src/build/index'
@@ -42,11 +43,11 @@ function freePort(): number {
   return probe.port!
 }
 
-function start(dir: string, port: number): Bun.Subprocess<'ignore', 'pipe', 'pipe'> {
+function start(dir: string, port: number, host?: string): Bun.Subprocess<'ignore', 'pipe', 'pipe'> {
   const env: Record<string, string | undefined> = { ...process.env, NODE_ENV: 'production' }
   delete env.PRUNELLE_FORM_SECRET
   delete env.AUTH_SECRET
-  return Bun.spawn([process.execPath, prunelleCli, 'start', dir, '--port', String(port)], { env, stdout: 'pipe', stderr: 'pipe' })
+  return Bun.spawn([process.execPath, prunelleCli, 'start', dir, '--port', String(port), ...(host === undefined ? [] : ['--host', host])], { env, stdout: 'pipe', stderr: 'pipe' })
 }
 
 async function until<T>(what: string, probe: () => Promise<T | undefined>, timeoutMs = 20_000): Promise<T> {
@@ -65,6 +66,15 @@ const ask = async (url: string): Promise<{ pid: number, version: string, rss: nu
   const [pid, version, rss] = (await (await fetch(`${url}/api/who`, { headers: { connection: 'close' } })).text()).split(' ')
   return { pid: Number(pid), version: version!, rss: Number(rss) }
 }
+
+// A GET sent from 127.0.0.2: `fetch` cannot pick its source address, which a forwarded request would otherwise share with its client.
+const getFrom = async (path: string, port: number, headers: Record<string, string> = {}): Promise<string> => new Promise((resolve, reject) => {
+  request({ host: '127.0.0.1', port, path, localAddress: '127.0.0.2', headers: { connection: 'close', ...headers } }, (res) => {
+    let text = ''
+    res.on('data', (chunk: Buffer) => text += chunk)
+    res.on('end', () => resolve(text))
+  }).on('error', reject).end()
+})
 
 const alive = (pid: number): boolean => {
   try {
@@ -231,6 +241,33 @@ export async function GET() {
       await traffic
       expect(answers.length).toBeGreaterThan(0)
       expect(new Set(answers)).toEqual(new Set(['200 got payload']))
+    }
+    finally {
+      proc.kill('SIGKILL')
+    }
+  }, 120_000)
+
+  it('hands a held request to the new build with the client address it came from, and believes no one who sends the forward headers', async () => {
+    const dir = app()
+    write(dir, 'src/routes/api/ip.ts', 'export function GET(ctx: { ip?: string, request: Request }) {\n  return new Response([ctx.ip, ctx.request.headers.get(\'x-pru-forward-ip\'), ctx.request.headers.get(\'x-pru-forward-token\')].join(\' \'))\n}')
+    await build({ root: dir })
+    const port = freePort()
+    const url = `http://127.0.0.1:${port}`
+    // The client comes from 127.0.0.2, while a forwarded request reaches the new workers from 127.0.0.1: the answer shows the header was read.
+    const proc = start(dir, port, '127.0.0.1')
+    try {
+      await until('the server', async () => ask(url))
+      write(dir, 'src/routes/api/who.ts', who('v1'))
+      await build({ root: dir })
+      // Let the worker drain the inotify event for the rename before the request: the hold starts there.
+      await Bun.sleep(20)
+      expect(await getFrom('/api/ip', port)).toBe('127.0.0.2  ')
+      await until('v1 served', async () => (await ask(url)).version === 'v1' ? true : undefined)
+
+      // A connection the kernel queued on the retired worker's socket at the instant it closes is reset: the client sends the request again.
+      const again = async (headers: Record<string, string>): Promise<string> => until('an answer', async () => getFrom('/api/ip', port, headers))
+      expect(await again({ 'x-pru-forward-ip': '203.0.113.7', 'x-pru-forward-token': 'guess' })).toBe('127.0.0.2  ')
+      expect(await again({ 'x-pru-forward-ip': '203.0.113.7' })).toBe('127.0.0.2  ')
     }
     finally {
       proc.kill('SIGKILL')

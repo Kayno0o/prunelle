@@ -2,11 +2,9 @@
 
 import type { PrunelleApp, PrunelleServer } from './http'
 import { markHandled } from './discard'
+import { clientAddress, forwardRequest, localOrigin } from './forward'
 import { startBuiltApp } from './loader'
-import { reportServing, RESUME_MESSAGE, RETIRE_MESSAGE, SWAPPING_MESSAGE, workerOf } from './workers'
-
-/** How long a retired worker keeps listening, answering what reaches it with its own build, before it stops: the kernel resets a connection still queued on a socket that closes. */
-const RETIRE_GRACE_MS = 500
+import { FORWARD_TOKEN_ENV, reportServing, RESUME_MESSAGE, RETIRE_MESSAGE, SWAPPING_MESSAGE, workerOf } from './workers'
 
 export interface StartOptions {
   root: string
@@ -30,39 +28,50 @@ export async function startServer(options: StartOptions): Promise<{ app: Prunell
   return { app, server }
 }
 
+type Outcome = 'resume' | 'retire'
+
 // From the first rename of a swap until the new workers listen, requests wait: the files of this build are going, so a page it answered now would miss its assets.
-// Once they listen, what is held and what reaches this process in the grace before it stops is answered by this build, never with a redirect, which a client that follows none (a webhook, curl) takes as an empty answer; this process then stops as SIGTERM does.
+// Once they listen, this process stops listening, which lets the requests it took finish, and sends each request it holds to the new workers on this port over loopback, answering with theirs unchanged, never with a redirect, which a client that follows none (a webhook, curl) takes as an empty answer; the client address travels in a header only the workers of this run believe. It then stops as SIGTERM does.
+// If the new build fails to load instead, this build answers what it holds.
 function holdDuringSwaps(current: PrunelleApp, server: PrunelleServer): void {
-  let held: PromiseWithResolvers<void> | undefined
-  const release = (): void => {
-    held?.resolve()
+  const token = process.env[FORWARD_TOKEN_ENV]
+  const origin = localOrigin(server)
+  let held: PromiseWithResolvers<Outcome> | undefined
+  const hold = (): PromiseWithResolvers<Outcome> => {
+    const pending = Promise.withResolvers<Outcome>()
+    markHandled(pending.promise)
+    held = pending
+    server.reload({
+      routes: {},
+      fetch: async (request: Request) => {
+        const address = clientAddress(request, server, token)
+        if (await pending.promise === 'retire' && token !== undefined) {
+          server.timeout(request, 0)
+          return forwardRequest(request, origin, token, address)
+        }
+        return current.handle(request, address, seconds => server.timeout(request, seconds))
+      },
+    })
+    return pending
+  }
+  const release = (outcome: Outcome): void => {
+    held?.resolve(outcome)
     held = undefined
   }
   process.on('message', (message) => {
-    if (message === SWAPPING_MESSAGE && held === undefined) {
-      const pending = Promise.withResolvers<void>()
-      markHandled(pending.promise)
-      held = pending
-      server.reload({
-        routes: {},
-        fetch: async (request: Request) => {
-          await pending.promise
-          const response = await current.handle(request, server.requestIP(request)?.address, seconds => server.timeout(request, seconds))
-          // A client on this connection opens a new one, which the kernel may give to a new worker, before this process stops and closes it.
-          const closing = new Response(response.body, response)
-          closing.headers.set('connection', 'close')
-          return closing
-        },
-      })
-    }
+    if (message === SWAPPING_MESSAGE && held === undefined)
+      hold()
     else if (message === RESUME_MESSAGE && held !== undefined) {
       current.reloadInto!(server)
-      release()
+      release('resume')
     }
     else if (message === RETIRE_MESSAGE) {
-      release()
-      setTimeout(() => process.kill(process.pid, 'SIGTERM'), RETIRE_GRACE_MS)
+      held ??= hold()
+      // With no listener of this process left on the port, the kernel gives new connections to the new workers; what was taken finishes here.
+      void server.stop()
+      release('retire')
+      process.kill(process.pid, 'SIGTERM')
     }
   })
-  process.once('SIGTERM', release)
+  process.once('SIGTERM', () => release('resume'))
 }

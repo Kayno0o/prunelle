@@ -11,11 +11,13 @@ import type { RequestPath } from './request-path'
 import type { FastHandler } from './routing'
 import type { WebSocketHandlers, WebSocketUpgradeOutcome } from './websocket'
 import { ACTION_ERROR_COOKIE } from './action'
+import { clientAddress } from './forward'
 import { withRequestId } from './health'
 import { hasRegionHeader } from './region'
 import { literalPath } from './request-path'
 import { toBunRouteKey } from './routing'
 import { isWebSocketUpgrade } from './websocket'
+import { FORWARD_TOKEN_ENV } from './workers'
 
 export interface ServeHandlerSources {
   files: ReturnType<typeof createAssets>
@@ -56,7 +58,11 @@ export function serveHandlers(server: () => PrunelleServer | undefined, sources:
   const { files, fastPrerenderedMap, fastStaticPages, fastCachedPages, pluginRouter, wsRouter, runUpgrade, websocket, healthPath, healthHandler, resolveRequestId, runRequest, runFast, notifyError, serverError, fileGone, observe, cors } = sources
   const hasActions = sources.hasActions !== false
   const regionPaths = sources.regionPaths
-  const ipOf = (req: Request) => server()?.requestIP(req)?.address
+  const forwardToken = process.env[FORWARD_TOKEN_ENV]
+  const ipOf = (req: Request): string | undefined => {
+    const live = server()
+    return live === undefined ? undefined : clientAddress(req, live, forwardToken)
+  }
   const fetchReq = (req: Request) => runRequest(req, ipOf(req), seconds => server()?.timeout(req, seconds))
   // A file that fails to open answers here, where the request is known: gone since the build is a 404, anything else is reported with it.
   const onFileErr = (err: unknown, req: Request, reqId: string | undefined, tagged: (res: Response) => Response): Response => {
