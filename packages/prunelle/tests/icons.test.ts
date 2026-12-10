@@ -718,3 +718,59 @@ describe('the type of an ~icons import', () => {
     expect((await checkProject(root)).errors.filter(error => error.includes('src/size.ts'))).toEqual([])
   })
 })
+
+describe('@prunellejs/icons in a compiled binary (#538)', () => {
+  it('boots outside node_modules and serves a route when icons() is registered', async () => {
+    const root = linkedApp({
+      'prunelle.config.ts': `import { icons } from '@prunellejs/icons/plugin'\nexport default { plugins: [icons({ sets: { demo: ${JSON.stringify(DEMO)} } })] }\n`,
+      'src/routes/index.tsx': `import { Icon } from '@prunellejs/icons'\nimport arrow from '~icons/demo/arrow'\nexport default function Home() { return <main><Icon icon={arrow} /></main> }\n`,
+    })
+    symlinkSync(join(import.meta.dir, '../../../node_modules/oxc-parser'), join(root, 'node_modules/oxc-parser'))
+    const runDir = mkdtempSync(join(tmpdir(), 'prunelle-538-run-'))
+    roots.push(runDir)
+    const binPath = join(runDir, 'server-bin')
+
+    await build({ root, compile: binPath })
+
+    const entry = readFileSync(join(root, 'dist/server/_entry.js'), 'utf8')
+    expect(entry).not.toMatch(/^\s*import\b.*['"]oxc-parser['"]/m)
+
+    const proc = Bun.spawn([binPath], {
+      cwd: runDir,
+      env: { ...process.env, PORT: '0', HOST: '127.0.0.1' },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    try {
+      const reader = proc.stdout.getReader()
+      const decoder = new TextDecoder()
+      let out = ''
+      let url = ''
+      const deadline = Date.now() + 10_000
+      while (Date.now() < deadline) {
+        const { value, done } = await reader.read()
+        if (done)
+          break
+        out += decoder.decode(value)
+        const match = /http:\/\/\S+/.exec(out)
+        if (match) {
+          url = match[0]
+          break
+        }
+      }
+      reader.releaseLock()
+      if (url === '') {
+        const stderr = await new Response(proc.stderr).text()
+        throw new Error(`compiled server did not start:\n${stderr}`)
+      }
+
+      const res = await fetch(`${url}/`)
+      expect(res.status).toBe(200)
+      expect(await res.text()).toContain('M5 12h14')
+    }
+    finally {
+      proc.kill()
+      await proc.exited
+    }
+  })
+})
