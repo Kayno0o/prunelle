@@ -27,9 +27,12 @@ async function measure(report: boolean): Promise<Weights> {
       const plugins = app.plugins?.()
       const manifest = await build({ root: dir, outDir, minify: true, prerender: false, copyPublic: false, analyze: report, plugins })
       const routes = analyzeBundleWeights(manifest, join(dir, outDir, 'client')).routes
-      // A plugin's inline scripts sit outside the client chunks the analysis sums; one a plugin writes only into some pages (the i18n link script) is counted on every page, an upper bound.
-      const inline = (plugins ?? []).flatMap(plugin => plugin.inlineScripts ?? []).reduce((sum, script) => sum + Bun.gzipSync(script, { level: 9 }).byteLength, 0)
-      weights[app.name] = Object.fromEntries(routes.map(r => [r.path, r.jsGzip + inline]))
+      // A plugin's inline scripts sit outside the client chunks the analysis sums. The i18n link script reaches only a page whose islands render a link, which the manifest marks.
+      const gzip = (scripts: readonly string[]): number => scripts.reduce((sum, script) => sum + Bun.gzipSync(script, { level: 9 }).byteLength, 0)
+      const everyPage = gzip((plugins ?? []).filter(plugin => plugin.name !== '@prunellejs/i18n').flatMap(plugin => plugin.inlineScripts ?? []))
+      const linkPages = gzip((plugins ?? []).filter(plugin => plugin.name === '@prunellejs/i18n').flatMap(plugin => plugin.inlineScripts ?? []))
+      const withLinks = new Set(manifest.routes.filter(route => route.islandLinks === true).map(route => route.path))
+      weights[app.name] = Object.fromEntries(routes.map(r => [r.path, r.jsGzip + everyPage + (withLinks.has(r.path) ? linkPages : 0)]))
     }
     finally {
       rmSync(join(dir, outDir), { recursive: true, force: true })

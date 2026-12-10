@@ -36,9 +36,9 @@
     "/table": 6988
   },
   "bench-app (+i18n)": {
-    "/about": 683,
-    "/": 4588,
-    "/regions": 6317,
+    "/about": 0,
+    "/": 3905,
+    "/regions": 5634,
     "/table": 7671
   },
   "bench-app (+jobs)": {
