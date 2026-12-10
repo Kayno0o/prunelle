@@ -3,6 +3,7 @@
 import type { RequestContext } from 'prunelle/server'
 import type { AuthFormMessages } from './form-messages'
 import type { AuthLimits, AuthRouteRegistrar } from './http'
+import type { LinkBinder } from './link-binder'
 import type { LinkKind, MailInBackground } from './links'
 import type { SecurityService } from './security'
 import type { SessionManager } from './session'
@@ -14,7 +15,7 @@ import { keepOnlyThisSession, refusedWhileActing } from './account'
 import { revokeSquatterAccess } from './claim'
 import { hashPassword, verifyPassword } from './crypto'
 import { readFormMessage } from './form-messages'
-import { escapeHtml, fail, formPagePath, isPasswordTooLong, isValidEmail, respondAuthError } from './http'
+import { escapeHtml, fail, formPagePath, isPasswordTooLong, isValidEmail, linkConfirmPage, respondAuthError } from './http'
 import { normalizeEmail, toPublicUser } from './store'
 import { respondTwoFactorChallenge } from './totp'
 
@@ -23,13 +24,13 @@ export interface PasswordServiceDeps<TUser extends AuthUser = AuthUser> {
   sessions: SessionManager<TUser>
   minPasswordLength: number
   maxPasswordLength: number
-  sendPasswordResetEmail: (email: string, origin: string, redirectTo?: string, background?: MailInBackground) => Promise<string | undefined>
+  sendPasswordResetEmail: (email: string, origin: string, redirectTo?: string, background?: MailInBackground, binder?: string) => Promise<string | undefined>
   consumeLink: (kind: LinkKind, rawToken: string) => Promise<{ email: string, user: TUser | undefined } | undefined>
 }
 
 export interface PasswordService<TUser extends AuthUser = AuthUser> {
   /** With `background`, the mail goes out after this resolves, so the mailer's delay does not tell a known address from an unknown one. */
-  requestPasswordReset(email: string, origin: string, redirectTo?: string, background?: MailInBackground): Promise<string | undefined>
+  requestPasswordReset(email: string, origin: string, redirectTo?: string, background?: MailInBackground, binder?: string): Promise<string | undefined>
   resetPassword(token: string, newPassword: string): Promise<PublicUser<TUser>>
   changePassword(userId: string, currentPassword: string, newPassword: string): Promise<void>
   applyReset(token: string, newPassword: string): Promise<TUser | undefined>
@@ -76,11 +77,11 @@ export function createPasswordService<TUser extends AuthUser = AuthUser>(deps: P
   }
 
   return {
-    async requestPasswordReset(rawEmail, origin, redirectTo, background) {
+    async requestPasswordReset(rawEmail, origin, redirectTo, background, binder) {
       const email = normalizeEmail(rawEmail)
       if (!isValidEmail(email))
         throw new Error('prunelle: invalid email address')
-      return sendPasswordResetEmail(email, origin, redirectTo, background)
+      return sendPasswordResetEmail(email, origin, redirectTo, background, binder)
     },
 
     async resetPassword(token, newPassword) {
@@ -124,11 +125,15 @@ export interface PasswordRoutesDeps<TUser extends AuthUser = AuthUser> {
   mailedLinkOrigin: (url: URL) => string | undefined
   security: SecurityService
   stepUp: StepUp<TUser>
+  linkBinder: LinkBinder
+  isLive: (kind: LinkKind, rawToken: string) => Promise<boolean>
 }
 
-function renderResetPage(basePath: string, token: string, redirect: string, error: string | undefined): Response {
+const CONFIRM_PAGE = { title: 'Reset your password', button: 'Continue', otherBrowser: 'resets the password of' }
+
+function renderResetPage(basePath: string, token: string, redirect: string, error: string | undefined, confirmed = false): Response {
   const described = error !== undefined ? ' aria-invalid="true" aria-describedby="password-error"' : ''
-  const redirectInput = redirect ? `<input type="hidden" name="redirect" value="${escapeHtml(redirect)}">` : ''
+  const redirectInput = (redirect ? `<input type="hidden" name="redirect" value="${escapeHtml(redirect)}">` : '') + (confirmed ? '<input type="hidden" name="confirm" value="other-browser">' : '')
   const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><meta name="referrer" content="no-referrer"><title>Reset your password</title></head><body><main><h1>Reset your password</h1><form method="post" action="${escapeHtml(`${basePath}/reset-password`)}"><input type="hidden" name="token" value="${escapeHtml(token)}">${redirectInput}<label>New password <input type="password" name="password" autocomplete="new-password" required${described}></label>${error !== undefined ? `<p id="password-error" role="alert">${escapeHtml(error)}</p>` : ''}<button type="submit">Reset password</button></form></main></body></html>`
   return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } })
 }
@@ -166,7 +171,7 @@ export function registerPasswordRoutes<TUser extends AuthUser = AuthUser>(deps: 
     const redirectTarget = safeRedirect(body.redirect ?? body.next, defaultRedirect)
     try {
       // The mail goes out after the answer, so the mailer's delay does not tell an address with an account from one without (the token write still does, by one store round trip); a failure is logged.
-      await password.requestPasswordReset(email, linkOrigin, redirectTarget, { onFailure: () => {} })
+      await password.requestPasswordReset(email, linkOrigin, redirectTarget, { onFailure: () => {} }, deps.linkBinder.bindingFor(ctx))
     }
     catch (err) {
       console.error('[prunelle/auth] could not send a password reset mail:', err)
@@ -179,10 +184,14 @@ export function registerPasswordRoutes<TUser extends AuthUser = AuthUser>(deps: 
     return ctx.redirect(formPagePath(ctx, 'notice', sent.code) ?? defaultRedirect, 303)
   })
 
-  authRoute('GET', '/reset-password', { limit: 'reset-password' }, (ctx) => {
+  authRoute('GET', '/reset-password', { limit: 'reset-password' }, async (ctx) => {
     const token = (ctx.url.searchParams.get('token') ?? '').trim()
     if (!token)
       return fail(ctx, 400, 'Missing token')
+    // A link asked for in another browser shows which account it resets before the form; a spent or expired one gets the plain form, which refuses it on submit.
+    const otherBrowser = deps.linkBinder.otherBrowserOf(ctx, token)
+    if (otherBrowser !== undefined && await deps.isLive('reset-password', token))
+      return linkConfirmPage(CONFIRM_PAGE, { token, redirect: ctx.url.searchParams.get('redirect') ?? '' }, otherBrowser)
     const message = readFormMessage(messages, ctx.url)
     const error = message?.form === 'password' && message.tone === 'danger' ? message.text : undefined
     return renderResetPage(basePath, token, ctx.url.searchParams.get('redirect') ?? '', error)
@@ -193,11 +202,23 @@ export function registerPasswordRoutes<TUser extends AuthUser = AuthUser>(deps: 
     const newPassword = body.password ?? body.newPassword ?? ''
     const redirectTarget = safeRedirect(body.redirect ?? body.next ?? ctx.url.searchParams.get('redirect'), defaultRedirect)
 
+    if (!rawToken)
+      return respondAuthError(ctx, 400, messages['password.invalid-token'])
+    const otherBrowser = deps.linkBinder.otherBrowserOf(ctx, rawToken)
+    if (otherBrowser !== undefined && await deps.isLive('reset-password', rawToken)) {
+      if (body.confirm !== 'other-browser') {
+        return wantsJson(ctx.request)
+          ? ctx.json({ ok: false, error: `This link was asked for in another browser and resets the password of ${otherBrowser}: send confirm=other-browser to use it`, code: 'link.other-browser', email: otherBrowser }, { status: 409 })
+          : linkConfirmPage(CONFIRM_PAGE, { token: rawToken, redirect: body.redirect ?? ctx.url.searchParams.get('redirect') ?? '' }, otherBrowser)
+      }
+      // The confirm page's button posts no password yet: it leads to the form.
+      if (newPassword === '' && !wantsJson(ctx.request))
+        return renderResetPage(basePath, rawToken, body.redirect ?? ctx.url.searchParams.get('redirect') ?? '', undefined, true)
+    }
+
     const passwordErr = checkNewPassword(ctx, newPassword)
     if (passwordErr)
       return passwordErr
-    if (!rawToken)
-      return respondAuthError(ctx, 400, messages['password.invalid-token'])
 
     const updated = await password.applyReset(rawToken, newPassword)
     if (!updated)

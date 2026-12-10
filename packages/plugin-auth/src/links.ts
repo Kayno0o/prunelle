@@ -169,12 +169,12 @@ export function createLinkService<TUser extends AuthUser = AuthUser>(deps: LinkS
     return issueLink('magic-link', existing?.id, normalized, origin, redirectTo, undefined, binder)
   }
 
-  async function sendPasswordResetEmail(email: string, origin: string, redirectTo?: string, background?: MailInBackground): Promise<string | undefined> {
+  async function sendPasswordResetEmail(email: string, origin: string, redirectTo?: string, background?: MailInBackground, binder?: string): Promise<string | undefined> {
     const normalized = normalizeEmail(email)
     const existing = await sessions.observeAsync(store.getUserByEmail(normalized))
     if (!existing)
       return undefined
-    return issueLink('reset-password', existing.id, existing.email, origin, redirectTo, background)
+    return issueLink('reset-password', existing.id, existing.email, origin, redirectTo, background, binder)
   }
 
   async function consumeLink(kind: LinkKind, rawToken: string): Promise<{ email: string, user: TUser | undefined } | undefined> {

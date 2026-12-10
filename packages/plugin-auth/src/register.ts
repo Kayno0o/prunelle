@@ -122,6 +122,8 @@ export function registerServerRoutes<TUser extends AuthUser>(api: ServerPluginAP
     mailedLinkOrigin,
     security: w.security,
     stepUp,
+    linkBinder,
+    isLive: w.isLive,
   })
   if (w.totpEnabled)
     registerTotpRoutes({ authRoute, limits, store, sessions, stepUp, totp, basePath, defaultRedirect, messages, security: w.security })
@@ -149,6 +151,7 @@ export function registerServerRoutes<TUser extends AuthUser>(api: ServerPluginAP
     hasMailTransport,
     mailedLinkOrigin,
     issueLink,
+    linkBinder,
     limitIp: limits.limitIp,
     limitMail: limits.limitMail,
     messages,

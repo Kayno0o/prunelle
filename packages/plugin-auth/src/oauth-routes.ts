@@ -5,6 +5,7 @@ import { safeEqual, safeRedirect, wantsJson } from 'prunelle/server'
 import type { AuthFormMessages } from './form-messages'
 import type { AccountHook, InsertUser, OAuthSignInEvent } from './hooks'
 import type { AuthLimits } from './http'
+import type { LinkBinder } from './link-binder'
 import type { OAuthProfile, OAuthProvider } from './oauth'
 import type { SecurityService } from './security'
 import type { SessionManager } from './session'
@@ -49,7 +50,8 @@ export interface OAuthRouteDeps<TUser extends AuthUser = AuthUser> {
   requireEmailVerification: boolean
   hasMailTransport: boolean
   mailedLinkOrigin: (url: URL) => string | undefined
-  issueLink: (kind: 'magic-link' | 'verify-email', userId: string | undefined, email: string, origin: string | undefined, redirectTo: string | undefined) => Promise<string>
+  issueLink: (kind: 'magic-link' | 'verify-email', userId: string | undefined, email: string, origin: string | undefined, redirectTo: string | undefined, background?: undefined, binder?: string) => Promise<string>
+  linkBinder: Pick<LinkBinder, 'bindingFor'>
   limitIp: (ctx: RequestContext, scope: string) => Promise<Response | undefined>
   limitMail: AuthLimits['limitMail']
   messages: AuthFormMessages
@@ -92,7 +94,7 @@ async function handleUnverifiedOAuthSignup<TUser extends AuthUser>(
     return limited
   const created = await deps.insertUser({ ...profileFields(deps, profile), email: profile.email, emailVerified: false } as Pick<AuthUser, 'email' | 'emailVerified'> & Partial<TUser>, { provider: providerId, profile })
   try {
-    await deps.issueLink('verify-email', created.id, created.email, linkOrigin, redirectTarget)
+    await deps.issueLink('verify-email', created.id, created.email, linkOrigin, redirectTarget, undefined, deps.linkBinder.bindingFor(ctx))
   }
   catch {
     try {
