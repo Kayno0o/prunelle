@@ -20,6 +20,7 @@ export interface InactivityPeriod { days: number, warnDays: number }
 const DAY_MS = 86_400_000
 
 // How long a claim of a warning or of a deletion holds before another run takes it over.
+// A claim lapses after this, so a run that died is taken over; a process whose clock runs an hour ahead could take a live one, at worst sending a warning twice.
 const LEASE_MS = 3_600_000
 // The warning stamp of an account says where it stands: absent is not warned, `-t` a warning claimed at t and not yet sent, `t` a warning sent at t, `DELETING + t` a deletion claimed at t.
 const DELETING = 2 ** 50
@@ -123,7 +124,10 @@ export function createInactivityPurge<TUser extends AuthUser>(deps: PurgeDeps<TU
             throw error
           }
           done.warned++
-          await claim(user.id, Date.now(), -now)
+          // The mail went out: a stamp that cannot be recorded leaves the claim to lapse and the account to be warned once more, never deleted unwarned.
+          await claim(user.id, Date.now(), -now).catch((error: unknown) => {
+            console.error(`prunelle: @prunellejs/auth warned the inactive account ${user.id} but could not record it; it is warned again once the claim lapses.`, error)
+          })
         }
         else if (step === 'delete' && user.activeAt <= now - period.days * DAY_MS) {
           // A deletion claim the listing still returns but no run takes before it lapses, so two runs never delete one account and one that died mid-way is retried.

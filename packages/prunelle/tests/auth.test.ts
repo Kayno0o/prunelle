@@ -1247,6 +1247,34 @@ describe('accounts nobody signs in to are deleted after a warning mail (#334)', 
     expect(errors.flat().map(String).join('\n')).toContain('SMTP down')
   })
 
+  test('#443 a warning sent whose stamp cannot be recorded counts as sent, not as a failed warning', async () => {
+    const store = memoryAuthStore()
+    const real = store.markInactivityWarned!.bind(store)
+    const mailed: string[] = []
+    const { auth } = idleAuth(store, { sendMail: (mail) => { mailed.push(mail.to) } })
+    store.markInactivityWarned = async (id, to, expected) => {
+      if (to !== undefined && to > 0)
+        throw new Error('store down')
+      return await real(id, to, expected)
+    }
+    at(0)
+    await auth.createUser({ email: 'recorded@example.com' })
+    at(700)
+    const errors: unknown[][] = []
+    const original = console.error
+    console.error = (...args: unknown[]) => { errors.push(args) }
+    let result: { warned: number } | undefined
+    try {
+      result = await auth.purgeInactive()
+    }
+    finally {
+      console.error = original
+    }
+    expect(mailed).toEqual(['recorded@example.com'])
+    expect(result?.warned).toBe(1)
+    expect(errors.flat().map(String).join('\n')).toContain('could not record it')
+  })
+
   test('createAuth refuses a warning that would not come before the deletion', () => {
     expect(() => createAuth({ secret, inactivity: { days: 30, warnDays: 30 } })).toThrow('prunelle: createAuth({ inactivity }) needs `days` above `warnDays`, and `warnDays` above 0: got days 30, warnDays 30.')
     expect(() => createAuth({ secret, inactivity: { warnDays: 0 } })).toThrow('got days 730, warnDays 0')
