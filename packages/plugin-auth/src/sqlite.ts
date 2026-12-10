@@ -1,7 +1,7 @@
 // Zero-dependency production SQLite AuthStore built natively on `bun:sqlite`.
 // Works out-of-the-box in single-binary `prunelle build --compile` deployments.
 
-import type { AuthSession, AuthStore, AuthUser, DeleteUserResult, OAuthAccount, TokenKind, UnlinkOAuthResult, UserExport, VerificationToken } from './store'
+import type { AuthSession, AuthStore, AuthUser, DeleteUserResult, OAuthAccount, PasskeyRecord, TokenKind, UnlinkOAuthResult, UserExport, VerificationToken } from './store'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, resolve } from 'node:path'
 import { Database } from 'bun:sqlite'
@@ -525,7 +525,7 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
     deleteUserSessions(userId) {
       qDelUserSessions.run(userId)
     },
-    ...oauthMethods(db, queries, userId => db.query('SELECT 1 FROM prunelle_auth_passkeys WHERE user_id = ? LIMIT 1').get(userId) !== null),
+    ...oauthMethods(db, queries, userId => (ext.methods.listPasskeys(userId) as PasskeyRecord[]).length > 0),
     createToken(token: VerificationToken) {
       qInsertToken.run(token.tokenHash, token.userId ?? null, normalizeEmail(token.email), token.kind, token.expiresAt)
     },
