@@ -52,7 +52,7 @@ function uninstallDate(): void {
 /** The time of the app whose scope the caller runs in; outside any app, the clock moved last. */
 function currentTime(): number {
   const state = scopes.getStore()?.clock ?? [...movedClocks].at(-1)
-  return state?.fixed ?? RealDate.now()
+  return state?.fixed ?? realNow()
 }
 
 function createClock(state: ClockState): { clock: TestClock, restore: () => void } {
@@ -64,7 +64,7 @@ function createClock(state: ClockState): { clock: TestClock, restore: () => void
       installDate()
   }
   return {
-    clock: { set, advance: ms => set((state.fixed ?? RealDate.now()) + ms) },
+    clock: { set, advance: ms => set((state.fixed ?? realNow()) + ms) },
     restore() {
       state.fixed = undefined
       movedClocks.delete(state)

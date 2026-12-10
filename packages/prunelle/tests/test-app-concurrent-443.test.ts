@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { testApp } from 'prunelle/test'
 
 const HeldDate = Date
-const appDir =mkdtempSync(join(tmpdir(), 'pru-concurrent-'))
+const appDir = mkdtempSync(join(tmpdir(), 'pru-concurrent-'))
 mkdirSync(join(appDir, 'src/routes'), { recursive: true })
 writeFileSync(join(appDir, 'src/routes/now.ts'), `export async function GET() {
   await Bun.sleep(5)
@@ -47,6 +47,24 @@ describe('two live testApp()s', () => {
       await b.dispose()
     }
     expect(Date.now()).toBeLessThan(1_893_456_000_000)
+  })
+
+  test('an app that never set its clock reads the real time while another app\'s clock is moved, and can advance from it', async () => {
+    const a = await testApp({ root: appDir })
+    const b = await testApp({ root: appDir })
+    try {
+      a.clock.set(new Date('2030-01-01T00:00:00Z'))
+      const before = HeldDate.prototype.getTime.call(new HeldDate())
+      const seen = Number(await (await b.get('/now')).text())
+      expect(seen).toBeGreaterThanOrEqual(before)
+      expect(seen).toBeLessThan(1_893_456_000_000)
+      b.clock.advance(1000)
+      expect(Number(await (await b.get('/now')).text())).toBeGreaterThanOrEqual(before + 1000)
+    }
+    finally {
+      await a.dispose()
+      await b.dispose()
+    }
   })
 
   test('a moved clock keeps Date a real constructor, and a Date held from before reads the test clock\'s now()', async () => {
