@@ -38,6 +38,26 @@ for (const [label, makeStore] of storeKinds) {
     }
   })
 
+  test(`#469 ${label}: an admin's visit as an account is not the owner's activity, and keeps its deletion warning`, async () => {
+    const { auth, app, alice, signIn, close } = await securityApp(minimalApp(), makeStore)
+    try {
+      const before = (await auth.store.listInactiveUsers!(Date.now() + 1_000)).find(user => user.id === alice.id)!
+      const warnedAt = before.activeAt + 5
+      await auth.store.markInactivityWarned!(alice.id, warnedAt)
+      await signIn('admin@example.com')
+      expect((await app.post(`/auth/admin/users/${alice.id}/act-as`, {}, JSON_HEADERS)).status).toBe(200)
+      // Renewing the act-as session is not activity either.
+      const cookie = await app.get('/auth/session', JSON_HEADERS)
+      expect(cookie.status).toBe(200)
+
+      const after = (await auth.store.listInactiveUsers!(Date.now() + 1_000)).find(user => user.id === alice.id)!
+      expect(after).toMatchObject({ activeAt: before.activeAt, warnedAt })
+    }
+    finally {
+      await close()
+    }
+  })
+
   test(`#469 ${label}: sensitive changes are refused while acting, and allowed again after`, async () => {
     const { app, alice, signIn, close } = await securityApp(minimalApp(), makeStore, { totp: true })
     try {

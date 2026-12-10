@@ -510,7 +510,8 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
     },
     createSession(session) {
       qInsertSession.run(session.id, session.userId, session.expiresAt, session.createdAt, session.userAgent ?? null, session.ip ?? null, session.impersonatorId ?? null)
-      activity.signedIn(session.userId, session.createdAt)
+      if (session.impersonatorId === undefined)
+        activity.signedIn(session.userId, session.createdAt)
     },
     updateSessionExpiry(tokenHash, expiresAt) {
       qTouchSession.run(expiresAt, tokenHash)
@@ -524,7 +525,7 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
     deleteUserSessions(userId) {
       qDelUserSessions.run(userId)
     },
-    ...oauthMethods(db, queries, userId => ext.methods.listPasskeys(userId).length > 0),
+    ...oauthMethods(db, queries, userId => db.query('SELECT 1 FROM prunelle_auth_passkeys WHERE user_id = ? LIMIT 1').get(userId) !== null),
     createToken(token: VerificationToken) {
       qInsertToken.run(token.tokenHash, token.userId ?? null, normalizeEmail(token.email), token.kind, token.expiresAt)
     },

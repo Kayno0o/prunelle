@@ -1,7 +1,7 @@
 // Clean pluggable AuthStore contract + zero-setup in-memory store for dev & tests.
 
 import type { AuthBan, AuthEvent, ListEventsOptions, MemorySecurity } from './events'
-import type { AuthStoreExt, UserExportExt } from './store-ext'
+import type { AuthStoreExt, PasskeyRecord, UserExportExt } from './store-ext'
 import { createMemorySecurity } from './events'
 import { createMemoryStoreExt } from './store-ext'
 import { duplicate, missingParent } from './store-errors'
@@ -287,13 +287,16 @@ function memoryActivity<TUser extends AuthUser>(state: MemoryState<TUser>): Requ
       if (state.sessions.has(session.id))
         throw duplicate('sessions.id')
       state.sessions.set(session.id, session)
-      state.activity.set(session.userId, { activeAt: Math.max(session.createdAt, state.activity.get(session.userId)?.activeAt ?? 0) })
+      // An admin acting as the account is not its owner being active.
+      if (session.impersonatorId === undefined)
+        state.activity.set(session.userId, { activeAt: Math.max(session.createdAt, state.activity.get(session.userId)?.activeAt ?? 0) })
     },
     updateSessionExpiry(tokenHash, expiresAt) {
       const s = state.sessions.get(tokenHash)
       if (s) {
         s.expiresAt = expiresAt
-        state.activity.set(s.userId, { activeAt: Date.now() })
+        if (s.impersonatorId === undefined)
+          state.activity.set(s.userId, { activeAt: Date.now() })
       }
     },
     listInactiveUsers(before) {
@@ -466,7 +469,7 @@ export function memoryAuthStore<TUser extends AuthUser = AuthUser>(): AuthStore<
       const found = own.find(([, a]) => a.provider === provider)
       if (found === undefined)
         return 'not-linked'
-      const otherWay = own.length > 1 || state.users.get(userId)?.passwordHash !== undefined || (passkeys && ext.methods.listPasskeys(userId).length > 0)
+      const otherWay = own.length > 1 || state.users.get(userId)?.passwordHash !== undefined || (passkeys && (ext.methods.listPasskeys(userId) as PasskeyRecord[]).length > 0)
       if (!otherWay)
         return 'last-way-in'
       state.oauth.delete(found[0])

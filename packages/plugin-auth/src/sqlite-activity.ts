@@ -22,11 +22,11 @@ export function sqliteActivity(db: Database): SqliteActivity {
     warned_at INTEGER
   )`)
   const qSignedIn = db.query<null, [string, number]>(`INSERT INTO prunelle_auth_activity (user_id, active_at) VALUES (?, ?) ${UPSERT}`)
-  const qRenewed = db.query<null, [number, string]>(`INSERT INTO prunelle_auth_activity (user_id, active_at) SELECT user_id, ? FROM prunelle_auth_sessions WHERE id = ? ${UPSERT}`)
+  const qRenewed = db.query<null, [number, string]>(`INSERT INTO prunelle_auth_activity (user_id, active_at) SELECT user_id, ? FROM prunelle_auth_sessions WHERE id = ? AND impersonator_id IS NULL ${UPSERT}`)
   const qDelete = db.query<null, [string]>('DELETE FROM prunelle_auth_activity WHERE user_id = ?')
   // An account signed in to before this table existed has no row, and counts its latest session.
   const qInactive = db.query<InactiveRow, [number]>(`SELECT u.id, u.email, a.warned_at,
-      max(u.created_at, coalesce(a.active_at, 0), coalesce((SELECT max(s.created_at) FROM prunelle_auth_sessions s WHERE s.user_id = u.id), 0)) AS last_active
+      max(u.created_at, coalesce(a.active_at, 0), coalesce((SELECT max(s.created_at) FROM prunelle_auth_sessions s WHERE s.user_id = u.id AND s.impersonator_id IS NULL), 0)) AS last_active
     FROM prunelle_auth_users u LEFT JOIN prunelle_auth_activity a ON a.user_id = u.id
     WHERE last_active <= ? ORDER BY last_active`)
   const qWarned = db.query<null, [number | null, string]>(`INSERT INTO prunelle_auth_activity (user_id, active_at, warned_at) SELECT id, created_at, ?1 FROM prunelle_auth_users WHERE id = ?2

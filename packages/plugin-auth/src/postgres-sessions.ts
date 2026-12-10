@@ -48,7 +48,7 @@ async function listInactiveUsers(sql: SQL, before: number): Promise<InactiveUser
   const rows: Array<{ id: string, email: string, warned_at: number | string | null, last_active: number | string }> = await sql`
     select id, email, warned_at, last_active from (
       select u.id, u.email, a.warned_at,
-        greatest(u.created_at, coalesce(a.active_at, 0), coalesce((select max(s.created_at) from prunelle_auth_sessions s where s.user_id = u.id), 0)) as last_active
+        greatest(u.created_at, coalesce(a.active_at, 0), coalesce((select max(s.created_at) from prunelle_auth_sessions s where s.user_id = u.id and s.impersonator_id is null), 0)) as last_active
       from prunelle_auth_users u left join prunelle_auth_activity a on a.user_id = u.id
     ) idle where last_active <= ${before} order by last_active`
   return rows.map(row => ({
@@ -81,13 +81,14 @@ export function postgresSessionMethods(using: Using): Required<SessionMethods> {
     createSession: async session => using(async (sql) => {
       await sql.begin(async (tx) => {
         await tx`insert into prunelle_auth_sessions (id, user_id, expires_at, created_at, user_agent, ip, impersonator_id) values (${session.id}, ${session.userId}, ${session.expiresAt}, ${session.createdAt}, ${session.userAgent ?? null}, ${session.ip ?? null}, ${session.impersonatorId ?? null})`
-        await tx`insert into prunelle_auth_activity (user_id, active_at) values (${session.userId}, ${session.createdAt}) on conflict (user_id) do update set active_at = greatest(prunelle_auth_activity.active_at, excluded.active_at), warned_at = null`
+        if (session.impersonatorId === undefined)
+          await tx`insert into prunelle_auth_activity (user_id, active_at) values (${session.userId}, ${session.createdAt}) on conflict (user_id) do update set active_at = greatest(prunelle_auth_activity.active_at, excluded.active_at), warned_at = null`
       })
     }),
     updateSessionExpiry: async (tokenHash, expiresAt) => using(async (sql) => {
       await sql.begin(async (tx) => {
         await tx`update prunelle_auth_sessions set expires_at = ${expiresAt} where id = ${tokenHash}`
-        await tx`insert into prunelle_auth_activity (user_id, active_at) select user_id, ${Date.now()} from prunelle_auth_sessions where id = ${tokenHash} on conflict (user_id) do update set active_at = excluded.active_at, warned_at = null`
+        await tx`insert into prunelle_auth_activity (user_id, active_at) select user_id, ${Date.now()} from prunelle_auth_sessions where id = ${tokenHash} and impersonator_id is null on conflict (user_id) do update set active_at = excluded.active_at, warned_at = null`
       })
     }),
     listInactiveUsers: async before => using(async sql => listInactiveUsers(sql, before)),
