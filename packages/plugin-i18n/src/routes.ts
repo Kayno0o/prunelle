@@ -16,6 +16,8 @@ export interface I18nBuildData {
   dynamicPages: string[]
   /** Single-language routes declaring `export const lang = '<tag>'`, keyed by route pattern. */
   routeLangs?: Record<string, string> | undefined
+  /** Route patterns whose islands can render a link or form in the browser. */
+  islandLinkRoutes?: string[] | undefined
 }
 
 export interface RouteLangIndex {
@@ -249,6 +251,7 @@ export function collectI18nBuildData(routes: readonly RouteEntry[], routeLangs?:
     staticPages: [...staticPages],
     dynamicPages: [...dynamicPages],
     ...(routeLangs !== undefined && Object.keys(routeLangs).length > 0 ? { routeLangs: { ...routeLangs } } : {}),
+    islandLinkRoutes: routes.filter(route => route.islandLinks === true).map(route => route.path),
   }
 }
 

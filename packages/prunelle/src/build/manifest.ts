@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { isRouteCacheable } from '../compiler/cacheability'
 import { mergeCookies, scanCookieSets } from '../compiler/cookie-inventory'
 import { isInside } from './is-inside'
+import { createIslandLinkScanner } from './island-links'
 import { createReachWalker } from './reach'
 import { ancestorFiles, fileToRoutePath, MIDDLEWARE_NAMES, pageLayoutFiles } from './routes'
 import { buildStatusPageEntries } from './status-pages'
@@ -41,6 +42,8 @@ export interface RouteManifestEntry {
   islandDataKeys?: string[] | undefined
   islandChunks: string[]
   eagerIslandChunks?: string[] | undefined
+  /** True when an island of the page, or a module it imports, renders an `<a>` or a `<form>` in the browser. */
+  islandLinks?: true | undefined
   /** Per-route stylesheets (global plugin styles + CSS imported by this route, its layouts, and its islands). */
   styles?: string[] | undefined
   /** Per-route raw <head> HTML tags injected by plugins via `ctx.addRouteHead()`. */
@@ -209,6 +212,7 @@ export function buildRouteEntries(options: {
   const { graph, islands, islandChunks, routesDir, toOutRel } = options
   const reachOf = createReachWalker(graph, islands, islandChunks, options.srcCssToUrl, options.islandCssUrl)
   const scanFlags = createRouteFlagScanner(graph)
+  const hasIslandLinks = createIslandLinkScanner(graph)
 
   const globalPluginStyles = [...new Set(options.pluginCssFiles.map(css => options.srcCssToUrl.get(css)).filter((url): url is string => url !== undefined))]
   const rootLayout = join(routesDir, '_layout.tsx')
@@ -271,6 +275,7 @@ export function buildRouteEntries(options: {
       islandDataKeys: page?.interactive === true && analysis?.hasLoadExport === true ? analysis.defaultDataKeys : undefined,
       islandChunks: [...chunks],
       eagerIslandChunks: [...eagerChunks],
+      ...(hasIslandLinks(reachableFiles) ? { islandLinks: true } : {}),
       styles: [...styles],
       usesRenderContext,
       usesRegion,

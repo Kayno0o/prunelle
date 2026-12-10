@@ -51,6 +51,38 @@ describe('single-language routes', () => {
 })
 
 describe('islands', () => {
+  test('the script goes only into a page whose islands render a link or a form', async () => {
+    const root = appWith({
+      'src/components/Counter.tsx': `import { signal } from 'prunelle'
+export function Counter() {
+  const n = signal(0)
+  return <button onClick={() => { n.value++ }}>{n.value}</button>
+}
+`,
+      'src/components/Nav.tsx': `export function NavLink() { return <a href="/about">About</a> }
+`,
+      'src/components/Menu.tsx': `import { signal } from 'prunelle'
+import { NavLink } from './Nav'
+export function Menu() {
+  const open = signal(false)
+  return <div><button onClick={() => { open.value = !open.value }}>Menu</button>{open.value ? <NavLink /> : null}</div>
+}
+`,
+      'src/routes/quiet.tsx': `import { Counter } from '../components/Counter'\nexport default function Quiet() { return <main><Counter /></main> }`,
+      'src/routes/linked.tsx': `import { Menu } from '../components/Menu'\nexport default function Linked() { return <main><Menu /></main> }`,
+      'src/routes/plain.tsx': `export default function Plain() { return <main><p>No island</p></main> }`,
+    })
+    const app = await testApp({ root, plugins: [i18n({ locales: ['en', 'fr'], defaultLocale: 'en' })] })
+    try {
+      expect(await (await app.get('/fr/quiet')).text()).not.toContain('data-p=')
+      expect(await (await app.get('/fr/plain')).text()).not.toContain('data-p=')
+      expect(await (await app.get('/fr/linked')).text()).toContain('data-p="/_pru"')
+    }
+    finally {
+      await app.dispose()
+    }
+  })
+
   test('a link the island renders on the server is localised, and so is one it renders after hydration', async () => {
     const chromePath = findChrome()
     if (chromePath === undefined)

@@ -390,6 +390,8 @@ interface I18nState {
   activeAssetPrefix: string
   routeLangs: Record<string, string>
   routeLangIndex: RouteLangIndex
+  /** The routes whose islands can render a link, once the build says which; `undefined` while it has not. */
+  islandLinkIndex: RouteLangIndex | undefined
 }
 
 function attachI18nLocals(state: I18nState, ctx: RequestContext, active: string, path: string): void {
@@ -415,6 +417,7 @@ function registerI18nServer(state: I18nState, api: ServerPluginAPI): void {
   if (buildData !== undefined) {
     state.routeLangs = buildData.routeLangs ?? {}
     state.routeLangIndex = buildRouteLangIndex(buildData.routeLangs)
+    state.islandLinkIndex = islandLinkIndexOf(buildData.islandLinkRoutes)
   }
   const actionFallbackPaths = new WeakMap<RequestContext, string>()
   api.provide(I18N_CONFIG_SERVICE, sharedConfig)
@@ -476,6 +479,10 @@ function registerI18nServer(state: I18nState, api: ServerPluginAPI): void {
   })
 }
 
+function islandLinkIndexOf(routes: readonly string[] | undefined): RouteLangIndex | undefined {
+  return Array.isArray(routes) ? buildRouteLangIndex(Object.fromEntries(routes.map(path => [path, path]))) : undefined
+}
+
 function expandPrerenderPaths(state: I18nState, paths: readonly string[], routePath: string | undefined): string[] {
   if (routePath !== undefined && Object.hasOwn(state.routeLangs, routePath))
     return [...new Set(paths)]
@@ -512,6 +519,7 @@ export function i18n(options: I18nOptions): PrunellePlugin {
     activeAssetPrefix: '/_pru',
     routeLangs: {},
     routeLangIndex: buildRouteLangIndex(undefined),
+    islandLinkIndex: undefined,
   }
 
   return definePlugin({
@@ -530,7 +538,9 @@ export function i18n(options: I18nOptions): PrunellePlugin {
         state.activeAssetPrefix = ctx.assetPrefix.replace(/\/+$/, '') || '/_pru'
       state.routeLangs = collectRouteLangs(ctx.root, ctx.routesDir, ctx.routes)
       state.routeLangIndex = buildRouteLangIndex(state.routeLangs)
-      ctx.setData({ ...collectI18nBuildData(ctx.routes, state.routeLangs) })
+      const data = collectI18nBuildData(ctx.routes, state.routeLangs)
+      state.islandLinkIndex = islandLinkIndexOf(data.islandLinkRoutes)
+      ctx.setData({ ...data })
       ctx.provide(I18N_CONFIG_SERVICE, state.sharedConfig)
     },
 
@@ -576,7 +586,12 @@ export function i18n(options: I18nOptions): PrunellePlugin {
       // Prefix internal <a href="/..."> links for non-default locales only
       if (locale === defaultLocale && !prefixDefault)
         return html
-      return withClientLinks(localizeHtmlLinks(html, locale, state.localeSet, state.activeAssetPrefix), linkScript, state.activeAssetPrefix)
+      const localized = localizeHtmlLinks(html, locale, state.localeSet, state.activeAssetPrefix)
+      // A page whose islands render no link needs no script; with no build data yet, any island may.
+      const index = state.islandLinkIndex
+      if (index !== undefined && matchRouteLang(index, stripLocalePrefix(ctx.url.pathname, locales).path, ctx.params ?? {}) === undefined)
+        return localized
+      return withClientLinks(localized, linkScript, state.activeAssetPrefix)
     },
 
     check(ctx) {
