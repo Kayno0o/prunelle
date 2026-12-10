@@ -5,7 +5,9 @@ import type { ModuleGraph } from './graph'
 import { walk } from '../compiler/ast'
 import { jsxTagName } from '../compiler/shared'
 
-/** For a route's reachable files: true when an interactive module among them, or a module it imports, renders an `<a>` or a `<form>`. A package the graph does not analyse counts as one that might. */
+const NOT_CODE_RE = /\.(?:css|json|svg|png|jpe?g|gif|webp|avif|ico|woff2?)$/
+
+/** For a route's reachable files: true when an interactive module among them, or a module it imports, re-exports or loads with `import()`, renders an `<a>`, a `<form>` or a `formaction`. A file or package the graph does not analyse counts as one that might. */
 export function createIslandLinkScanner(graph: ModuleGraph): (files: Iterable<string>) => boolean {
   const memo = new Map<string, boolean>()
   const rendersLinks = (file: string, visiting: Set<string>): boolean => {
@@ -20,9 +22,9 @@ export function createIslandLinkScanner(graph: ModuleGraph): (files: Iterable<st
     visiting.add(file)
     let found = analysis.hasJsx && rendersLinkElement(analysis.program)
     if (!found) {
-      for (const imp of analysis.imports) {
-        const resolved = graph.resolve(file, imp.source)
-        if (resolved === undefined ? isUnknownPackage(imp.source) : graph.analyses.has(resolved) && rendersLinks(resolved, visiting)) {
+      for (const { source } of [...analysis.imports, ...analysis.reexports, ...analysis.dynamicImports]) {
+        const resolved = graph.resolve(file, source)
+        if (resolved !== undefined && graph.analyses.has(resolved) ? rendersLinks(resolved, visiting) : mightRenderLinks(source)) {
           found = true
           break
         }
@@ -48,13 +50,13 @@ function rendersLinkElement(program: Program): boolean {
   walk(program, (node) => {
     if (node.type === 'JSXOpeningElement') {
       const tag = jsxTagName(node.name)
-      found ||= tag === 'a' || tag === 'form'
+      found ||= tag === 'a' || tag === 'form' || node.attributes.some(attr => attr.type === 'JSXAttribute' && attr.name.type === 'JSXIdentifier' && attr.name.name.toLowerCase() === 'formaction')
     }
     return !found
   })
   return found
 }
 
-function isUnknownPackage(source: string): boolean {
-  return !(source === 'prunelle' || source.startsWith('prunelle/') || source.startsWith('node:') || source === 'bun' || source.endsWith('.css'))
+function mightRenderLinks(source: string): boolean {
+  return !(source === 'prunelle' || source.startsWith('prunelle/') || source.startsWith('node:') || source === 'bun' || NOT_CODE_RE.test(source))
 }

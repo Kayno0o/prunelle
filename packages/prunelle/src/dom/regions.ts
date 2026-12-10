@@ -48,6 +48,8 @@ interface Swap {
   restore?: EntryScroll
   /** Set when the answer came from another build than the page's: its markup expects stylesheets and scripts the tab does not have. */
   stale?: boolean
+  /** The page and query shown before a back or forward moved the address, which a view counts against. */
+  from?: string
 }
 
 function stateOf(state: unknown): RegionState | undefined {
@@ -318,7 +320,7 @@ async function swapRegion(swap: Swap): Promise<boolean> {
       return false
     }
     // A swap that keeps the path (a filter, a tab, a form result) is not a page view.
-    if (finalUrl.pathname !== shown.split('?')[0])
+    if (finalUrl.pathname !== (swap.from ?? shown).split('?')[0])
       countView(entry.view, finalUrl)
     await apply(region, content, swap, finalUrl)
     return true
@@ -496,7 +498,8 @@ export function initRegions(): void {
     if (!isSameDocRegionState(event.state))
       return
     const state = stateOf(event.state)
-    const sameDocument = location.pathname + location.search === shown
+    const before = shown
+    const sameDocument = location.pathname + location.search === before
     shown = location.pathname + location.search
     if (state === undefined)
       return
@@ -511,7 +514,7 @@ export function initRegions(): void {
         restoreScroll(restore)
       return
     }
-    void navigate({ url: new URL(location.href), region: name, history: 'none', ...(restore === undefined ? {} : { restore }) })
+    void navigate({ url: new URL(location.href), region: name, history: 'none', from: before, ...(restore === undefined ? {} : { restore }) })
   })
   trackScroll()
 }

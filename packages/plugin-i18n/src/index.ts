@@ -589,9 +589,11 @@ export function i18n(options: I18nOptions): PrunellePlugin {
       const localized = localizeHtmlLinks(html, locale, state.localeSet, state.activeAssetPrefix)
       // A page whose islands render no link needs no script; with no build data yet, any island may.
       const index = state.islandLinkIndex
-      if (index !== undefined && matchRouteLang(index, stripLocalePrefix(ctx.url.pathname, locales).path, ctx.params ?? {}) === undefined)
+      // A page that can swap to another route (spa, a Region) keeps the script of its document, so it carries it whenever some route needs it.
+      const swaps = index !== undefined && (index.staticRoutes.size > 0 || index.dynamicRoutes.length > 0) && (html.includes('name="pru-spa-skip"') || html.includes('data-pru-target='))
+      if (index !== undefined && !swaps && matchRouteLang(index, stripLocalePrefix(ctx.url.pathname, locales).path, ctx.params ?? {}) === undefined)
         return localized
-      return withClientLinks(localized, linkScript, state.activeAssetPrefix)
+      return withClientLinks(localized, linkScript, state.activeAssetPrefix, swaps)
     },
 
     check(ctx) {

@@ -71,4 +71,25 @@ describe('page views and <Region> swaps (#443)', () => {
     await Bun.sleep(300)
     expect(await seen()).toEqual(['/r', '/s', '/t'])
   }, 30_000)
+
+  it('counts a back and a forward step that move a region to another path, once each', async () => {
+    const before = (await seen()).length
+    const page = await browser.open('/r')
+    await until(async () => (await seen()).length >= before + 1)
+    await click(page, 'move')
+    await page.waitFor(() => document.getElementById('n')?.textContent === 's n=1')
+    await until(async () => (await seen()).length >= before + 2)
+
+    await page.evaluate('history.back()')
+    await page.waitFor(() => document.getElementById('n')?.textContent === 'r n=1')
+    await until(async () => (await seen()).length >= before + 3)
+    await Bun.sleep(300)
+    expect((await seen()).slice(before)).toEqual(['/r', '/s', '/r'])
+
+    await page.evaluate('history.forward()')
+    await page.waitFor(() => document.getElementById('n')?.textContent === 's n=1')
+    await until(async () => (await seen()).length >= before + 4)
+    await Bun.sleep(300)
+    expect((await seen()).slice(before)).toEqual(['/r', '/s', '/r', '/s'])
+  }, 30_000)
 })
