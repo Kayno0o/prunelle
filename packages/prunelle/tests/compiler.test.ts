@@ -484,6 +484,13 @@ describe('shared hydration marker planner (#3600)', () => {
     expect(disabled.every(s => s.marker === 'none' && s.open === '' && s.close === '')).toBe(true)
   })
 
+  test('a static page emits no markers around a conditional fragment (#539)', () => {
+    const src = `export default function Page({ show }: { show: boolean }) {
+      return <div>{show && <><b>1</b><i>2</i></>}{show ? <><b>a</b><i>b</i></> : <p>no</p>}</div>
+    }`
+    expect(compileSsr('Page.tsx', src, { emitMarkers: false }).code).not.toContain('k[')
+  })
+
   test('SSR and DOM emit matching markers for mixed conditionals, loops, and fragments', () => {
     const src = `
       export function Mix({ show, items, label }: { show: boolean, items: string[], label: string }) {
