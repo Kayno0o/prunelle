@@ -373,6 +373,24 @@ describe('Track B: DOM runtime performance & reactivity polish', () => {
       await GlobalRegistrator.unregister()
     })
 
+    it('warns in dev when a list mounts with duplicate keys or appends a key it already holds', () => {
+      const warnings: string[] = []
+      console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(' ')) }
+      const ul = document.createElement('ul')
+      const items = signal([{ id: 'a' }, { id: 'a' }])
+      const dispose = root((stop) => {
+        domLoop.loop(ul, null, () => items.value, x => x.id, () => document.createElement('li'))
+        return stop
+      })
+      expect(warnings.filter(w => w.includes('duplicate key "a"'))).toHaveLength(1)
+
+      warnings.length = 0
+      items.value = [{ id: 'b' }]
+      items.value = [{ id: 'b' }, { id: 'b' }]
+      expect(warnings.filter(w => w.includes('duplicate key "b"'))).toHaveLength(1)
+      dispose()
+    })
+
     it('warns in dev when duplicate keys appear in reconcile oldMap or newKeys, and drops warning in production build', async () => {
       const warnings: string[] = []
       console.warn = (...args: unknown[]) => { warnings.push(args.map(String).join(' ')) }
