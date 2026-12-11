@@ -6,6 +6,7 @@ import { build } from '../src/build/index'
 import { compileSsr } from '../src/compiler/index'
 import { createContext, useContext } from '../src/context'
 import { nameSeed, signal } from '../src/reactivity/index'
+import { store } from '../src/reactivity/store'
 import { CompressionCache, compressedHtmlResponse, withVaryAcceptEncoding } from '../src/server/compress'
 import { CookieStore } from '../src/server/cookies'
 import { createServer } from '../src/server/index'
@@ -129,6 +130,22 @@ describe('SSR & server hot-path optimizations', () => {
     expect(writeCtx.seeds?.out).toEqual([['s1', [], 42]])
     // Rolled back for subsequent requests
     expect(shared.value).toBe(10)
+  })
+
+  it('seeds no store write or delete that failed and that the island caught', () => {
+    const shared = store({ fixed: Object.freeze({ n: 1 }) as { n?: number } })
+    nameSeed(shared, 's2', 'test.ts#shared')
+    const ctx = createRenderContext()
+    const html = runWithRenderContext(ctx, () =>
+      ssrIslandStatic('/_pru/c.js', '<pru-island c="/_pru/c.js">', () => {
+        expect(() => { shared.fixed.n = 2 }).toThrow(TypeError)
+        expect(() => { delete shared.fixed.n }).toThrow(TypeError)
+        return String(shared.fixed.n)
+      }, 'load', 'Writer'),
+    )
+    expect(html).toContain('1')
+    expect(ctx.seeds?.out ?? []).toEqual([])
+    expect(shared.fixed.n).toBe(1)
   })
 
   it('keeps CookieStore.#headers lazy until a cookie is set or deleted', () => {

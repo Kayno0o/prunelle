@@ -225,3 +225,8 @@ export function recordSharedWrite(owner: object, path: readonly PropertyKey[], r
   const entry = deleted ? [named.id, keys, 0, 1] : value === undefined ? [named.id, keys] : [named.id, keys, carry(value, '', owned)]
   ;(seedsInUse ??= { ops: [], out: undefined }).ops.push({ key: JSON.stringify([named.id, keys]), entry, redo, undo })
 }
+
+/** Internal, server only: takes back the write recorded last, which the object then refused. */
+export function dropSharedWrite(): void {
+  seedsInUse?.ops.pop()
+}
