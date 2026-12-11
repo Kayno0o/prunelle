@@ -319,10 +319,9 @@ function coerceFormArraysFromSchema(schema: StandardSchemaV1, body: Record<strin
 }
 
 const ARRAY_WORD_RE = /\barray\b/i
-const MISSING_WORD_RE = /\b(?:required|missing|undefined)\b/i
 const NON_ARRAY_TYPE_RE = /\b(?:string|number|boolean|object|file|date|bigint|symbol)\b/i
 
-function looksLikeFormArrayMismatch(issue: StandardSchemaIssue, hasValue: boolean): boolean {
+function looksLikeFormArrayMismatch(issue: StandardSchemaIssue): boolean {
   const meta = issue as { code?: unknown, expected?: unknown, type?: unknown }
   if (typeof meta.expected === 'string')
     return ARRAY_WORD_RE.test(meta.expected)
@@ -336,8 +335,8 @@ function looksLikeFormArrayMismatch(issue: StandardSchemaIssue, hasValue: boolea
     return false
   if (ARRAY_WORD_RE.test(issue.message))
     return true
-  // An unchecked checkbox group is omitted from FormData; generic "Required"/"missing" messages without a non-array type may be expecting [].
-  return !hasValue && MISSING_WORD_RE.test(issue.message) && !NON_ARRAY_TYPE_RE.test(issue.message)
+  // A message in another language says nothing either way, so the field is tried as an array, which is kept only where it clears the issue.
+  return !NON_ARRAY_TYPE_RE.test(issue.message)
 }
 
 // A form sends one checked box as a single value and none as nothing, so a field the schema wants as an array fails. Each failing field whose issue looks like a missing/non-array type mismatch is retried as an array, and the array is kept only where it clears that field's issue.
@@ -352,7 +351,7 @@ async function retryWithFormArrays(schema: StandardSchemaV1, body: Record<string
     if (wrapped.has(pathKey))
       continue
     const current = getAtPath(retried, path)
-    if (Array.isArray(current.value) || !looksLikeFormArrayMismatch(issue, current.has))
+    if (Array.isArray(current.value) || !looksLikeFormArrayMismatch(issue))
       continue
     if (setAtPath(retried, path, current.has ? [current.value] : []))
       wrapped.set(pathKey, path)

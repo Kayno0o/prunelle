@@ -664,6 +664,16 @@ describe('form posts parsed for an action schema', () => {
       } } })
       export const members = action(shape({ constructor: 'string', __proto__: 'string', hasOwnProperty: 'string', toString: 'string' }), input => input)
       export const choices = action(shape({ title: 'long', tags: 'array', pick: 'array' }), input => input)
+      // A validator with French messages and no issue metadata.
+      const french = { '~standard': { version: 1, vendor: 'test', validate(value: Record<string, unknown>) {
+        const issues = []
+        if (!Array.isArray(value.tags))
+          issues.push({ message: 'Cochez au moins une case', path: ['tags'] })
+        if (typeof value.titre !== 'string')
+          issues.push({ message: 'Le titre est obligatoire', path: ['titre'] })
+        return issues.length > 0 ? { issues } : { value }
+      } } }
+      export const choix = action(french, input => input)
       let validateRuns = 0
       export function resetRuns() { validateRuns = 0 }
       export function getRuns() { return validateRuns }
@@ -701,6 +711,15 @@ describe('form posts parsed for an action schema', () => {
   ] as [string, [string, string][], string[]][])('a checkbox group with %s parses as an array', async (_, tags, expected) => {
     url = app.manifest!.actions.find(a => a.exportName === 'choices')!.url
     expect(await post([['title', 'Tea'], ...tags, ['pick', 'x']])).toEqual({ ok: true, data: { title: 'Tea', tags: expected, pick: ['x'] } })
+  })
+
+  test.each([
+    ['one box ticked', [['tags', 'a']], ['a']],
+    ['no box ticked', [], []],
+  ] as [string, [string, string][], string[]][])('a checkbox group with %s parses as an array whatever the language of the messages', async (_, tags, expected) => {
+    url = app.manifest!.actions.find(a => a.exportName === 'choix')!.url
+    expect(await post([['titre', 'Thé'], ...tags])).toEqual({ ok: true, data: { titre: 'Thé', tags: expected } })
+    expect((await post(tags)).fieldErrors).toEqual({ titre: 'Le titre est obligatoire' })
   })
 
   test('a missing string field still fails instead of becoming an array', async () => {
