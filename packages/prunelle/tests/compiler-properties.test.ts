@@ -1097,6 +1097,28 @@ describe('a fragment hydrates against its server markup and hides and shows like
     }
     expect(serialize(shapeOf(host))).toBe('<div><b>1</b><i>2</i></div>')
   })
+
+  test('a fragment held in a variable that two returns use hydrates in place (#527)', () => {
+    const src = `function G({ label, href }) {
+      const inner = <><b>1</b><i>{label}</i></>
+      if (href)
+        return <a href={href}>{inner}</a>
+      return <div>{inner}</div>
+    }
+    export function A() { return <section><G label="L" /><G label="M" href="/x" /></section> }`
+    const host = document.createElement('pru-island')
+    host.innerHTML = ssrOf(src, 'A', { isIsland: true })()
+    document.body.replaceChildren(host)
+    const env = process.env.NODE_ENV ?? 'test'
+    process.env.NODE_ENV = 'production'
+    try {
+      domIndex.hydrate(host, () => domOf(src)() as Node)
+    }
+    finally {
+      process.env.NODE_ENV = env
+    }
+    expect(serialize(shapeOf(host))).toBe('<section><div><b>1</b><i>L</i></div><a><b>1</b><i>M</i></a></section>')
+  })
 })
 
 describe('destructured props and loop rows with defaults behave like native destructuring, each default running at most once (912a465, 249d269, bf44910, d541e5e, 4deba15)', () => {

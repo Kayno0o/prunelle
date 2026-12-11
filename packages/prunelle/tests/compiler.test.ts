@@ -535,6 +535,13 @@ describe('#3629 compiler correctness: slots, raw text, and aliased Suspense', ()
     expect(ssr).toContain('<!--k]--><i>after</i>')
   })
 
+  test('a JSX variable is built at its slot when each use sits in its own return, and eagerly when two uses can both run (#527)', () => {
+    const body = (returns: string) => `export function G({ href }: { href?: string }) { const inner = <b>1</b>; ${returns} }`
+    expect(compileDom('G.tsx', body('if (href) return <a href={href}>{inner}</a>; return <div>{inner}</div>')).code).toContain('const inner = () =>')
+    expect(compileDom('G.tsx', body('return <div>{inner}{inner}</div>')).code).not.toContain('const inner = () =>')
+    expect(compileDom('G.tsx', body('const p = <p>{inner}</p>; return <div>{p}{inner}</div>')).code).not.toContain('const inner = () =>')
+  })
+
   test('dynamic <style> and <script> interpolation emits zero comment markers and updates textContent', () => {
     const src = `
       import { signal } from 'prunelle'
