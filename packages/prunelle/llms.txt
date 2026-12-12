@@ -10,7 +10,7 @@ Tier: stable. A breaking change waits for the next minor, at most one every two 
 2. A page is a file in `src/routes/` whose default export is a component; `[slug].tsx` is a dynamic route whose `load()` returns `notFound()` for a 404 (snippet 1).
 3. An island is any component holding a `signal` or an `on*` handler: import it into a page, with nothing to declare (snippet 2).
 4. A form posts to `export const fn = action(schema, handler)` and works without JS (snippet 3). `schema` is any Standard Schema: `bun add zod` (zod 4's JSON Schema also gives the form its HTML constraints and `check` its field checks), or a hand-written `~standard` object like the fullstack template's `src/actions/greet.ts`.
-5. A test builds the app in the test's process: `testApp()`, then `app.get()`, `app.submit()` as island code posts, `app.submitForm()` as a browser without JS does (snippet 4).
+5. A test builds the app in the test's process, quietly (warnings are `prunelle check`'s job): `testApp()`, then `app.get()`, `app.submit()` as island code posts, `app.submitForm()` as a browser without JS does (snippet 4).
 6. `prunelle check` before each commit: it adds the typecheck that `build` skips.
 
 ## Core Rules

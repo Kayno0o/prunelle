@@ -1,10 +1,12 @@
 // testApp() reuses the build of this process while the app, its options and the environment are unchanged (#360).
 
-import { afterAll, describe, expect, test } from 'bun:test'
+import { afterAll, describe, expect, spyOn, test } from 'bun:test'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { build } from '../src/build/index'
 import { testApp, type TestAppOptions } from '../src/test/index'
+import { linkWorkspacePackages } from './helpers/fixtures'
 
 describe('testApp reuses the build of this process while the app, its options and the environment are unchanged (#360)', () => {
   const appDir = mkdtempSync(join(tmpdir(), 'prunelle-build-reuse-'))
@@ -269,6 +271,44 @@ describe('testApp reads only the files of the app: what git ignores and what thi
     }
     finally {
       rmSync(workspace, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('testApp leaves the warnings prunelle check reports to it (#542)', () => {
+  const appDir = mkdtempSync(join(tmpdir(), 'prunelle-test-warnings-'))
+  afterAll(() => rmSync(appDir, { recursive: true, force: true }))
+
+  test('a test build prints none of the warnings the same app prints at build', async () => {
+    mkdirSync(join(appDir, 'src/routes'), { recursive: true })
+    mkdirSync(join(appDir, 'src/actions'), { recursive: true })
+    mkdirSync(join(appDir, 'src/components'), { recursive: true })
+    linkWorkspacePackages(appDir)
+    writeFileSync(join(appDir, 'src/components/Counter.tsx'), 'import { signal } from \'prunelle\'\nexport default function Counter() { const n = signal(0); return <button type="button" onClick={() => n.value++}>{n.value}</button> }\n')
+    writeFileSync(join(appDir, 'src/actions/note.ts'), [
+      'import { action } from \'prunelle/server\'',
+      'const loose = { \'~standard\': { version: 1 as const, vendor: \'loose\', validate: (v: unknown) => ({ value: v }) } }',
+      'export const note = action(loose, async v => v, { protect: { honeypot: true } })',
+    ].join('\n'))
+    writeFileSync(join(appDir, 'src/routes/index.tsx'), [
+      'import { note } from \'../actions/note\'',
+      'import Counter from \'../components/Counter\'',
+      'const mode = process.env.NODE_ENV',
+      'const Box = Counter',
+      'export default function Home() { return <form action={note} method="post"><img src="/a.png" /><input name="text" />{mode}<Box /></form> }',
+    ].join('\n'))
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const app = await testApp({ root: appDir })
+      await app.dispose()
+      expect(warn.mock.calls).toEqual([])
+      await build({ root: appDir, outDir: join(appDir, 'out') })
+      const printed = warn.mock.calls.flat().map(String)
+      for (const warning of ['[rgaa/img-alt]', '[lcen/legal-notice]', '[form/schema-unsupported]', 'process.env.NODE_ENV read', '[rgesn/island-by-value]'])
+        expect(printed.filter(line => line.includes(warning))).toHaveLength(1)
+    }
+    finally {
+      warn.mockRestore()
     }
   })
 })

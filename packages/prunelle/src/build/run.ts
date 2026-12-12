@@ -73,6 +73,8 @@ export interface BuildOptions {
   splitServer?: boolean | undefined
   /** Explicit NODE_ENV threaded through AppRuntimeContext and client defines without mutating process.env. */
   nodeEnv?: string | undefined
+  /** Print the warnings `prunelle check` also reports (default: true; `testApp()` turns them off so each test file does not repeat them). */
+  warnings?: boolean | undefined
 }
 
 /** The server build a static export renders its pages from, under `.prunelle-cache/`. */
@@ -173,6 +175,8 @@ export async function build(options: BuildOptions): Promise<BuildManifest> {
 }
 
 function emitBuildWarnings(run: BuildRun, graph: ModuleGraph, routeFiles: readonly string[], promotedWarnings: readonly { file: string, warning: { start: number, message: string } }[]): void {
+  if (run.options.warnings === false)
+    return
   const seen = new Set<string>()
   const emitOne = (file: string, warning: { start: number, message: string }): void => {
     if (!shouldEmitWarning(warning, run.compliance, run.site))
@@ -199,7 +203,7 @@ function emitBuildWarnings(run: BuildRun, graph: ModuleGraph, routeFiles: readon
 }
 
 /** Plans the islands, then runs the rules `prunelle check` also runs on the whole graph: what server code renders wrong, and dynamic prerendered routes with no `paths()`. Throws them all at once, each placed with a code frame. */
-async function planCheckedIslands(root: string, routesDir: string, graph: ModuleGraph, pageFiles: string[], specialFiles: string[], isStatic: boolean): Promise<ReturnType<typeof planIslands>> {
+async function planCheckedIslands(root: string, routesDir: string, graph: ModuleGraph, pageFiles: string[], specialFiles: string[], isStatic: boolean, warnings: boolean): Promise<ReturnType<typeof planIslands>> {
   const islands = planIslands(graph, root, pageFiles, specialFiles)
   const placed: string[] = []
   const place = (file: string, offset: number, message: string): void => {
@@ -209,7 +213,7 @@ async function planCheckedIslands(root: string, routesDir: string, graph: Module
   const configFile = join(root, 'prunelle.config.ts')
   for (const [file, analysis] of graph.analyses) {
     const rel = relPosix(root, file)
-    for (const offset of file === configFile ? [] : serverNodeEnvReads(analysis, islands, file))
+    for (const offset of file === configFile || !warnings ? [] : serverNodeEnvReads(analysis, islands, file))
       console.warn(formatDiagnostic(formatLoc(rel, graph.source(file), offset), nodeEnvWarning(rel), 'warning'))
     if (!file.endsWith('.tsx') || isInNodeModules(file))
       continue
@@ -328,7 +332,7 @@ async function validateAppForms(run: BuildRun, routeFiles: readonly string[], gr
   const formCheck = await checkAppForms({ root: run.root, routesDir: run.routesDir, routeFiles, graph, compliance: run.compliance })
   if (formCheck.errors.length > 0)
     throw new Error(formCheck.errors.join('\n'))
-  if (!run.isDev) {
+  if (!run.isDev && run.options.warnings !== false) {
     for (const warning of formCheck.warnings)
       console.warn(warning)
   }
@@ -362,7 +366,7 @@ async function runBuild(run: BuildRun, bundleModPromise: Promise<typeof import('
   const customMatcherFiles = [...new Set(customMatchers.values())]
 
   const actionsByFile = collectActionsByFile(graph, root, assetPrefix)
-  const islands = await planCheckedIslands(root, routesDir, graph, pageFiles, specialFiles, isStatic)
+  const islands = await planCheckedIslands(root, routesDir, graph, pageFiles, specialFiles, isStatic, options.warnings !== false)
   await validateAppForms(run, allRouteFiles, graph, actionsByFile.size > 0)
 
   mkdirSync(clientDir, { recursive: true })
@@ -473,7 +477,7 @@ async function runBuild(run: BuildRun, bundleModPromise: Promise<typeof import('
   writeManifest()
   // Run advisory warnings and IDE route types while background Brotli Q11 compression finishes on libuv workers.
   emitBuildWarnings(run, graph, allRouteFiles, islands.promotedWarnings)
-  if (!isDev) {
+  if (!isDev && options.warnings !== false) {
     for (const warning of formatIslandValueWarnings(islands.valueUses, root, graph, f => graph.source(f), run.compliance))
       console.warn(warning)
     for (const warning of formatIslandSchemaWarnings(graph, islands, f => graph.source(f), run.compliance, { metafile: client.metafile, clientDir, assetPrefix, islandChunks: client.islandChunks }))
