@@ -1,7 +1,7 @@
 // Deep reactive proxy store (tree-shakable: 0 B if unused).
 
 import type { HmrHost } from './hmr'
-import { batch, beginBatch, bumpWrites, dropSharedWrite, endBatch, isBatching, isObserving, isSharedWrite, isTracking, pauseTracking, recordSharedWrite, resumeTracking, shareOutsideRender, sharedPath, SignalNode, untrack, writeRecorder } from './index'
+import { batch, beginBatch, bumpWrites, endBatch, isBatching, isObserving, isSharedWrite, isTracking, pauseTracking, recordSharedWrite, resumeTracking, shareOutsideRender, sharedPath, SignalNode, untrack, writeRecorder } from './index'
 
 declare const PRUNELLE_BROWSER: boolean | undefined
 declare const PRUNELLE_RECORD_WRITES: boolean | undefined
@@ -232,12 +232,8 @@ function setRaw(obj: object, key: PropertyKey, value: unknown, receiver: object,
     }
   }
   const ok = Reflect.set(obj, key, rawValue, receiver)
-  if (!ok) {
-    // The object refused the write, so the browser must not be handed it either.
-    if (isShared && (!had || !Object.is(prev, rawValue)))
-      dropSharedWrite()
+  if (!ok)
     return false
-  }
   const changed = !had || !Object.is(prev, rawValue)
   const lenChanged = isArr && (obj as unknown[]).length !== prevLength
   // Undone through the proxy so readers hear it, and only while it still holds what this write put there, so a write confirmed since stays (#508). An element appended is spliced out, so the ones written after it move down; truncating `length` restores dropped elements.
@@ -277,13 +273,11 @@ function setRaw(obj: object, key: PropertyKey, value: unknown, receiver: object,
 function deleteRaw(obj: object, key: PropertyKey, handler: StoreHandler | undefined): boolean {
   const had = Object.hasOwn(obj, key)
   const prev = Reflect.get(obj, key, obj)
-  if ((typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && had && isSharedWrite(obj)) {
+  if (had && (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && isSharedWrite(obj)) {
     const self = wrap(obj) as Record<PropertyKey, unknown>
     recordWrite(obj, key, () => delete self[key], () => self[key] = prev, undefined, true)
   }
   const ok = Reflect.deleteProperty(obj, key)
-  if ((typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && had && !ok && isSharedWrite(obj))
-    dropSharedWrite()
   if (had && ok) {
     const recorder = (typeof PRUNELLE_RECORD_WRITES === 'undefined' || PRUNELLE_RECORD_WRITES) ? writeRecorder() : undefined
     if (recorder) {

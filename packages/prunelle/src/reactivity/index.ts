@@ -10,7 +10,7 @@ import { isSharedWrite, recordSharedWrite, renderOnServer as runServerRender, sh
 export type { DepNode, IdScope, Link, Owned, Owner, ReadonlySignal, Signal, SubNode } from './graph'
 export { adopt, bumpWrites, disposeOwner, disposeRowOwner, throwErrors, writeCount, writes } from './graph'
 export type { RequestSeeds } from './server-seed'
-export { dropSharedWrite, isSharedWrite, nameSeed, recordSharedWrite, shareOutsideRender, sharedPath } from './server-seed'
+export { isSharedWrite, nameSeed, recordSharedWrite, shareOutsideRender, sharedPath } from './server-seed'
 
 declare const PRUNELLE_BROWSER: boolean | undefined
 declare const PRUNELLE_COMPUTED: boolean | undefined

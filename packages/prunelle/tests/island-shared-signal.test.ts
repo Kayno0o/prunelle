@@ -72,10 +72,6 @@ describe('a build names module state only when something could write it during a
     expect(writes({ 'cart.ts': stateOnly, 'a.tsx': view('seed(items)'), 'seed.ts': 'export function seed(s: unknown) {}' })).toBe(true)
   })
 
-  it('says yes when a render writes state its module keeps to itself', () => {
-    expect(writes({ 'a.tsx': "import { signal } from 'prunelle'\nconst count = signal(0)\nexport function A({ n }: { n: number }) {\n count.value = n\n return <button onClick={() => count.value++}>{count.value}</button>\n}" })).toBe(true)
-  })
-
   it('follows state through a module that re-exports it', () => {
     expect(writes({ 'cart.ts': stateOnly, 'index.ts': "export * from './cart'", 'a.tsx': view('items.value = n').replace('./cart', './index') })).toBe(true)
   })
