@@ -1,6 +1,6 @@
 {
   "name": "@prunellejs/db",
-  "version": "0.11.7",
+  "version": "0.11.8",
   "description": "SQL through Bun.SQL on SQLite and Postgres for Prunelle: tagged-template queries, plain .sql migrations, and personal columns exported, erased and purged for the RGPD",
   "license": "MIT",
   "type": "module",
@@ -21,6 +21,6 @@
     "directory": "packages/plugin-db"
   },
   "peerDependencies": {
-    "prunelle": "^0.11.7"
+    "prunelle": "^0.11.8"
   }
 }

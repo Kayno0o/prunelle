@@ -1,6 +1,6 @@
 {
   "name": "@prunellejs/files",
-  "version": "0.11.7",
+  "version": "0.11.8",
   "description": "Zero-dependency file upload storage (disk, Bun S3, memory), magic-byte MIME sniffing, signed private URLs, and RGPD erasure plugin for Prunelle",
   "license": "MIT",
   "type": "module",
@@ -21,6 +21,6 @@
     "directory": "packages/plugin-files"
   },
   "peerDependencies": {
-    "prunelle": "^0.11.7"
+    "prunelle": "^0.11.8"
   }
 }
