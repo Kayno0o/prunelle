@@ -25,6 +25,16 @@ const PRERENDER_TRUE_RE = /\bexport\s+(?:const|let|var)\s+prerender\s*=\s*true\b
 const ENTITY_RE = /&(?:#(\d+)|#x([0-9a-fA-F]+)|([a-zA-Z]+));/g
 const SKIP_PRERENDER_DIRS = new Set(['_pru', 'client', 'server', 'public', 'node_modules'])
 const ROUTE_GROUP_RE = /^\([^/()]+\)$/
+const SEO_CALL_RE = /\bseo\s*\(/
+const CONFIG_KEY_RES = {
+  name: /\bname\s*[:,}]/,
+  description: /\bdescription\s*[:,}]/,
+  fonts: /\bfonts\s*[:,}]/,
+  manifest: /\bmanifest\s*[:,}]/,
+}
+
+type ConfigKey = keyof typeof CONFIG_KEY_RES
+type ConfigWarn = (key: ConfigKey | undefined, rule: SeoRule, detail: string, fix: string) => void
 const NAMED_ENTITIES: Record<string, string> = {
   amp: '&', lt: '<', gt: '>', quot: '"', apos: '\'', nbsp: '\u00A0', ndash: '\u2013',
   mdash: '\u2014', hellip: '\u2026', laquo: '\u00AB', raquo: '\u00BB', copy: '\u00A9', reg: '\u00AE', trade: '\u2122',
@@ -156,13 +166,13 @@ function unquoteStringLiteral(expr: string): string | undefined {
   return body.replace(/\\([nrt"'\\])/g, (_, e: string) => (e === 'n' ? '\n' : e === 't' ? '\t' : e === 'r' ? '\r' : e))
 }
 
-function readBalancedBrace(src: string, openIndex: number): number {
+function readBalanced(src: string, openIndex: number, open = '{', close = '}'): number {
   let depth = 1
   for (let i = openIndex + 1; i < src.length; i++) {
     const ch = src[i]!
     if (ch === '\'' || ch === '"' || ch === '`') i = skipQuoted(src, i)
-    else if (ch === '{') depth++
-    else if (ch === '}' && --depth === 0) return i
+    else if (ch === open) depth++
+    else if (ch === close && --depth === 0) return i
   }
   return -1
 }
@@ -174,7 +184,7 @@ function analyzeTitleChildren(raw: string): { kind: 'empty' } | { kind: 'static'
     const open = raw.indexOf('{', i)
     if (open === -1) { out += decodeEntities(raw.slice(i)); break }
     out += decodeEntities(raw.slice(i, open))
-    const close = readBalancedBrace(raw, open)
+    const close = readBalanced(raw, open)
     if (close === -1) return { kind: 'dynamic' }
     const expr = raw.slice(open + 1, close).trim()
     if (expr !== '' && expr !== 'null' && expr !== 'undefined' && expr !== 'false') {
@@ -221,7 +231,7 @@ function parseJsxAttrs(src: string): { attrs: Map<string, ParsedAttr>, hasSpread
     while (i < src.length && /\s/.test(src[i]!)) i++
     if (i >= src.length) break
     if (src[i] === '{') {
-      const close = readBalancedBrace(src, i)
+      const close = readBalanced(src, i)
       if (close === -1) break
       if (src.slice(i + 1, close).trim().startsWith('...')) hasSpread = true
       i = close + 1
@@ -242,7 +252,7 @@ function parseJsxAttrs(src: string): { attrs: Map<string, ParsedAttr>, hasSpread
       i = end + 1
     }
     else if (ch === '{') {
-      const close = readBalancedBrace(src, i)
+      const close = readBalanced(src, i)
       if (close === -1) break
       const expr = src.slice(i + 1, close).trim()
       const lit = unquoteStringLiteral(expr)
@@ -329,27 +339,40 @@ function ancestorLayouts(routesDir: string, routeFile: string): string[] {
   return result
 }
 
-function checkConfigOptions(options: SeoPluginOptions, siteConfigured: boolean, warn: (m: string) => void): void {
+// A config warning points at its key in the seo() call of prunelle.config.ts, else at the call, else at 1:1.
+function configWarner(root: string, warn: (m: string) => void): ConfigWarn {
+  const file = join(root, 'prunelle.config.ts')
+  const code = existsSync(file) ? readFileSync(file, 'utf8') : ''
+  const call = code.search(SEO_CALL_RE)
+  const end = call < 0 ? -1 : readBalanced(code, code.indexOf('(', call), '(', ')')
+  const args = call < 0 ? '' : code.slice(call, end < 0 ? code.length : end)
+  return (key, rule, detail, fix) => {
+    const at = key === undefined ? -1 : args.search(CONFIG_KEY_RES[key])
+    warn(formatWarn('prunelle.config.ts', code, Math.max(call, 0) + Math.max(at, 0), rule, detail, fix))
+  }
+}
+
+function checkConfigOptions(options: SeoPluginOptions, siteConfigured: boolean, warn: ConfigWarn): void {
   if (!siteConfigured)
-    warn(formatWarn('prunelle.config.ts', undefined, 0, 'missing-site', 'no `site` is configured, so canonical links, absolute `og:image` URLs, and `sitemap.xml` are disabled', 'set `site` in `prunelle.config.ts` or pass `seo({ site })`'))
+    warn(undefined, 'missing-site', 'no `site` is configured, so canonical links, absolute `og:image` URLs, and `sitemap.xml` are disabled', 'set `site` in `prunelle.config.ts` or pass `seo({ site })`')
   if (options.name !== undefined && options.name.trim().length > MAX_TITLE)
-    warn(formatWarn('prunelle.config.ts', undefined, 0, 'long-title', `default seo({ name }) is ${options.name.trim().length} characters (recommended max ${MAX_TITLE})`, `shorten \`name\` to ${MAX_TITLE} characters or fewer`))
+    warn('name', 'long-title', `default seo({ name }) is ${options.name.trim().length} characters (recommended max ${MAX_TITLE})`, `shorten \`name\` to ${MAX_TITLE} characters or fewer`)
   if (typeof options.description === 'string') {
     const len = options.description.trim().length
     if (len > MAX_DESC)
-      warn(formatWarn('prunelle.config.ts', undefined, 0, 'long-description', `default seo({ description }) is ${len} characters (recommended max ${MAX_DESC})`, `shorten \`description\` to ${MAX_DESC} characters or fewer`))
+      warn('description', 'long-description', `default seo({ description }) is ${len} characters (recommended max ${MAX_DESC})`, `shorten \`description\` to ${MAX_DESC} characters or fewer`)
   }
   else if (options.description !== undefined) {
     for (const [locale, text] of Object.entries(options.description).sort(([a], [b]) => a.localeCompare(b))) {
       const len = text.trim().length
       if (len > MAX_DESC)
-        warn(formatWarn('prunelle.config.ts', undefined, 0, 'long-description', `seo({ description }) for locale "${locale}" is ${len} characters (recommended max ${MAX_DESC})`, `shorten it to ${MAX_DESC} characters or fewer`))
+        warn('description', 'long-description', `seo({ description }) for locale "${locale}" is ${len} characters (recommended max ${MAX_DESC})`, `shorten it to ${MAX_DESC} characters or fewer`)
     }
   }
   if (options.fonts !== undefined && options.fonts.length > MAX_FONT_PRELOADS) {
     const preloaded = options.fonts.filter(f => shouldPreloadFont(f, extname(f.src).toLowerCase() || '.woff2')).length
     if (preloaded > MAX_FONT_PRELOADS)
-      warn(formatWarn('prunelle.config.ts', undefined, 0, 'excessive-font-preload', `seo({ fonts }) preloads ${preloaded} fonts, which delays initial rendering and downloads unused weights`, `set \`preload: false\` on non-critical fonts so at most ${MAX_FONT_PRELOADS} are preloaded`))
+      warn('fonts', 'excessive-font-preload', `seo({ fonts }) preloads ${preloaded} fonts, which delays initial rendering and downloads unused weights`, `set \`preload: false\` on non-critical fonts so at most ${MAX_FONT_PRELOADS} are preloaded`)
   }
 }
 
@@ -598,9 +621,10 @@ function checkPrerenderedHtml(ctx: CheckPluginContext, state: StaticState): void
 export function checkSeo(ctx: CheckPluginContext, options: SeoPluginOptions, activeSite: string | undefined): void {
   const siteConfigured = Boolean(options.site?.trim() || activeSite?.trim() || ctx.site?.trim())
   const excluded = new Set((options.sitemapExclude ?? []).map(normalizePath))
-  checkConfigOptions(options, siteConfigured, ctx.warn)
+  const configWarn = configWarner(ctx.root, ctx.warn)
+  checkConfigOptions(options, siteConfigured, configWarn)
   if (options.manifest !== undefined)
-    ctx.warn(formatWarn('prunelle.config.ts', undefined, 0, 'deprecated-manifest', 'seo({ manifest }) is removed in 0.12, and `@prunellejs/pwa` already serves a Web App Manifest', 'move the `manifest` options to `pwa({ manifest })` of `@prunellejs/pwa` and drop them from `seo()`'))
+    configWarn('manifest', 'deprecated-manifest', 'seo({ manifest }) is removed in 0.12, and `@prunellejs/pwa` already serves a Web App Manifest', 'move the `manifest` options to `pwa({ manifest })` of `@prunellejs/pwa` and drop them from `seo()`')
   checkImageFile(ctx, options.image)
   const state = checkStaticRoutes(ctx, options, siteConfigured, excluded)
   checkPrerenderedHtml(ctx, state)

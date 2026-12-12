@@ -818,4 +818,28 @@ describe('@prunellejs/seo check route paths and manifest (#438)', () => {
     expect(warning).toContain('seo({ manifest }) is removed in 0.12')
     expect(warning).toContain('@prunellejs/pwa')
   })
+
+  it('points a config warning at its key in the seo() call, or at the call when the options live elsewhere (#542)', () => {
+    const dir = makeTemp('prunelle-seo-config-at-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    const at = (rule: string): string | undefined => runSeoCheck(dir, { name: 'n'.repeat(70), manifest: { name: 'App' } }, 'https://example.test').warnings
+      .find(w => w.includes(`[seo/${rule}]`))?.split(' warning:')[0]
+
+    writeFileSync(join(dir, 'prunelle.config.ts'), [
+      'export default defineConfig({',
+      '  plugins: [',
+      '    pwa({ manifest: { name: \'App\' } }),',
+      '    seo({',
+      '      name,',
+      '      manifest: { name: \'App\' },',
+      '    }),',
+      '  ],',
+      '})',
+    ].join('\n'))
+    expect(at('long-title')).toBe('prunelle.config.ts:5:7:')
+    expect(at('deprecated-manifest')).toBe('prunelle.config.ts:6:7:')
+
+    writeFileSync(join(dir, 'prunelle.config.ts'), 'export default defineConfig({\n  plugins: [seo(options), pwa({ manifest: {} })],\n})\n')
+    expect(at('deprecated-manifest')).toBe('prunelle.config.ts:2:13:')
+  })
 })
