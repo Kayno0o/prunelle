@@ -371,11 +371,68 @@ describe('prunelle upgrade moves a kay v2 app onto prunelle (#27)', () => {
     }
   })
 
+  it('installs an app moved between prunelle releases without telling it its cookies were renamed', async () => {
+    const app = appWith({ 'package.json': `${JSON.stringify({ name: 'web', dependencies: { prunelle: '^0.5.3' } })}\n` })
+    const spawn = spyOn(Bun, 'spawnSync').mockImplementation(() => ({ exitCode: 0 }) as unknown as ReturnType<typeof Bun.spawnSync>)
+    const log = spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      expect(await runCli(['upgrade', app])).toBe(0)
+      expect(spawn.mock.calls.map(([cmd]) => cmd)).toEqual([['bun', 'install']])
+      expect(log.mock.calls.flat().join('\n')).not.toContain('cookie')
+    }
+    finally {
+      spawn.mockRestore()
+      log.mockRestore()
+    }
+  })
+
   it('leaves an app on kay v1 as it is, saying why', () => {
     const pkgJson = `${JSON.stringify({ name: 'old', dependencies: { '@kayjs/ui': '1.104.0', '@kayjs/kay': '^1.104.0' } })}\n`
     const dir = appWith({ 'package.json': pkgJson, 'src/app.ts': 'import { signal } from \'@kayjs/kay\'\n' })
     expect(upgradeProject(dir)).toEqual({ changed: [], manual: ['package.json:1: @kayjs/kay@^1.104.0 is kay v1: prunelle upgrade moves kay v2 apps, so this one is left as it is.'] })
     expect(read(dir, 'src/app.ts')).toBe('import { signal } from \'@kayjs/kay\'\n')
+  })
+
+  it('moves an app on an older prunelle to this version, keeping its range style, a tarball URL and local links', () => {
+    const deps = {
+      'prunelle': 'https://git.kaynooo.fr/api/packages/kaynooo/npm/prunelle/-/0.5.3/prunelle-0.5.3.tgz',
+      '@prunellejs/seo': '^0.5.3',
+      '@prunellejs/icons': '0.5.3',
+      '@prunellejs/ui': `^${pkg.version}`,
+      '@prunellejs/local': 'link:../local',
+      'zod': '^4.0.0',
+    }
+    const dir = appWith({ 'package.json': `${JSON.stringify({ name: 'app', dependencies: deps })}\n` })
+    expect(upgradeProject(dir)).toEqual({ changed: ['package.json'], manual: [] })
+    expect(JSON.parse(read(dir, 'package.json')).dependencies).toEqual({
+      ...deps,
+      'prunelle': `https://git.kaynooo.fr/api/packages/kaynooo/npm/prunelle/-/${pkg.version}/prunelle-${pkg.version}.tgz`,
+      '@prunellejs/seo': `^${pkg.version}`,
+      '@prunellejs/icons': pkg.version,
+    })
+  })
+
+  it('leaves kay names alone in an app already on prunelle, where they name kay v1 or a sentence about the rename', () => {
+    const files = {
+      'package.json': `${JSON.stringify({ name: 'blog', scripts: { bench: 'cd bench && bunx kay build' }, dependencies: { 'prunelle': `^${pkg.version}`, 'kay': 'npm:@kaynooo/kayjs@~1.51.0' } })}\n`,
+      'AGENTS.md': 'Built with prunelle (kay v2 under its new name).\n',
+      'justfile': 'bench:\n  bunx kay build bench/starter\n',
+      'bench/embed.ts': 'await patch(\'kay.config.ts\', s => s)\nconst island = \'kay-island\'\n',
+      '.gitignore': 'src/prunelle-*.d.ts\n.prunelle-cache/\n',
+    }
+    const dir = appWith(files)
+    expect(upgradeProject(dir)).toEqual({ changed: [], manual: [] })
+    for (const [file, text] of Object.entries(files))
+      expect(read(dir, file)).toBe(text)
+  })
+
+  it('gitignores the type files prunelle writes into src/, as the templates do', () => {
+    const dir = appWith({
+      'package.json': `${JSON.stringify({ name: 'app', dependencies: { prunelle: `^${pkg.version}` } })}\n`,
+      '.gitignore': 'node_modules/\n.prunelle-cache/\n',
+    })
+    expect(upgradeProject(dir).changed).toEqual(['.gitignore'])
+    expect(read(dir, '.gitignore')).toBe('node_modules/\n.prunelle-cache/\nsrc/prunelle-*.d.ts\n')
   })
 
   it('leaves node_modules, dist, nested packages and an app already on prunelle untouched', () => {
@@ -385,7 +442,7 @@ describe('prunelle upgrade moves a kay v2 app onto prunelle (#27)', () => {
       'node_modules/lib/index.ts': 'import { signal } from \'@kayjs/kay\'\n',
       'dist/types/index.ts': 'import { signal } from \'@kayjs/kay\'\n',
       '.cache/kay/index.ts': 'import { signal } from \'@kayjs/kay\'\n',
-      'package.json': `${JSON.stringify({ name: 'app', dependencies: { prunelle: '^0.1.0' } })}\n`,
+      'package.json': `${JSON.stringify({ name: 'app', dependencies: { prunelle: `^${pkg.version}` } })}\n`,
       'src/index.ts': 'import { signal } from \'prunelle\'\nexport const okay = signal(\'kay\')\n',
     })
     expect(upgradeProject(dir)).toEqual({ changed: [], manual: [] })
@@ -531,7 +588,7 @@ describe('prunelle upgrade moves a kay v2 app onto prunelle (#27)', () => {
     symlinkSync(join(import.meta.dir, '..'), join(dir, 'node_modules/prunelle'), 'dir')
 
     expect(upgradeProject(dir).changed).toContain('.gitignore')
-    expect(read(dir, '.gitignore')).toBe('node_modules/\ndist/\n.prunelle-cache/\n')
+    expect(read(dir, '.gitignore')).toBe('node_modules/\ndist/\n.prunelle-cache/\nsrc/prunelle-*.d.ts\n')
 
     expect(Bun.spawnSync(['git', 'init'], { cwd: dir, stdout: 'ignore', stderr: 'ignore' }).exitCode).toBe(0)
     const run = Bun.spawnSync(['bun', 'run.ts'], { cwd: dir, stdout: 'pipe', stderr: 'pipe' })
@@ -610,7 +667,7 @@ describe('prunelle upgrade moves a kay v2 app onto prunelle (#27)', () => {
     })
 
     expect(upgradeProject(dir)).toEqual({
-      changed: ['src/from-kay.ts', 'src/plugin.ts', 'src/styles/app.css', 'src/view.tsx'],
+      changed: ['package.json', 'src/from-kay.ts', 'src/plugin.ts', 'src/styles/app.css', 'src/view.tsx'],
       manual: [],
     })
     expect(read(dir, 'src/plugin.ts')).toBe(lines(
