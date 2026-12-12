@@ -11,7 +11,7 @@ import type { ListedTool, McpToolAnnotations, ResolvedResource, ResolvedToolEntr
 import type { CompactSchemaOptions, JsonSchemaObject } from './schema'
 
 import { definePlugin } from 'prunelle/config'
-import { isTrustedOrigin, nodeEnv, SHARED_STORE } from 'prunelle/server'
+import { isTrustedOrigin, SHARED_STORE } from 'prunelle/server'
 import { createAuthorizer, createPostTokenConsumer, createTokenFileReader, FAILED_AUTH_MAX, FAILED_AUTH_WINDOW_MS, MIN_TOKEN_BYTES, resolveToken } from './auth'
 import { collectBudgetViolations, computeFootprint, formatMcpFootprint } from './footprint'
 import { createRpcDispatcher } from './rpc'
@@ -402,7 +402,8 @@ export function mcp(options: McpOptions): PrunellePlugin {
     },
 
     server(api) {
-      if (api.dev || nodeEnv() !== 'production') {
+      // Only dev startup: prunelle check reports the budget through check(), and a test run or check's probe would repeat it.
+      if (api.dev) {
         for (const msg of collectBudgetViolations(footprint, options.budget, pluginName))
           warnSink(msg)
       }

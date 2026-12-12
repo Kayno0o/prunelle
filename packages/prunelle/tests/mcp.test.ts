@@ -914,7 +914,9 @@ describe('@prunellejs/mcp — Streamable HTTP (2025-03-26) plugin', () => {
       root: appDir,
       plugins: [plugin],
     })
-    // Dev startup emitted warning via onWarn
+    // A server outside dev leaves the budget to prunelle check, and dev startup reports it (#542).
+    expect(warnings).toEqual([])
+    await testApp({ root: appDir, prebuilt: true, dev: true, plugins: [plugin] })
     expect(warnings.some(w => w.includes('edit_note'))).toBe(true)
 
     const call = async (method: string, params: Record<string, unknown> = {}) => {
