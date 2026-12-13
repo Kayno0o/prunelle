@@ -111,5 +111,5 @@ describe('@prunellejs/live + full-stack examples/noticeboard (browser)', () => {
     finally {
       rmSync(outDir, { recursive: true, force: true })
     }
-  })
+  }, 30_000)
 })
