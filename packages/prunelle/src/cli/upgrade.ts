@@ -8,7 +8,7 @@ import { isNotSourceDir, relPosix } from '../build/files'
 import { resolvePrunelleSpecifier } from '../build/resolve'
 import { parseTsx } from '../compiler/analyze'
 import { walk } from '../compiler/ast'
-import { renameKayNames } from './upgrade-names'
+import { dropRegionsPlugin, renameKayNames } from './upgrade-names'
 
 export interface UpgradeResult {
   /** Root-relative files rewritten, moved (`from -> to`) or removed. */
@@ -158,7 +158,15 @@ function upgradeDir(root: string, inheritedAliases?: ReadonlyMap<string, string>
         continue
       }
     }
-    const next = apply(apply(renamed, pathRules), wireRules)
+    let next = apply(apply(renamed, pathRules), wireRules)
+    if (file === 'prunelle.config.ts') {
+      try {
+        next = dropRegionsPlugin(file, next, manual)
+      }
+      catch (err) {
+        manual.push(formatParseManual(file, err, 'fix the syntax error and re-run prunelle upgrade'))
+      }
+    }
     write(file, text, next)
     if (SOURCE_FILE_RE.test(file) && next !== text)
       checkImports(file, next, manual)

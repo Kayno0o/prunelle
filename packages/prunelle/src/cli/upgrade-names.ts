@@ -219,3 +219,67 @@ function reexport(specifiers: readonly AstNode[], editor: SourceEditor): void {
     editor.replace(spec.local.start, spec.local.end, aliased ? renamed : `${renamed} as ${nameOf(spec.exported)}`)
   }
 }
+
+type Call = Extract<AstNode, { type: 'CallExpression' }>
+const isCallOf = (node: AstNode | null, name: string): node is Call =>
+  node?.type === 'CallExpression' && node.callee.type === 'Identifier' && node.callee.name === name && node.arguments.length === 0
+
+/** Drops `regions()` and its import from `prunelle.config.ts`, 0.10 having moved region swaps into prunelle; a use other than a `plugins` entry is left as it is and named in `manual`. */
+export function dropRegionsPlugin(file: string, code: string, manual: string[]): string {
+  if (!code.includes('regions'))
+    return code
+  const program = parseTsx(file, code)
+  let decl: Import | undefined
+  let spec: Specifier | undefined
+  for (const stmt of program.body) {
+    if (stmt.type !== 'ImportDeclaration' || stmt.source.value !== '@prunellejs/spa')
+      continue
+    const found = stmt.specifiers.find((s): s is Specifier => s.type === 'ImportSpecifier' && nameOf(s.imported) === 'regions')
+    if (found !== undefined) {
+      decl = stmt
+      spec = found
+    }
+  }
+  if (decl === undefined || spec === undefined)
+    return code
+  const local = spec.local.name
+  const editor = new SourceEditor(code)
+  const dropped = new Set<number>()
+  let stray: number | undefined
+  walk(program.body, (node) => {
+    if (node.type === 'ImportDeclaration')
+      return false
+    if (node.type === 'ArrayExpression') {
+      const els = node.elements
+      els.forEach((el, i) => {
+        if (!isCallOf(el, local))
+          return
+        dropped.add(el.callee.start)
+        const next = els[i + 1]
+        const prev = els[i - 1]
+        if (next != null)
+          editor.remove(el.start, next.start)
+        else if (prev != null)
+          editor.remove(prev.end, el.end)
+        else
+          editor.remove(el.start, el.end)
+      })
+    }
+    if (node.type === 'Identifier' && node.name === local && !dropped.has(node.start))
+      stray ??= node.start
+    return true
+  })
+  if (stray !== undefined) {
+    manual.push(`${file}:${code.slice(0, stray).split('\n').length}: regions() from @prunellejs/spa is gone since 0.10, where prunelle swaps a <Region> on its own: remove it and its import.`)
+    return code
+  }
+  const specs = decl.specifiers
+  const at = specs.indexOf(spec)
+  if (specs.length === 1)
+    editor.remove(decl.start, code[decl.end] === '\n' ? decl.end + 1 : decl.end)
+  else if (at < specs.length - 1)
+    editor.remove(spec.start, specs[at + 1]!.start)
+  else
+    editor.remove(specs[at - 1]!.end, spec.end)
+  return editor.toString()
+}
