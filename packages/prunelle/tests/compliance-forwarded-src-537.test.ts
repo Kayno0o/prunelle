@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import { checkProject } from '../src/cli/check'
-import { testApp } from '../src/test/index'
+import { build } from '../src/build/index'
 import { useTempFixtures } from './helpers/fixtures'
 
 const fixtures = useTempFixtures('prunelle-forwarded-src-')
@@ -24,7 +24,7 @@ async function buildWarnings(root: string): Promise<string> {
   const original = console.warn
   console.warn = (...args: unknown[]) => { lines.push(args.join(' ')) }
   try {
-    await testApp({ root })
+    await build({ root, minify: false })
   }
   finally {
     console.warn = original

@@ -201,6 +201,7 @@ async function buildForTest(root: string, options: TestAppOptions): Promise<Test
     precompress,
     splitServer: false,
     nodeEnv: options.nodeEnv,
+    warnings: false,
   })
   // Runtime-only plugin overrides can reuse the build only when nothing was prerendered (prerendering invokes `server`/`head`/`transformHtml`).
   if (reusable && (options.plugins === undefined || !hasPrerenderedRoutes(manifest)))

@@ -462,10 +462,11 @@ function visitLazyScopeNode(
   ancestors.pop()
 }
 
-/** Returns true if the sole free reference to `name` in `stmts` sits directly in an element/fragment JSX child slot (never a component prop, test position, or repeated use), so deferring `const name = <jsx>` to `() => <jsx>` is observationally equivalent and preserves hydration order. */
+/** Returns true if every free reference to `name` in `stmts` sits directly in an element/fragment JSX child slot (never a component prop or test position), and at most one of them runs per call: a single use, or one use per `return` (#527). Deferring `const name = <jsx>` to `() => <jsx>` is then observationally equivalent and preserves hydration order. */
 export function isSafeLazyJsxRef(name: string, stmts: readonly Node[]): boolean {
   let safe = true
   let uses = 0
+  const returns = new Set<Node>()
   const ancestors: Node[] = []
   const visit = (node: Node | null | undefined, shadowed: Set<string>): void => {
     if (!safe || node === null || node === undefined)
@@ -476,6 +477,9 @@ export function isSafeLazyJsxRef(name: string, stmts: readonly Node[]): boolean 
       uses++
       if (!isLazySlotContext(node, ancestors))
         safe = false
+      const ret = ancestors.findLast(a => a.type === 'ReturnStatement')
+      if (ret !== undefined)
+        returns.add(ret)
       return
     }
     if (node.type === 'BlockStatement' || node.type === 'ArrowFunctionExpression' || node.type === 'FunctionExpression' || node.type === 'FunctionDeclaration') {
@@ -505,7 +509,7 @@ export function isSafeLazyJsxRef(name: string, stmts: readonly Node[]): boolean 
       visit(s, topShadow)
     }
   }
-  return safe && uses === 1
+  return safe && (uses === 1 || returns.size === uses)
 }
 
 /** Returns true if `rootNode` contains any free identifier reference to a name in `names`. */

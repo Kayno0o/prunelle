@@ -838,4 +838,33 @@ describe('@prunellejs/seo check route paths and manifest (#438)', async () => {
       expect(moved[0]).toContain(`defineConfig({ ${key} })`)
     }
   })
+
+  it('points a config message at its key in the seo() call, or at the call when the options live elsewhere (#542)', async () => {
+    const dir = makeTemp('prunelle-seo-config-at-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    const at = async (rule: string): Promise<string | undefined> => {
+      const { errors, warnings } = await runSeoCheck(dir, { name: 'n'.repeat(70), manifest: { name: 'App' }, fonts: [] } as never, 'https://example.test')
+      return [...errors, ...warnings].find(w => w.includes(`[seo/${rule}]`))?.split(/ (?:warning|error):/)[0]
+    }
+
+    writeFileSync(join(dir, 'prunelle.config.ts'), [
+      'export default defineConfig({',
+      '  plugins: [',
+      '    pwa({ manifest: { name: \'App\' } }),',
+      '    seo({',
+      '      description: \'Notes :) and more\',',
+      '      name,',
+      '      manifest: { name: \'App\' },',
+      '      fonts: [],',
+      '    }),',
+      '  ],',
+      '})',
+    ].join('\n'))
+    expect(await at('long-title')).toBe('prunelle.config.ts:6:7:')
+    expect(await at('removed-manifest')).toBe('prunelle.config.ts:7:7:')
+    expect(await at('moved-option')).toBe('prunelle.config.ts:8:7:')
+
+    writeFileSync(join(dir, 'prunelle.config.ts'), 'export default defineConfig({\n  plugins: [seo(options), pwa({ manifest: {} })],\n})\n')
+    expect(await at('removed-manifest')).toBe('prunelle.config.ts:2:13:')
+  })
 })

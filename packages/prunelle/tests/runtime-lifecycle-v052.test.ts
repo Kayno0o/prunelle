@@ -128,7 +128,7 @@ describe('#66 — 1. RouteCache: SWR middleware, host keys, singleflight, failur
     // 1. Unit test for SWR failure backoff cooldown
     const spec = buildRouteCacheSpec(50, 500)
     const headers = { 'content-type': 'text/html; charset=utf-8', 'cache-control': spec.cacheControl }
-    const cache = new RouteCache({ failureCooldownMs: 60 })
+    const cache = new RouteCache({ failureCooldownMs: 60_000 })
     cache.set('host/p', '<p>v1</p>', headers, spec, 1000)
 
     let attempts = 0
@@ -141,13 +141,12 @@ describe('#66 — 1. RouteCache: SWR middleware, host keys, singleflight, failur
     expect(attempts).toBe(1)
     expect(errs.length).toBe(1)
 
-    // Within cooldown: must NOT re-trigger
-    expect(cache.revalidate('host/p', async () => { attempts++ }, err => errs.push(err))).toBe(false)
+    // Within cooldown: must NOT re-trigger. The times are passed in, so a slow runner cannot outlast the cooldown.
+    expect(cache.revalidate('host/p', async () => { attempts++ }, err => errs.push(err), Date.now() + 59_000)).toBe(false)
     expect(attempts).toBe(1)
 
     // After cooldown expires: retries and succeeds
-    await Bun.sleep(70)
-    expect(cache.revalidate('host/p', async () => { attempts++ }, err => errs.push(err))).toBe(true)
+    expect(cache.revalidate('host/p', async () => { attempts++ }, err => errs.push(err), Date.now() + 60_001)).toBe(true)
     await Bun.sleep(10)
     expect(attempts).toBe(2)
 

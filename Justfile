@@ -84,7 +84,7 @@ minor: (release "minor")
 # Cut next major release (vX.0.0)
 major: (release "major")
 
-# Bump every package in lockstep, verify, tag, push atomically, watch Forgejo CI, then publish the release notes
+# Bump every package in lockstep, verify, tag, push atomically, watch Forgejo CI, publish the release notes, then rebuild the docs container
 release level:
 	#!/usr/bin/env bash
 	set -euo pipefail
@@ -110,3 +110,4 @@ release level:
 	fi
 	ft watch
 	ft release notes
+	just docs-up || echo "$tag is released, but the docs container did not rebuild: run just docs-up" >&2

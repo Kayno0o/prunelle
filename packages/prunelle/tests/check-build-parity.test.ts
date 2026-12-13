@@ -308,6 +308,13 @@ describe('a handler or an async component the server cannot render (#3657)', () 
     }, 'src/routes/index.tsx:2:55: error: prunelle check: cannot pass event handler "onClick" to <Button>, which is not an island: the server renders it as HTML, so the handler never runs. Write the handler inside <Button>, or render <Button> from an island.')
   })
 
+  it('refuses an inline handler passed to a default-exported component that spreads its props', async () => {
+    await expectRefused({
+      'src/ui/Button.tsx': 'export default function Button(props: Record<string, unknown>) { return <button {...props} /> }\n',
+      'src/routes/index.tsx': 'import Button from \'../ui/Button\'\nexport default function Home() { return <main><Button onClick={() => 1} /></main> }\n',
+    }, 'src/routes/index.tsx:2:55: error: prunelle check: cannot pass event handler "onClick" to <Button>, which is not an island: the server renders it as HTML, so the handler never runs. Write the handler inside <Button>, or render <Button> from an island.')
+  })
+
   it('refuses a named handler passed to a component of the same file', async () => {
     await expectRefused({
       'src/routes/index.tsx': `const go = () => 1\n${button}export default function Home() { return <main><Button onPointerDown={go} /></main> }\n`,

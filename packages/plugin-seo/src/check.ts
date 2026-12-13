@@ -54,27 +54,69 @@ function formatWarn(relFile: string, code: string | undefined, offset: number, r
   return `${relFile}:${line}:${col}: ${severity}: [seo/${rule}] ${detail}: ${fix}.`
 }
 
+const SEO_CALL_RE = /\bseo\s*\(/
+const CONFIG_KEY_RES = {
+  name: /\bname\s*[:,}]/,
+  description: /\bdescription\s*[:,}]/,
+  image: /\bimage\s*[:,}]/,
+  manifest: /\bmanifest\s*[:,}]/,
+  redirects: /\bredirects\s*[:,}]/,
+  favicon: /\bfavicon\s*[:,}]/,
+  fonts: /\bfonts\s*[:,}]/,
+}
+
+type ConfigKey = keyof typeof CONFIG_KEY_RES
+type ConfigMessage = (key: ConfigKey | undefined, rule: SeoRule, detail: string, fix: string, severity?: string) => string
+
+// The index of the `)` closing the call whose `(` is at `open`, quoted text skipped.
+function callEnd(code: string, open: number): number {
+  let depth = 0
+  for (let i = open; i < code.length; i++) {
+    const ch = code[i]
+    if (ch === '\'' || ch === '"' || ch === '`') {
+      for (i++; i < code.length && code[i] !== ch; i++) {
+        if (code[i] === '\\') i++
+      }
+    }
+    else if (ch === '(') { depth++ }
+    else if (ch === ')' && --depth === 0) { return i }
+  }
+  return code.length
+}
+
+// A config message points at its key in the seo() call of prunelle.config.ts, else at the call, else at 1:1.
+function configMessages(root: string): ConfigMessage {
+  const file = join(root, 'prunelle.config.ts')
+  const code = existsSync(file) ? readFileSync(file, 'utf8') : ''
+  const call = code.search(SEO_CALL_RE)
+  const args = call < 0 ? '' : code.slice(call, callEnd(code, code.indexOf('(', call)))
+  return (key, rule, detail, fix, severity) => {
+    const at = key === undefined ? -1 : args.search(CONFIG_KEY_RES[key])
+    return formatWarn('prunelle.config.ts', code, Math.max(call, 0) + Math.max(at, 0), rule, detail, fix, severity)
+  }
+}
+
 function applyTitleTemplate(title: string, options: SeoPluginOptions): string {
   return options.titleTemplate && (!options.name || !title.includes(options.name))
     ? options.titleTemplate.replace('%s', () => title)
     : title
 }
 
-function checkConfigOptions(options: SeoPluginOptions, siteConfigured: boolean, warn: (m: string) => void): void {
+function checkConfigOptions(options: SeoPluginOptions, siteConfigured: boolean, warn: (m: string) => void, at: ConfigMessage): void {
   if (!siteConfigured)
-    warn(formatWarn('prunelle.config.ts', undefined, 0, 'missing-site', 'no `site` is configured, so canonical links, absolute `og:image` URLs, and `sitemap.xml` are disabled', 'set `site` in `prunelle.config.ts` or pass `seo({ site })`'))
+    warn(at(undefined, 'missing-site', 'no `site` is configured, so canonical links, absolute `og:image` URLs, and `sitemap.xml` are disabled', 'set `site` in `prunelle.config.ts` or pass `seo({ site })`'))
   if (options.name !== undefined && options.name.trim().length > MAX_TITLE)
-    warn(formatWarn('prunelle.config.ts', undefined, 0, 'long-title', `default seo({ name }) is ${options.name.trim().length} characters (recommended max ${MAX_TITLE})`, `shorten \`name\` to ${MAX_TITLE} characters or fewer`))
+    warn(at('name', 'long-title', `default seo({ name }) is ${options.name.trim().length} characters (recommended max ${MAX_TITLE})`, `shorten \`name\` to ${MAX_TITLE} characters or fewer`))
   if (typeof options.description === 'string') {
     const len = options.description.trim().length
     if (len > MAX_DESC)
-      warn(formatWarn('prunelle.config.ts', undefined, 0, 'long-description', `default seo({ description }) is ${len} characters (recommended max ${MAX_DESC})`, `shorten \`description\` to ${MAX_DESC} characters or fewer`))
+      warn(at('description', 'long-description', `default seo({ description }) is ${len} characters (recommended max ${MAX_DESC})`, `shorten \`description\` to ${MAX_DESC} characters or fewer`))
   }
   else if (options.description !== undefined) {
     for (const [locale, text] of Object.entries(options.description).sort(([a], [b]) => a.localeCompare(b))) {
       const len = text.trim().length
       if (len > MAX_DESC)
-        warn(formatWarn('prunelle.config.ts', undefined, 0, 'long-description', `seo({ description }) for locale "${locale}" is ${len} characters (recommended max ${MAX_DESC})`, `shorten it to ${MAX_DESC} characters or fewer`))
+        warn(at('description', 'long-description', `seo({ description }) for locale "${locale}" is ${len} characters (recommended max ${MAX_DESC})`, `shorten it to ${MAX_DESC} characters or fewer`))
     }
   }
 }
@@ -82,7 +124,7 @@ function checkConfigOptions(options: SeoPluginOptions, siteConfigured: boolean, 
 const REMOTE_URL_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i
 
 // A share image served by the app itself has to be a file of its public folder, or every preview of every page shows a broken image.
-function checkImageFile(ctx: CheckPluginContext, image: string | undefined): void {
+function checkImageFile(ctx: CheckPluginContext, image: string | undefined, at: ConfigMessage): void {
   const path = image?.trim().split(/[?#]/)[0]
   if (path === undefined || path === '' || ctx.publicDir === undefined || REMOTE_URL_RE.test(path))
     return
@@ -97,11 +139,11 @@ function checkImageFile(ctx: CheckPluginContext, image: string | undefined): voi
   const file = join(ctx.publicDir, decoded)
   const pubRel = relative(ctx.root, ctx.publicDir) || '.'
   if (!isInside(ctx.publicDir, file)) {
-    ctx.warn(formatWarn('prunelle.config.ts', undefined, 0, 'missing-image-file', `seo({ image }) is "${image}", which resolves outside ${pubRel}/, so share previews show no image`, `point \`image\` at a file inside ${pubRel}/ or at an absolute URL`))
+    ctx.warn(at('image', 'missing-image-file', `seo({ image }) is "${image}", which resolves outside ${pubRel}/, so share previews show no image`, `point \`image\` at a file inside ${pubRel}/ or at an absolute URL`))
     return
   }
   if (!existsSync(file))
-    ctx.warn(formatWarn('prunelle.config.ts', undefined, 0, 'missing-image-file', `seo({ image }) is "${image}", but ${relative(ctx.root, file)} does not exist, so share previews show no image`, `add the image to ${pubRel}/, or point \`image\` at a file there or at an absolute URL`))
+    ctx.warn(at('image', 'missing-image-file', `seo({ image }) is "${image}", but ${relative(ctx.root, file)} does not exist, so share previews show no image`, `add the image to ${pubRel}/, or point \`image\` at a file there or at an absolute URL`))
 }
 
 function lastOwned(entries: readonly TextEntry[], file: string, code: string, fromLayout: boolean): OwnedEntry | undefined {
@@ -354,22 +396,23 @@ async function checkPrerenderedHtml(ctx: CheckPluginContext, state: StaticState)
 }
 
 // What `seo()` no longer reads: the manifest is gone (`@prunellejs/pwa` serves it), and three options live in `prunelle.config.ts`.
-function checkMovedOptions(ctx: CheckPluginContext, options: SeoPluginOptions): void {
+function checkMovedOptions(ctx: CheckPluginContext, options: SeoPluginOptions, at: ConfigMessage): void {
   const left = options as Record<string, unknown>
   if (left.manifest !== undefined)
-    ctx.error(formatWarn('prunelle.config.ts', undefined, 0, 'removed-manifest', 'seo({ manifest }) was removed, so no Web App Manifest is served', 'move the `manifest` options to `pwa({ manifest })` of `@prunellejs/pwa` and drop them from `seo()`', 'error'))
-  for (const key of ['redirects', 'favicon', 'fonts']) {
+    ctx.error(at('manifest', 'removed-manifest', 'seo({ manifest }) was removed, so no Web App Manifest is served', 'move the `manifest` options to `pwa({ manifest })` of `@prunellejs/pwa` and drop them from `seo()`', 'error'))
+  for (const key of ['redirects', 'favicon', 'fonts'] as const) {
     if (left[key] !== undefined)
-      ctx.warn(formatWarn('prunelle.config.ts', undefined, 0, 'moved-option', `seo({ ${key} }) is no longer read`, `move it to \`defineConfig({ ${key} })\` in prunelle.config.ts`))
+      ctx.warn(at(key, 'moved-option', `seo({ ${key} }) is no longer read`, `move it to \`defineConfig({ ${key} })\` in prunelle.config.ts`))
   }
 }
 
 export async function checkSeo(ctx: CheckPluginContext, options: SeoPluginOptions, activeSite: string | undefined): Promise<void> {
   const siteConfigured = Boolean(options.site?.trim() || activeSite?.trim() || ctx.site?.trim())
   const excluded = new Set((options.sitemapExclude ?? []).map(normalizePath))
-  checkConfigOptions(options, siteConfigured, ctx.warn)
-  checkMovedOptions(ctx, options)
-  checkImageFile(ctx, options.image)
+  const at = configMessages(ctx.root)
+  checkConfigOptions(options, siteConfigured, ctx.warn, at)
+  checkMovedOptions(ctx, options, at)
+  checkImageFile(ctx, options.image, at)
   const state = await checkStaticRoutes(ctx, options, siteConfigured, excluded)
   await checkPrerenderedHtml(ctx, state)
 }

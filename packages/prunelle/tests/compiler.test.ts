@@ -484,6 +484,13 @@ describe('shared hydration marker planner (#3600)', () => {
     expect(disabled.every(s => s.marker === 'none' && s.open === '' && s.close === '')).toBe(true)
   })
 
+  test('a static page emits no markers around a conditional fragment (#539)', () => {
+    const src = `export default function Page({ show }: { show: boolean }) {
+      return <div>{show && <><b>1</b><i>2</i></>}{show ? <><b>a</b><i>b</i></> : <p>no</p>}</div>
+    }`
+    expect(compileSsr('Page.tsx', src, { emitMarkers: false }).code).not.toContain('k[')
+  })
+
   test('SSR and DOM emit matching markers for mixed conditionals, loops, and fragments', () => {
     const src = `
       export function Mix({ show, items, label }: { show: boolean, items: string[], label: string }) {
@@ -526,6 +533,13 @@ describe('#3629 compiler correctness: slots, raw text, and aliased Suspense', ()
     expect(dom).toContain('<!--k[--><!--k]--><i>after</i>')
     expect(ssr).toContain('<!--k[-->')
     expect(ssr).toContain('<!--k]--><i>after</i>')
+  })
+
+  test('a JSX variable is built at its slot when each use sits in its own return, and eagerly when two uses can both run (#527)', () => {
+    const body = (returns: string) => `export function G({ href }: { href?: string }) { const inner = <b>1</b>; ${returns} }`
+    expect(compileDom('G.tsx', body('if (href) return <a href={href}>{inner}</a>; return <div>{inner}</div>')).code).toContain('const inner = () =>')
+    expect(compileDom('G.tsx', body('return <div>{inner}{inner}</div>')).code).not.toContain('const inner = () =>')
+    expect(compileDom('G.tsx', body('const p = <p>{inner}</p>; return <div>{p}{inner}</div>')).code).not.toContain('const inner = () =>')
   })
 
   test('dynamic <style> and <script> interpolation emits zero comment markers and updates textContent', () => {

@@ -103,6 +103,16 @@ function warnDuplicateKey(key: unknown): void {
   console.warn(`prunelle: duplicate key ${label} in list: each item's key must be unique.`)
 }
 
+// The mount and append fast paths never build a key map, so they check the list they return.
+function checkDuplicateKeys<T>(rows: Row<T>[]): void {
+  const seen = new Set<unknown>()
+  for (const row of rows) {
+    if (seen.has(row.key))
+      warnDuplicateKey(row.key)
+    seen.add(row.key)
+  }
+}
+
 function buildOldMap<T>(rows: Row<T>[], start: number, oldEnd: number): Map<unknown, number> {
   const map = new Map<unknown, number>()
   for (let i = start; i < oldEnd; i++) {
@@ -173,6 +183,8 @@ function createRowsClient<T>(
     else
       parent.appendChild(frag)
   }
+  if (process.env.NODE_ENV !== 'production')
+    checkDuplicateKeys(created)
   return created
 }
 
@@ -404,6 +416,8 @@ function reconcileRows<T>(
         frag.appendChild(row.node)
     }
     parent.insertBefore(frag, after)
+    if (process.env.NODE_ENV !== 'production')
+      checkDuplicateKeys(result)
     return result
   }
 

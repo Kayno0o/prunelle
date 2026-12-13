@@ -209,7 +209,7 @@ export function planChildSlots(children: readonly JSXChild[], options: PlanChild
       case 'and-show':
       case 'ternary-show':
         // A fragment branch is several nodes, so alone it still needs its range: hydration would otherwise claim the last one only.
-        if (bracketed || showsFragment(slot))
+        if (bracketed || (emitMarkers && showsFragment(slot)))
           marker = 'range'
         hadVariableRange = true
         break
