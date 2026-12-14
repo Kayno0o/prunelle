@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'bun:test'
-import { checkProject } from '../src/cli/check'
+import { join } from 'node:path'
+import { ModuleGraph } from '../src/build/graph'
 import { build } from '../src/build/index'
+import { checkProject } from '../src/cli/check'
+import { withoutGatedForwardLoads } from '../src/compiler/compliance-forwarded-calls'
 import { useTempFixtures } from './helpers/fixtures'
 
 const fixtures = useTempFixtures('prunelle-forwarded-src-')
@@ -90,6 +93,21 @@ describe('a third-party URL given to a component that renders it as src (#537)',
     const { build, check } = await reports(files)
     expect(build).toEqual([])
     expect(check).toEqual([])
+  })
+
+  it('takes back only the third-party warning of a gated call, not another warning at the same place (#556)', () => {
+    const root = fixtures.makeApp({
+      'src/components/embed.tsx': `/** @jsxImportSource prunelle */\nimport { ConsentGate } from 'prunelle'\nexport function Embed(p: { url: string }) { return <ConsentGate category="media"><iframe src={p.url} title="video" /></ConsentGate> }\n`,
+      'src/routes/index.tsx': `import { Embed } from '../components/embed'\nexport default function Home() { return <main><Embed url="https://www.youtube.com/embed/x" /></main> }\n`,
+    }, { linkWorkspace: true })
+    const graph = new ModuleGraph(root)
+    const page = join(root, 'src/routes/index.tsx')
+    const analysis = graph.load(page)
+    const third = analysis.warnings.filter(w => w.rule === 'rgpd/third-party-url')
+    expect(third).toHaveLength(1)
+    const other = { message: 'other', start: third[0]!.start, rule: 'rgaa/page-title' as const }
+    const kept = withoutGatedForwardLoads([...third, other].map(warning => ({ file: page, warning })), graph)
+    expect(kept.map(item => item.warning)).toEqual([other])
   })
 
   it('stays silent on the origin of the site', async () => {

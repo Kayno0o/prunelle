@@ -89,6 +89,12 @@ export function gatedForwardLoads(graph: GraphWithSources, unparsable: ReadonlyS
   return out
 }
 
+/** `items` without the `rgpd/third-party-url` warnings that `gatedForwardLoads` takes back; any other warning at the same place stays. */
+export function withoutGatedForwardLoads<T extends { file: string, warning: CompilerWarning }>(items: readonly T[], graph: GraphWithSources, unparsable: ReadonlySet<string> = new Set()): T[] {
+  const gated = new Set(gatedForwardLoads(graph, unparsable).map(load => `${load.file}\0${load.start}`))
+  return items.filter(({ file, warning }) => warning.rule !== 'rgpd/third-party-url' || !gated.has(`${file}\0${warning.start}`))
+}
+
 function forwardedSrcWarnings(file: string, code: string, program: Program, imports: readonly ImportInfo[], graph: ForwardedGraph): CompilerWarning[] {
   const ignores = parsePrunelleIgnores(code)
   const warnings: CompilerWarning[] = []
