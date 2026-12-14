@@ -20,6 +20,19 @@ async function setup(requireEmailVerification = false) {
   return { auth, app, mails, linkPath, hasSession }
 }
 
+test('#557 a magic-link request with no mailer sets no link cookie, which the declared cookies leave out', async () => {
+  const auth = createAuth({ secret: SECRET, site: 'http://localhost', requireEmailVerification: false, rateLimit: false })
+  const app = await testApp({ root: minimalApp(), plugins: [auth] })
+  try {
+    const res = await app.post('/auth/magic-link', { email: 'alice@example.com' }, JSON_HEADERS)
+    expect(res.headers.getSetCookie().some(cookie => cookie.startsWith('pru_session_link='))).toBe(false)
+  }
+  finally {
+    await app.dispose()
+    auth.dispose()
+  }
+})
+
 test('#535 a magic link opened in the browser that asked for it signs in as before', async () => {
   const { auth, app, mails, linkPath, hasSession } = await setup()
   try {

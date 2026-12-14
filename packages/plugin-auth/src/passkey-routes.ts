@@ -11,7 +11,9 @@ import type { AuthStore, AuthUser } from './store'
 import type { TotpManager } from './totp'
 import { safeRedirect, wantsJson } from 'prunelle/server'
 import { keepOnlyThisSession, refuse } from './account'
+import { AuthBanned } from './events'
 import { fail, parseJsonBody } from './http'
+import { AuthRefusal } from './hooks'
 import { toPublicUser } from './store'
 import { respondTwoFactorChallenge } from './totp'
 
@@ -39,6 +41,9 @@ function stringFields(body: Record<string, unknown>): { currentPassword?: string
 }
 
 function respondPasskeyErr(ctx: RequestContext, err: unknown): Response {
+  // The route registrar answers a ban or a refusal like every other sign-in path.
+  if (err instanceof AuthBanned || err instanceof AuthRefusal)
+    throw err
   const pe = err as Partial<PasskeyError>
   const status = typeof pe?.status === 'number' ? pe.status : 400
   const message = err instanceof Error ? err.message : 'Passkey verification failed'

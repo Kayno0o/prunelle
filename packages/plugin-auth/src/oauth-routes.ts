@@ -158,6 +158,8 @@ async function resolveOAuthUser<TUser extends AuthUser>(
     userId: userRecord.id,
     createdAt: Date.now(),
   }))
+  if (byEmail)
+    await deps.security.record(userRecord.id, 'oauth.linked', { ctx, detail: provider.id })
   return userRecord
 }
 

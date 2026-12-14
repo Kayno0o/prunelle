@@ -291,6 +291,7 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
     defaultRedirect,
     requireEmailVerification,
     mailedLinkOrigin,
+    hasMailTransport,
     createUser,
     insertUser,
     claimUnverified,
@@ -411,7 +412,7 @@ export function registerAuthRoutes<TUser extends AuthUser = AuthUser>(deps: Auth
     const limited = await limits.limitMail(ctx, email, 'magic-link')
     if (limited)
       return limited
-    await sendMagicLink(email, linkOrigin, body.redirect ?? body.next, deps.linkBinder.bindingFor(ctx))
+    await sendMagicLink(email, linkOrigin, body.redirect ?? body.next, hasMailTransport ? deps.linkBinder.bindingFor(ctx) : undefined)
     return ctx.json({ ok: true, message: 'If that address can sign in, a link has been sent.' })
   })
 

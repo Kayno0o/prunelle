@@ -592,6 +592,36 @@ describe('@prunellejs/auth — Passkeys (WebAuthn L2) (#16)', () => {
     }
   })
 
+  test('a banned account\'s passkey sign-in answers 403 signin.banned (#557)', async () => {
+    const origin = 'http://localhost'
+    const rpId = new URL(origin).hostname
+    const jsonHeaders = (cookie?: string) => ({ ...(cookie ? { cookie } : {}), 'accept': 'application/json', 'content-type': 'application/json', origin })
+    const auth = createAuth({ secret: 'passkey-ban-557-secret-at-least-32-b!', requireEmailVerification: false, rateLimit: false, passkeys: { rpName: 'Passkey ban' } })
+    const app = await testApp({ root: minimalApp(), plugins: [auth] })
+    try {
+      const alice = await auth.createUser({ email: 'alice@example.com', password: 'strong-password-557-123', emailVerified: true })
+      const authenticator = await createVirtualP256Authenticator()
+      const sessionCookie = extractCookie(await app.post('/auth/signin', { email: 'alice@example.com', password: 'strong-password-557-123' }), 'pru_session')!
+      app.clearCookies()
+      const regOpts = await app.fetch('/auth/passkeys/register/options', { method: 'POST', headers: jsonHeaders(sessionCookie), body: '{}' })
+      const regCh = extractCookie(regOpts, 'pru_session_webauthn')!
+      const regPayload = await authenticator.createRegistration(((await regOpts.json()) as { options: { challenge: string } }).options.challenge, origin, rpId, 1, true)
+      expect((await app.fetch('/auth/passkeys/register/verify', { method: 'POST', headers: jsonHeaders(`${sessionCookie}; ${regCh}`), body: JSON.stringify(regPayload) })).status).toBe(201)
+
+      await auth.banUser(alice.id, { reason: 'spam' })
+      const loginOpts = await app.fetch('/auth/passkeys/login/options', { method: 'POST', headers: jsonHeaders(), body: '{}' })
+      const loginCh = extractCookie(loginOpts, 'pru_session_webauthn')!
+      const assertion = await authenticator.createAssertion(((await loginOpts.json()) as { options: { challenge: string } }).options.challenge, origin, rpId, 2, true)
+      const res = await app.fetch('/auth/passkeys/login/verify', { method: 'POST', headers: jsonHeaders(loginCh), body: JSON.stringify(assertion) })
+      expect(res.status).toBe(403)
+      expect(await res.json()).toMatchObject({ code: 'signin.banned' })
+    }
+    finally {
+      await app.dispose()
+      auth.dispose()
+    }
+  })
+
   test('refuses non-minimal, negative, zero, and non-minimal-length DER integers in ES256 passkey signatures (#188)', async () => {
     const seq = (...parts: number[][]): Uint8Array => {
       const body = parts.flat()

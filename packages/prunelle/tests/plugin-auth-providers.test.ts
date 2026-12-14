@@ -306,6 +306,36 @@ for (const [label, makeStore] of storeKinds) {
     }
   })
 
+  test(`#557 ${label}: a first provider sign-in that links by verified email logs it and mails the owner, as an explicit link does`, async () => {
+    const { auth, alice, mails, signInWith, links, close } = await setup()
+    try {
+      expect((await signInWith(aliceP1)).status).toBe(302)
+      expect(await links(alice.id)).toEqual(['mock:p-1'])
+      expect(await auth.listEvents(alice.id, { kind: 'oauth.linked' })).toMatchObject([{ detail: 'mock' }])
+      expect((await settled(() => mails.filter(mail => mail.kind === 'factor-added'), 1))[0]).toMatchObject({ to: 'alice@example.com', event: { kind: 'oauth.linked' } })
+      await signInWith(aliceP1)
+      expect(await auth.listEvents(alice.id, { kind: 'oauth.linked' })).toHaveLength(1)
+    }
+    finally {
+      await close()
+    }
+  })
+
+  test(`#557 ${label}: two set-password sent together set one password and refuse the other`, async () => {
+    const { auth, app, signInWith, close } = await setup()
+    try {
+      const user = await auth.createUser({ email: 'oauth@example.com', emailVerified: true })
+      await auth.store.linkOAuthAccount({ provider: 'mock', providerAccountId: 'p-9', userId: user.id, createdAt: Date.now() })
+      await signInWith({ id: 'p-9', email: 'oauth@example.com', emailVerified: true })
+
+      const answers = await Promise.all([app.post('/auth/set-password', { password: PASSWORD }, JSON_HEADERS), app.post('/auth/set-password', { password: 'another-strong-password-456' }, JSON_HEADERS)])
+      expect(answers.map(res => res.status).sort()).toEqual([200, 409])
+    }
+    finally {
+      await close()
+    }
+  })
+
   test(`#475 ${label}: unlinking and setting a password are proven by the sign-in check`, async () => {
     const { app, signIn, link, close } = await setup({ stepUp: true })
     try {

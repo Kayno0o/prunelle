@@ -143,6 +143,7 @@ export function registerPasswordRoutes<TUser extends AuthUser = AuthUser>(deps: 
     authRoute, limits, store, sessions, totp, password, basePath, twoFactorRedirect,
     defaultRedirect, minPasswordLength, maxPasswordLength, messages, hasMailTransport, mailedLinkOrigin, security,
   } = deps
+  const settingPassword = new Set<string>()
 
   function checkNewPassword(ctx: RequestContext, value: string): Response | undefined {
     if (value.length < minPasswordLength)
@@ -274,10 +275,19 @@ export function registerPasswordRoutes<TUser extends AuthUser = AuthUser>(deps: 
     if (passwordErr)
       return passwordErr
     const userId = resolved.user.id
-    if ((await sessions.observeAsync(store.getUserById(userId)))?.passwordHash !== undefined)
+    // The store has no compare-and-set for "no password yet", so a second request arriving while the first hashes is refused here.
+    if (settingPassword.has(userId))
       return respondAuthError(ctx, 409, messages['password.exists'])
-    const passwordHash = await hashPassword(newPassword)
-    await sessions.observeAsync(store.updateUser(userId, { passwordHash } as Partial<Omit<TUser, 'id' | 'createdAt'>>))
+    settingPassword.add(userId)
+    try {
+      if ((await sessions.observeAsync(store.getUserById(userId)))?.passwordHash !== undefined)
+        return respondAuthError(ctx, 409, messages['password.exists'])
+      const passwordHash = await hashPassword(newPassword)
+      await sessions.observeAsync(store.updateUser(userId, { passwordHash } as Partial<Omit<TUser, 'id' | 'createdAt'>>))
+    }
+    finally {
+      settingPassword.delete(userId)
+    }
     await security.record(userId, 'password.changed', { ctx })
     await keepOnlyThisSession(ctx, sessions, store, userId)
     if (wantsJson(ctx.request))
