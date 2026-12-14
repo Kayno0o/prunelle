@@ -9,6 +9,7 @@ import { walkRoutes } from '../src/build/files'
 import { ancestorFiles, fileToRoutePath } from '../src/build/routes'
 import { checkProject, diagnosticData } from '../src/cli/check'
 import { createServer } from '../src/server/index'
+import { startCompiled } from './helpers/compiled'
 import { linkWorkspacePackages, useTempFixtures } from './helpers/fixtures'
 
 const { makeTemp } = useTempFixtures()
@@ -893,4 +894,28 @@ describe('@prunellejs/seo check route paths and manifest (#438)', async () => {
     expect(at('removed-manifest')).toBe('prunelle.config.ts:8:7:')
     expect(at('moved-option')).toBe('prunelle.config.ts:9:7:')
   })
+})
+
+describe('seo() in a compiled binary', () => {
+  it('keeps oxc-parser, which only its check needs, out of the server bundle, so --compile builds and serves', async () => {
+    const root = makeTemp('prunelle-seo-compile-')
+    linkWorkspacePackages(root)
+    writeFileSync(join(root, 'prunelle.config.ts'), `import { seo } from '@prunellejs/seo'\nexport default { site: 'https://example.com', compliance: { legalNotice: false }, plugins: [seo()] }\n`)
+    mkdirSync(join(root, 'src/routes'), { recursive: true })
+    writeFileSync(join(root, 'src/routes/index.tsx'), `export default function Home() { return <main><h1>Home</h1></main> }\n`)
+    const runDir = makeTemp('prunelle-seo-compile-run-')
+    const binPath = join(runDir, 'server-bin')
+
+    await build({ root, compile: binPath })
+
+    expect(readFileSync(join(root, 'dist/server/_entry.js'), 'utf8')).not.toContain('oxc-parser')
+    const server = await startCompiled(binPath, runDir)
+    try {
+      const res = await fetch(`${server.url}/`)
+      expect(res.status).toBe(200)
+    }
+    finally {
+      await server.stop()
+    }
+  }, 60_000)
 })

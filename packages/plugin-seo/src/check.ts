@@ -7,7 +7,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { isInside } from 'prunelle/config'
 import { getAppContext } from 'prunelle/server'
-import { decodeEntities, parseRoute, seoCallOffsets } from './check-head'
+import { decodeEntities, loadOxc, parseRoute, seoCallOffsets } from './check-head'
 
 const MAX_TITLE = 60
 const MAX_DESC = 160
@@ -381,7 +381,7 @@ function checkMovedOptions(ctx: CheckPluginContext, options: SeoPluginOptions, a
 export async function checkSeo(ctx: CheckPluginContext, options: SeoPluginOptions, activeSite: string | undefined): Promise<void> {
   const siteConfigured = Boolean(options.site?.trim() || activeSite?.trim() || ctx.site?.trim())
   const excluded = new Set((options.sitemapExclude ?? []).map(normalizePath))
-  const oxc = await import('oxc-parser')
+  const oxc = await loadOxc()
   const at = configMessages(ctx.root, oxc)
   checkConfigOptions(options, siteConfigured, ctx.warn, at)
   checkMovedOptions(ctx, options, at)

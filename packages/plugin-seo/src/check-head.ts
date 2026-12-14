@@ -3,8 +3,13 @@
 import type { Node, Program } from 'oxc-parser'
 import { dirname } from 'node:path'
 
-// Loaded by `prunelle check` only, never at import: the server bundle holds this plugin, and the parser is a native package a production server should not need.
 export type Oxc = typeof import('oxc-parser')
+
+// Loaded by `prunelle check` only, through a specifier the bundler cannot follow: the server bundle holds this plugin, and `prunelle build --compile` cannot embed the parser's native binding (#538).
+export async function loadOxc(): Promise<Oxc> {
+  const specifier = ['oxc', 'parser'].join('-')
+  return await import(specifier) as Oxc
+}
 
 export interface TextEntry { value: string | undefined, offset: number }
 

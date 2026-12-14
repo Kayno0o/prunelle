@@ -12,6 +12,7 @@ export type ViolationKind =
   | 'browser-pure-import'
   | 'cross-plugin-import'
   | 'internal-import'
+  | 'parser-import'
   | 'no-as-any'
   | 'no-ts-directive'
   | 'empty-catch'
@@ -267,6 +268,19 @@ function checkInternalImport(file: string, specifier: string, line: number): Gua
   }
 }
 
+// A plugin's server code lands in `prunelle build --compile`, where oxc-parser's native binding cannot be resolved; its check code loads the parser through a specifier the bundler cannot follow (#538).
+function checkParserImport(file: string, specifier: string, typeOnly: boolean, line: number): GuardrailViolation | undefined {
+  if (typeOnly || specifier !== 'oxc-parser')
+    return undefined
+  return {
+    kind: 'parser-import',
+    file,
+    line,
+    detail: 'first-party plugin imports "oxc-parser" by name, so the server bundle tries to embed it',
+    fix: 'load it only in check code with `await import([\'oxc\', \'parser\'].join(\'-\'))`, as @prunellejs/icons does',
+  }
+}
+
 function checkCrossPluginImport(
   file: string,
   ownDir: string,
@@ -359,9 +373,10 @@ export function analyzeFile(
         violations.push(violation)
     }
     if (isFirstPartyPluginFile(file)) {
-      const violation = checkInternalImport(file, specifier, line)
-      if (violation !== undefined)
-        violations.push(violation)
+      for (const violation of [checkInternalImport(file, specifier, line), checkParserImport(file, specifier, typeOnly, line)]) {
+        if (violation !== undefined)
+          violations.push(violation)
+      }
     }
   }
 

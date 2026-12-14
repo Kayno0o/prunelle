@@ -162,6 +162,19 @@ describe('guardrails-check: no prunelle/internal in first-party plugins (#442)',
     expect(analyzeFile('packages/ui/src/Button.tsx', `import { x } from 'prunelle/internal/dom'\nexport { x }`).violations.map(v => v.kind)).toEqual(['internal-import'])
   })
 
+  test('rejects a plugin importing oxc-parser by name, which the compiled server cannot embed, and allows a type import or the core doing it', () => {
+    const plugin = analyzeFile('packages/plugin-seo/src/check.ts', `
+      import type { ParseResult } from 'oxc-parser'
+      import { parseSync } from 'oxc-parser'
+      const oxc = await import('oxc-parser')
+      const loaded = await import(['oxc', 'parser'].join('-'))
+      export { parseSync, oxc, loaded }
+      export type { ParseResult }
+    `)
+    expect(plugin.violations.map(v => [v.kind, v.line])).toEqual([['parser-import', 3], ['parser-import', 4]])
+    expect(analyzeFile('packages/prunelle/src/compiler/dom.ts', `import { parseSync } from 'oxc-parser'\nexport { parseSync }`).violations).toEqual([])
+  })
+
   test('allows the public entries in a plugin, and the internal ones in the core', () => {
     expect(analyzeFile('packages/plugin-spa/src/client.ts', `import { prefetch } from 'prunelle/swap'\nimport { getAppContext } from 'prunelle/server'\nexport { prefetch, getAppContext }`).violations).toEqual([])
     expect(analyzeFile('packages/prunelle/src/build/run.ts', `import { x } from 'prunelle/internal/server'\nexport { x }`).violations).toEqual([])
