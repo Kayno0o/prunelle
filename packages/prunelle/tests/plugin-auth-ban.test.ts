@@ -134,4 +134,18 @@ for (const [label, makeStore] of storeKinds) {
       await close()
     }
   })
+
+  test(`#545 ${label}: a JSON ban with until null has no end, like one without until`, async () => {
+    const { auth, app, alice, signIn, close } = await securityApp(minimalApp(), makeStore)
+    try {
+      await signIn('admin@example.com')
+      expect((await app.post(`/auth/admin/users/${alice.id}/ban`, { reason: 'spam', until: null }, JSON_HEADERS)).status).toBe(200)
+      const ban = await auth.getBan(alice.id)
+      expect(ban).toMatchObject({ reason: 'spam' })
+      expect(ban?.until).toBeUndefined()
+    }
+    finally {
+      await close()
+    }
+  })
 }

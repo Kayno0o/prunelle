@@ -135,9 +135,9 @@ function listOptions(ctx: RequestContext): ListEventsOptions {
   return { limit: Number.isInteger(limit) && limit > 0 ? Math.min(limit, MAX_PAGE) : undefined, before: before > 0 ? before : undefined }
 }
 
-// `until` as milliseconds or a date string; `undefined` for none, `NaN` for one that reads as neither.
+// `until` as milliseconds or a date string; `undefined` for none (left out, JSON `null` or empty), `NaN` for one that reads as neither.
 function parseUntil(raw: unknown): number | undefined {
-  if (raw === undefined)
+  if (raw === undefined || raw === null)
     return undefined
   if (typeof raw === 'number')
     return Number.isFinite(raw) ? raw : Number.NaN
