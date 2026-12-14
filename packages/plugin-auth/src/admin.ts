@@ -7,7 +7,7 @@ import type { SecurityService } from './security'
 import type { SessionManager } from './session'
 import type { AuthSession, AuthStore, AuthUser, PublicUser } from './store'
 import { isBanActive } from './events'
-import { fail } from './http'
+import { fail, parseBody, parseJsonBody } from './http'
 import { toPublicUser } from './store'
 
 /** The role `guard({ role })` and `auth.hasRole()` already call an admin: the account holds it, or a role the `roles` hierarchy says includes it. */
@@ -136,10 +136,28 @@ function listOptions(ctx: RequestContext): ListEventsOptions {
 }
 
 // `until` as milliseconds or a date string; `undefined` for none, `NaN` for one that reads as neither.
-function parseUntil(raw: string | undefined): number | undefined {
-  if (raw === undefined || raw.trim() === '')
+function parseUntil(raw: unknown): number | undefined {
+  if (raw === undefined)
+    return undefined
+  if (typeof raw === 'number')
+    return Number.isFinite(raw) ? raw : Number.NaN
+  if (typeof raw !== 'string')
+    return Number.NaN
+  if (raw.trim() === '')
     return undefined
   return /^\d+$/.test(raw.trim()) ? Number(raw) : Date.parse(raw)
+}
+
+// The ban body as the route reads it: `until` may be a JSON number, which `readStringFields` would drop.
+async function readBanBody(ctx: RequestContext): Promise<{ reason: string, until: unknown } | Response> {
+  if (!(ctx.request.headers.get('content-type') ?? '').toLowerCase().includes('application/json')) {
+    const fields = await parseBody(ctx)
+    return fields instanceof Response ? fields : { reason: fields.reason ?? '', until: fields.until }
+  }
+  const json = await parseJsonBody(ctx)
+  if (json instanceof Response)
+    return json
+  return { reason: typeof json.reason === 'string' ? json.reason : '', until: json.until }
 }
 
 export function registerAdminRoutes<TUser extends AuthUser>({ authRoute, sessions, admin, hasRole }: AdminRoutesDeps<TUser>): void {
@@ -173,14 +191,17 @@ export function registerAdminRoutes<TUser extends AuthUser>({ authRoute, session
   authRoute('GET', '/admin/users/:id/activity', {}, ctx => answer(ctx, async () =>
     await adminOnly(ctx) ?? ctx.json({ ok: true, events: await admin.listEvents(ctx.params.id ?? '', listOptions(ctx)) })))
 
-  authRoute('POST', '/admin/users/:id/ban', { limit: 'admin', readBody: true }, (ctx, body) => answer(ctx, async () => {
+  authRoute('POST', '/admin/users/:id/ban', { limit: 'admin' }, ctx => answer(ctx, async () => {
     const denied = await adminOnly(ctx)
     if (denied !== undefined)
       return denied
+    const body = await readBanBody(ctx)
+    if (body instanceof Response)
+      return body
     const until = parseUntil(body.until)
     if (Number.isNaN(until))
       return fail(ctx, 400, '`until` must be a date or a time in milliseconds')
-    const ban = await admin.banUser(ctx.params.id ?? '', { reason: body.reason ?? '', until, by: (await sessions.resolve(ctx))?.user.id })
+    const ban = await admin.banUser(ctx.params.id ?? '', { reason: body.reason, until, by: (await sessions.resolve(ctx))?.user.id })
     return ctx.json({ ok: true, ban })
   }))
 

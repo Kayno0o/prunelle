@@ -89,4 +89,21 @@ for (const [label, makeStore] of storeKinds) {
       await close()
     }
   })
+
+  test(`#545 ${label}: a JSON ban takes a numeric until, and refuses any other type`, async () => {
+    const { auth, app, alice, signIn, close } = await securityApp(minimalApp(), makeStore)
+    try {
+      await signIn('admin@example.com')
+      const until = Date.now() + 3_600_000
+      for (const bad of [true, {}, [1], -1]) {
+        const res = await app.post(`/auth/admin/users/${alice.id}/ban`, { reason: 'x', until: bad }, JSON_HEADERS)
+        expect(res.status).toBe(400)
+      }
+      expect((await app.post(`/auth/admin/users/${alice.id}/ban`, { reason: 'cool off', until }, JSON_HEADERS)).status).toBe(200)
+      expect(await auth.getBan(alice.id)).toMatchObject({ reason: 'cool off', until })
+    }
+    finally {
+      await close()
+    }
+  })
 }
