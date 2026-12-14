@@ -15,8 +15,8 @@ function sessionCookie(res: Response): string {
   return pair
 }
 
-async function signedInApp(options: { stepUp?: boolean, rateLimit?: { twoFactorFailuresPerAccount: number } | false, totp?: boolean }) {
-  const auth = createAuth({ secret: 'step-up-476-secret-at-least-32-bytes-long!', requireEmailVerification: false, totp: options.totp ?? false, passkeys: true, rateLimit: options.rateLimit ?? false, ...(options.stepUp !== undefined ? { stepUp: options.stepUp } : {}) })
+async function signedInApp(options: { stepUp?: boolean, rateLimit?: { twoFactorFailuresPerAccount: number } | false, totp?: boolean, sessionTtlSeconds?: number, absoluteTtlSeconds?: number }) {
+  const auth = createAuth({ secret: 'step-up-476-secret-at-least-32-bytes-long!', requireEmailVerification: false, totp: options.totp ?? false, passkeys: true, rateLimit: options.rateLimit ?? false, ...(options.stepUp !== undefined ? { stepUp: options.stepUp } : {}), ...(options.sessionTtlSeconds !== undefined ? { sessionTtlSeconds: options.sessionTtlSeconds } : {}), ...(options.absoluteTtlSeconds !== undefined ? { absoluteTtlSeconds: options.absoluteTtlSeconds } : {}) })
   const app = await testApp({ root: minimalApp(), plugins: [auth] })
   const alice = await auth.createUser({ email: 'alice@example.com', password: PASSWORD, emailVerified: true })
   const cookie = sessionCookie(await app.post('/auth/signin', { email: 'alice@example.com', password: PASSWORD }))
@@ -192,6 +192,34 @@ test('#544 a factor change keeps the sign-in time of the session it replaces, so
       const changed = await post('/auth/change-password', { currentPassword: PASSWORD, newPassword: 'another-strong-password-456' })
       expect(changed.status).toBe(200)
       expect((await post('/auth/me/export', {}, sessionCookie(changed))).status).toBe(403)
+    })
+  }
+  finally {
+    await app.dispose()
+    auth.dispose()
+  }
+})
+
+test('#544 a factor change does not extend the absolute session lifetime, which still counts from the original sign-in', async () => {
+  const { auth, app, post } = await signedInApp({ stepUp: true, sessionTtlSeconds: 3600, absoluteTtlSeconds: 3600 })
+  const at = async <T>(minutes: number, fn: () => Promise<T>): Promise<T> => {
+    const spy = spyOn(Date, 'now').mockReturnValue(Date.now() + minutes * 60_000)
+    try {
+      return await fn()
+    }
+    finally {
+      spy.mockRestore()
+    }
+  }
+  try {
+    const renewed = await at(30, async () => {
+      const changed = await post('/auth/change-password', { currentPassword: PASSWORD, newPassword: 'another-strong-password-456' })
+      expect(changed.status).toBe(200)
+      return sessionCookie(changed)
+    })
+    await at(61, async () => {
+      const answer = await (await app.fetch('/auth/session', { headers: { cookie: renewed, accept: 'application/json' } })).json() as { user: unknown }
+      expect(answer.user).toBeNull()
     })
   }
   finally {
