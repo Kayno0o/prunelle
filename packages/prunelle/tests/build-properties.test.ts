@@ -719,6 +719,7 @@ describe('path confinement, assetPrefix, outDir safety and public dotfile rules 
           outDir: base,
           clientDir,
           outPublicDir,
+          publicDir: join(base, 'public'),
           assetPrefix: '/_pru',
           minify: false,
           isStatic: false,

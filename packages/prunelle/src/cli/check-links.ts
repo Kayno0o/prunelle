@@ -161,10 +161,10 @@ async function loadParamMatchers(root: string, routesDir: string, routeFiles: re
 async function probeSinglePlugin(
   plugin: PrunellePlugin,
   config: PrunelleConfig,
-  paths: { root: string, outDir: string, assetPrefix: string, site: string | undefined },
+  paths: { root: string, outDir: string, publicDir: string, assetPrefix: string, site: string | undefined },
   state: { routes: string[], claims: PluginRouteClaim[], emitted: string[], services: Map<string, unknown>, shutdowns: (() => void | Promise<void>)[], provide: <T>(k: { readonly name: string }, v: T) => void },
 ): Promise<void> {
-  const { root, outDir, assetPrefix, site } = paths
+  const { root, outDir, publicDir, assetPrefix, site } = paths
   const inject = <T>(key: { readonly name: string }) => state.services.get(key.name) as T | undefined
   if (plugin.server !== undefined) {
     const api: ServerPluginAPI = {
@@ -190,13 +190,13 @@ async function probeSinglePlugin(
     provide: state.provide, inject: key => inject(key) as never, setData: () => {},
   }
   if (plugin.build !== undefined) await silently(() => plugin.build!(buildCtx))
-  if (plugin.afterPrerender !== undefined) await silently(() => plugin.afterPrerender!({ ...buildCtx, publicFiles: state.emitted, assets: [] }))
+  if (plugin.afterPrerender !== undefined) await silently(() => plugin.afterPrerender!({ ...buildCtx, publicDir, publicFiles: state.emitted, assets: [] }))
 }
 
 async function probePlugins(
   plugins: readonly PrunellePlugin[],
   config: PrunelleConfig,
-  paths: { root: string, outDir: string, assetPrefix: string, site: string | undefined },
+  paths: { root: string, outDir: string, publicDir: string, assetPrefix: string, site: string | undefined },
   appCtx: AppRuntimeContext,
 ): Promise<PluginProbeResult> {
   const services = new Map<string, unknown>()
@@ -497,7 +497,7 @@ export async function checkAppLinks(input: LinkCheckInput): Promise<string[]> {
   const pageFiles = routeFiles.filter(f => !basename(f).startsWith('_') && analyses.has(f) && hasRouteHandlerExport(analyses.get(f)!))
   const [matchers, probe] = await Promise.all([
     loadParamMatchers(root, routesDir, [...specialFiles, ...pageFiles], analyses),
-    probePlugins(plugins, config, { root, outDir, assetPrefix: cleanAssetPrefix, site }, appCtx),
+    probePlugins(plugins, config, { root, outDir, publicDir, assetPrefix: cleanAssetPrefix, site }, appCtx),
   ])
 
   const router = new Router<RouteEntry>(matchers)

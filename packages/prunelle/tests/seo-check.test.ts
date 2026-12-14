@@ -687,6 +687,7 @@ describe('@prunellejs/seo sitemap URL percent-encoding (#169)', async () => {
     const baseCtx = {
       root: '/nonexistent',
       outDir: '/nonexistent',
+      publicDir: '/nonexistent/public',
       assetPrefix: '/_pru',
       site: 'https://x.com',
       minify: false,
