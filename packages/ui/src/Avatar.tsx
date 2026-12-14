@@ -12,10 +12,13 @@ export interface AvatarProps {
   class?: string | undefined
 }
 
+const segmenter = new Intl.Segmenter()
+const graphemes = (text: string) => Array.from(segmenter.segment(text), part => part.segment)
+
 export function initialsOf(name: string): string {
-  const words = name.trim().split(/\s+/).filter(Boolean)
-  const letters = words.length > 1 ? [words[0]!, words.at(-1)!] : words
-  return letters.map(word => Array.from(word)[0]!).join('').toLocaleUpperCase() || '?'
+  const letters = name.split(/\s+/).map(word => graphemes(word).find(grapheme => /\p{L}/u.test(grapheme))).filter(grapheme => grapheme !== undefined)
+  const picked = letters.length > 1 ? [letters[0]!, letters.at(-1)!] : letters
+  return picked.map(letter => graphemes(letter.toLocaleUpperCase())[0]!).join('') || '?'
 }
 
 export function Avatar(props: AvatarProps) {

@@ -62,6 +62,13 @@ describe('Pagination window and Avatar initials (#478)', () => {
     expect(initialsOf('émile zola')).toBe('ÉZ')
     expect(initialsOf('')).toBe('?')
   })
+
+  it('takes a letter of a word, not a code point, and skips what is not a letter (#562)', () => {
+    expect(initialsOf('🇫🇷 France')).toBe('F')
+    expect(initialsOf('ß Straße')).toBe('SS')
+    expect(initialsOf('(Admin) x')).toBe('AX')
+    expect(initialsOf('🎉 🎈')).toBe('?')
+  })
 })
 
 describe('components are mapped to their styles', () => {

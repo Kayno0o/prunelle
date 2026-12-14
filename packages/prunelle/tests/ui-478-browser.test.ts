@@ -62,6 +62,16 @@ describe('the interactive components in a browser (#478)', () => {
     expect(await page.evaluate(() => document.querySelector('[data-copied]'))).toBeNull()
   }, 30_000)
 
+  it('CopyButton says when there is no clipboard API (#562)', async () => {
+    if (browser === undefined)
+      return
+    const page = await browser.open('/')
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true }))
+    await page.click('[data-ui="button"]:has-text("Copy link")')
+    await page.waitFor(() => document.querySelector('[role="status"].pru-sr-only')?.textContent === 'Copy failed')
+    expect(page.errors).toEqual([])
+  }, 30_000)
+
   it('Tooltip shows on hover and on keyboard focus, above its trigger, and Escape dismisses it', async () => {
     if (browser === undefined)
       return

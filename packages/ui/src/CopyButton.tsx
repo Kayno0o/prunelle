@@ -29,7 +29,15 @@ export function CopyButton(props: CopyButtonProps) {
     clearTimeout(timer)
     timer = setTimeout(() => { state.value = 'idle' }, RESET_MS)
   }
-  const copy = () => navigator.clipboard.writeText(props.value).then(() => finish('copied'), () => finish('failed'))
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(props.value)
+      finish('copied')
+    }
+    catch {
+      finish('failed')
+    }
+  }
   const said = () => state.value === 'copied' ? (props.copiedLabel ?? labels.copied) : state.value === 'failed' ? (props.failedLabel ?? labels.failed) : ''
 
   return (
