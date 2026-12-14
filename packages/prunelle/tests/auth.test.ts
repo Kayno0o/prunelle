@@ -375,7 +375,8 @@ describe('@prunellejs/auth — Zero-dependency Bun-native Auth plugin', () => {
       mockOAuth.stop(true)
       delete (globalThis as Record<string, unknown>).__TEST_AUTH
     }
-  })
+    // Builds an app and runs every flow in one test: past 5 s on a loaded CI runner.
+  }, 30_000)
 
   test('sqliteAuthStore on a file creates it at first use, so importing the config at build creates no database (#141)', async () => {
     const dbPath = join(makeTemp('lazy-'), 'data', 'auth.sqlite')
