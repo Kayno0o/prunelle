@@ -7,7 +7,6 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { SERVER_ENTRY_FILE } from '../build/server-entry'
 import { loadConfig, resolveServerConfig } from '../plugins/index'
-
 import { devFromEnv } from './env'
 import { createStaticDirServer } from './static-dir'
 
