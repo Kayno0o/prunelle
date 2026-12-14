@@ -58,6 +58,8 @@ export interface BundleEnv {
   islands: IslandPlan
   /** The workers server modules start by `new Worker(new URL('./x.ts', import.meta.url))`, built beside the server bundle. */
   workers?: ServerWorkers | undefined
+  /** The server bundle goes into a `--compile` binary, whose one file holds every chunk. */
+  compile?: boolean | undefined
 }
 
 export function linkOrCopyFile(src: string, dst: string): void {
@@ -526,6 +528,7 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
         transforms: transforms.key,
         entries: [...entries].sort(),
         workerFiles,
+        compile: env.compile === true,
         islandChunks: [...islandChunks.entries()].sort(([a], [b]) => a.localeCompare(b)),
         reach: [...islands.reach].sort(),
         bindings: [...islands.pageBindings.entries()]
@@ -604,7 +607,7 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
         if (urls === undefined)
           return loaded
         return {
-          contents: rewriteWorkerUrls(loaded?.contents ?? graph.source(args.path), urls, serverRoot, splitServer),
+          contents: rewriteWorkerUrls(loaded?.contents ?? graph.source(args.path), urls, serverRoot, splitServer && env.compile !== true, workerFiles.includes(args.path) ? args.path : undefined),
           loader: loaded?.loader ?? (args.path.endsWith('.tsx') ? 'tsx' : 'ts'),
         }
       })

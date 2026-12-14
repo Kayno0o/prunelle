@@ -383,8 +383,12 @@ async function runBuild(run: BuildRun, bundleModPromise: Promise<typeof import('
     .map(c => resolve(root, c))
     .filter(c => existsSync(c))
   const wantsAnalyze = wantsBundleAnalysis(run)
-  const workers = findServerWorkers(graph)
-  const env = { root, outDir, clientDir, serverDir, assetPrefix, lang: run.lang, publicEnv: run.publicEnv, isStatic, minify: run.minify, isDev, splitServer: options.splitServer ?? isDev, nodeEnv: run.nodeEnv, analyze: wantsAnalyze, graph, cache: options.cache, plugins, actionsByFile, islands, workers }
+  const { workers, warnings: workerWarnings } = findServerWorkers(graph, islands.clientFiles)
+  if (!isDev && options.warnings !== false) {
+    for (const warning of workerWarnings)
+      console.warn(warning)
+  }
+  const env = { root, outDir, clientDir, serverDir, assetPrefix, lang: run.lang, publicEnv: run.publicEnv, isStatic, minify: run.minify, isDev, splitServer: options.splitServer ?? isDev, nodeEnv: run.nodeEnv, analyze: wantsAnalyze, graph, cache: options.cache, plugins, actionsByFile, islands, workers, compile: Boolean(options.compile) }
 
   const routeEntryFiles = new Set([...specialFiles, ...pageFiles])
   const standaloneActionFiles = [...actionsByFile.keys()].filter(f => !routeEntryFiles.has(f))
