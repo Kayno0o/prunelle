@@ -104,6 +104,32 @@ for (const [label, makeStore] of storeKinds) {
     }
   })
 
+  test(`#563 ${label}: organization changes are refused while acting, and allowed again after`, async () => {
+    const { auth, app, alice, signIn, close } = await securityApp(minimalApp(), makeStore, { orgs: true })
+    try {
+      const org = await auth.createOrg(alice.id, { name: 'Acme' })
+      await signIn('admin@example.com')
+      await app.post(`/auth/admin/users/${alice.id}/act-as`, {}, JSON_HEADERS)
+      for (const [path, body] of [
+        ['/auth/orgs', { name: 'Made while acting' }],
+        ['/auth/orgs/invite', { orgId: org.id, email: 'bob@example.com' }],
+        ['/auth/orgs/invite/accept', { token: 'whatever' }],
+        ['/auth/orgs/member/role', { orgId: org.id, userId: alice.id, role: 'member' }],
+        ['/auth/orgs/member/remove', { orgId: org.id }],
+      ] as const) {
+        const res = await app.post(path, body, JSON_HEADERS)
+        expect(res.status).toBe(403)
+        expect(await res.json()).toMatchObject({ code: 'acting-as' })
+      }
+      expect(await auth.listUserOrgs(alice.id)).toHaveLength(1)
+      await app.post('/auth/admin/stop-acting', {}, JSON_HEADERS)
+      expect((await app.post('/auth/orgs', { name: 'Made after' }, JSON_HEADERS)).status).toBe(201)
+    }
+    finally {
+      await close()
+    }
+  })
+
   test(`#469 ${label}: only an admin acts, never as an admin or as themselves, and an acting session does not nest or use admin routes`, async () => {
     const { app, alice, admin, signIn, close } = await securityApp(minimalApp(), makeStore)
     try {

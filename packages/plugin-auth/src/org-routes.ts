@@ -6,6 +6,7 @@ import type { OrgError, OrgManager } from './orgs'
 import type { SessionManager } from './session'
 import type { AuthUser, Organization } from './store'
 import { safeRedirect, wantsJson } from 'prunelle/server'
+import { refusedWhileActing } from './account'
 import { fail, isValidEmail, linkConfirmPage } from './http'
 import { normalizeEmail } from './store'
 
@@ -26,6 +27,14 @@ function respondOrgErr(ctx: RequestContext, err: unknown): Response {
   return fail(ctx, status, message)
 }
 
+// An admin acting as an account sees its organizations but changes none of them in its name.
+async function ownSession<TUser extends AuthUser>(ctx: RequestContext, sessions: SessionManager<TUser>): Promise<Response | NonNullable<Awaited<ReturnType<SessionManager<TUser>['resolve']>>>> {
+  const resolved = await sessions.resolve(ctx)
+  if (!resolved)
+    return fail(ctx, 401, 'Authentication required')
+  return resolved.session.impersonatorId === undefined ? resolved : refusedWhileActing(ctx)
+}
+
 function isAdminRole(role: string): boolean {
   return role === 'owner' || role === 'admin'
 }
@@ -37,9 +46,9 @@ function registerOrgMemberRoutes<TUser extends AuthUser>(
   const { authRoute, sessions, orgs, defaultRedirect } = deps
 
   authRoute('POST', '/orgs/member/role', { limit: 'orgs-member', readBody: true }, async (ctx, body) => {
-    const resolved = await sessions.resolve(ctx)
-    if (!resolved)
-      return fail(ctx, 401, 'Authentication required')
+    const resolved = await ownSession(ctx, sessions)
+    if (resolved instanceof Response)
+      return resolved
 
     const org = await resolveOrgParam(body)
     const caller = org ? await orgs.getOrgMember(org.id, resolved.user.id) : undefined
@@ -71,9 +80,9 @@ function registerOrgMemberRoutes<TUser extends AuthUser>(
   })
 
   authRoute('POST', '/orgs/member/remove', { limit: 'orgs-member', readBody: true }, async (ctx, body) => {
-    const resolved = await sessions.resolve(ctx)
-    if (!resolved)
-      return fail(ctx, 401, 'Authentication required')
+    const resolved = await ownSession(ctx, sessions)
+    if (resolved instanceof Response)
+      return resolved
 
     const org = await resolveOrgParam(body)
     const targetUserId = (body.userId ?? '').trim() || resolved.user.id
@@ -111,9 +120,9 @@ export function registerOrgRoutes<TUser extends AuthUser = AuthUser>(deps: OrgRo
   }
 
   authRoute('POST', '/orgs', { limit: 'orgs', readBody: true }, async (ctx, body) => {
-    const resolved = await sessions.resolve(ctx)
-    if (!resolved)
-      return fail(ctx, 401, 'Authentication required')
+    const resolved = await ownSession(ctx, sessions)
+    if (resolved instanceof Response)
+      return resolved
     try {
       const org = await orgs.createOrg(resolved.user.id, {
         name: body.name ?? '',
@@ -129,9 +138,9 @@ export function registerOrgRoutes<TUser extends AuthUser = AuthUser>(deps: OrgRo
   })
 
   authRoute('POST', '/orgs/invite', { limit: 'orgs-invite', readBody: true }, async (ctx, body) => {
-    const resolved = await sessions.resolve(ctx)
-    if (!resolved)
-      return fail(ctx, 401, 'Authentication required')
+    const resolved = await ownSession(ctx, sessions)
+    if (resolved instanceof Response)
+      return resolved
 
     const org = await resolveOrgParam(body)
     const caller = org ? await orgs.getOrgMember(org.id, resolved.user.id) : undefined
@@ -196,9 +205,9 @@ export function registerOrgRoutes<TUser extends AuthUser = AuthUser>(deps: OrgRo
   })
 
   authRoute('POST', '/orgs/invite/accept', { limit: 'orgs-accept', readBody: true }, async (ctx, body) => {
-    const resolved = await sessions.resolve(ctx)
-    if (!resolved)
-      return fail(ctx, 401, 'Authentication required')
+    const resolved = await ownSession(ctx, sessions)
+    if (resolved instanceof Response)
+      return resolved
 
     const token = body.token ?? ctx.url.searchParams.get('token') ?? ''
     const redirectTarget = safeRedirect(body.redirect ?? body.next ?? ctx.url.searchParams.get('redirect'), defaultRedirect)
