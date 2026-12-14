@@ -10,12 +10,14 @@ import type { FileMetadata, FilePutRecord, FileStore, OpenedFile, S3ClientLike, 
 import type { S3StoreContext } from './store-s3-shared'
 import { S3Client } from 'bun'
 import { keyMatchesPrefix, normalizeFileKey, normalizeFilePrefix } from './keys'
+import { FilesError } from './types'
 import { hasLegacyObjects, legacyDelete, legacyKeys, legacyList, legacyObjectPath, legacyStat } from './store-s3-legacy'
 import { deleteS3Path, isS3NotFound, listS3Paths } from './store-s3-shared'
 import { runConcurrent } from './store-shared'
 
 const S3_CONCURRENCY = 8
 const DEFAULT_REDIRECT_SECONDS = 60
+const MAX_S3_KEY_BYTES = 1024
 
 interface Version {
   readonly path: string
@@ -118,7 +120,13 @@ export function s3Files(options: S3FilesOptions = {}): FileStore {
   }
   const redirectSeconds = options.redirect === true ? DEFAULT_REDIRECT_SECONDS : options.redirect === false ? undefined : options.redirect
   let legacy: Promise<boolean> | undefined
-  const hasLegacy = (): Promise<boolean> => legacy ??= hasLegacyObjects(ctx)
+  const hasLegacy = (): Promise<boolean> => {
+    legacy ??= hasLegacyObjects(ctx).catch((error: unknown) => {
+      legacy = undefined
+      throw error
+    })
+    return legacy
+  }
 
   // The listing a read makes already shows an object a concurrent put left behind, so the read removes every version but the newest.
   const currentVersion = async (key: string): Promise<Version | undefined> => {
@@ -159,9 +167,14 @@ export function s3Files(options: S3FilesOptions = {}): FileStore {
       // A rewrite within the same millisecond must still outrank the version it replaces.
       const updatedAt = Math.max(record.updatedAt, (before.at(-1)?.meta.updatedAt ?? -1) + 1)
       const path = `${basePrefix}blobs/${key}/${encodeLeaf({ ...record, updatedAt })}`
+      const pathBytes = new TextEncoder().encode(path).byteLength
+      if (pathBytes > MAX_S3_KEY_BYTES)
+        throw new FilesError('INVALID_KEY', `@prunellejs/files: invalid key: its S3 object key is ${pathBytes} bytes, past the ${MAX_S3_KEY_BYTES} bytes S3 allows (the prefix, "blobs/" and the version name count): use a shorter key.`, 400)
+      // The legacy probe runs before the write so a failure of it leaves no version behind.
+      const legacyPresent = await hasLegacy()
       await client.file(path, { type: record.contentType }).write(record.bytes, { type: record.contentType })
       await runConcurrent(before, S3_CONCURRENCY, version => deleteS3Path(client, version.path))
-      if (await hasLegacy())
+      if (legacyPresent)
         await legacyDelete(ctx, key)
     },
     open,

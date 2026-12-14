@@ -1077,3 +1077,36 @@ describe('@prunellejs/files server lifecycle and public lookups (#437, #441)', (
     expect(await service.find('/f/a%2fb.png')).toBeUndefined()
   })
 })
+
+describe('@prunellejs/files S3 store failures (#555, #560)', () => {
+  const record = { key: 'a', bytes: PNG_BYTES, contentType: 'image/png', public: false, updatedAt: 1000, etag: 'e' }
+
+  it('retries a failed legacy probe and leaves no version behind a failed put (#555)', async () => {
+    const mock = createMockS3Client(2)
+    const list = mock.list.bind(mock)
+    let failures = 1
+    mock.list = async (input) => {
+      if (input?.prefix === 'objects/' && failures-- > 0)
+        throw new Error('503 Slow Down')
+      return list(input)
+    }
+    const store = s3Files({ bucket: 'b', client: mock })
+    await expect(store.put(record)).rejects.toThrow('503')
+    expect([...mock.objects.keys()]).toEqual([])
+    await store.put(record)
+    await store.put({ ...record, updatedAt: 2000 })
+    expect(mock.objects.size).toBe(1)
+    expect((await store.list()).map(m => m.key)).toEqual(['a'])
+  })
+
+  it('refuses a key whose S3 object key passes 1024 bytes before any request (#560)', async () => {
+    const mock = createMockS3Client(2)
+    const store = s3Files({ bucket: 'b', prefix: 'app', client: mock })
+    const key = Array.from({ length: 5 }, () => 'x'.repeat(200)).join('/')
+    const error = await Promise.resolve(store.put({ ...record, key })).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(FilesError)
+    expect((error as FilesError).code).toBe('INVALID_KEY')
+    expect((error as FilesError).message).toContain('1024')
+    expect(mock.objects.size).toBe(0)
+  })
+})
