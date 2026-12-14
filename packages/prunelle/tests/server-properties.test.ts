@@ -1178,6 +1178,8 @@ describe('shared-store listener isolation and LISTEN catch-up (2f70641, b25d10c,
 
     const exec = (strings: TemplateStringsArray, ...values: unknown[]): Promise<unknown> => {
       const text = strings.join('?')
+      if (text.includes('as now'))
+        return Promise.resolve([{ now: String(Date.now()) }])
       if (text.includes('coalesce(max(id), 0)')) {
         const maxId = rows.reduce((m, r) => Math.max(m, r.id), 0)
         return Promise.resolve([{ id: String(maxId) }])

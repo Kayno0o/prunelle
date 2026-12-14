@@ -315,6 +315,8 @@ function createFakePostgresSql(options?: {
   const execute = (strings: TemplateStringsArray, ...values: unknown[]): Promise<unknown> => {
     const text = strings.join('?')
     queries.push({ text, values })
+    if (text.includes('as now'))
+      return Promise.resolve([{ now: String(Date.now()) }])
     if (text.includes('coalesce(max(id), 0)')) {
       const maxId = messages.reduce((acc, m) => Math.max(acc, m.id), 0)
       return Promise.resolve([{ id: String(maxId) }])

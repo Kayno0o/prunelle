@@ -130,12 +130,17 @@ async function dataVersion(sql: SQL): Promise<number> {
   return row.data_version
 }
 
-// The newest message stamped before `sinceMs` on this process's clock. Postgres stamps with its own clock, so the offset of the two is read in the same statement.
+// The newest message stamped before `sinceMs` on this process's clock. Postgres stamps with its own clock, so the offset of the two is read first.
+// The local clock is read after the answer, so the delay of the query can only make the offset too low: a message stamped a few ms before the subscribe may arrive, and none stamped after it is dropped.
 // Unlike `max(id)`, this trusts the clock: a message stamped in the very millisecond of the subscribe arrives, and a clock stepped back replays what the TTL still keeps.
 async function newestBefore(sql: SQL, kind: Kind, sinceMs: number): Promise<number | string> {
-  const [row] = kind === 'sqlite'
-    ? await sql`select coalesce(max(id), 0) as id from prunelle_messages where at < ${sinceMs}` as [{ id: number | string }]
-    : await sql`select coalesce(max(id), 0) as id from prunelle_messages where at < ${sinceMs} + (extract(epoch from clock_timestamp()) * 1000)::bigint - ${Date.now()}::bigint` as [{ id: number | string }]
+  let threshold = sinceMs
+  if (kind === 'postgres') {
+    const [clock] = await sql`select (extract(epoch from clock_timestamp()) * 1000)::bigint as now` as [{ now: number | string }]
+    // Both clocks are floored to the millisecond, so the offset may read 1 ms high.
+    threshold += Number(clock.now) - Date.now() - 1
+  }
+  const [row] = await sql`select coalesce(max(id), 0) as id from prunelle_messages where at < ${threshold}` as [{ id: number | string }]
   return row.id
 }
 

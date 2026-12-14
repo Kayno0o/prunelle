@@ -1,3 +1,4 @@
+import type { SQL } from 'bun'
 import type { ServerPluginAPI } from 'prunelle/config'
 import type { RequestContext, SharedStore } from 'prunelle/server'
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
@@ -889,12 +890,29 @@ describe('@prunellejs/live across overlapping servers and idle workers (#437, #4
       // Creating and dropping its own Postgres database runs past 5 s while the whole suite runs.
     }, 20_000)
   }
+
+  // The subscribe reads Postgres's clock and its own in two moments; a cursor query that waits before it runs must not push the cursor past a message stamped after the subscribe.
+  it.skipIf(postgresUrl === '')('postgres: hands a message published right after the first subscriber joined to it when the cursor query runs late', async () => {
+    await firstSubscriberRace(await ensureIsolatedPostgresUrl(), 400)
+  }, 20_000)
 })
 
-async function firstSubscriberRace(postgres: string | undefined): Promise<void> {
+// Runs the query that reads Postgres's clock `ms` late, as a busy connection pool or a slow link would.
+function delayCursorQueries(sql: SQL, ms: number): SQL {
+  return new Proxy(sql, {
+    apply: async (target, thisArg, args: [TemplateStringsArray]) => {
+      if (args[0].join('?').includes('clock_timestamp'))
+        await Bun.sleep(ms)
+      return Reflect.apply(target, thisArg, args)
+    },
+  })
+}
+
+async function firstSubscriberRace(postgres: string | undefined, cursorDelayMs = 0): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), 'prunelle-live-race-'))
   const spec = postgres ?? join(dir, 'shared.db')
-  const stores = [openSharedStore(spec, dir, { pollMs: 10 }), openSharedStore(spec, dir, { pollMs: 10 })]
+  const lateSql = postgres !== undefined && cursorDelayMs > 0 ? delayCursorQueries(new Bun.SQL(postgres), cursorDelayMs) : undefined
+  const stores = [openSharedStore(spec, dir, { pollMs: 10 }), openSharedStore(spec, dir, { pollMs: 10, sql: lateSql })]
   const apiOf = (store: SharedStore) => ({ inject: (key: unknown) => (key === SHARED_STORE ? store : undefined), onShutdown: () => {}, route: () => {} }) as unknown as ServerPluginAPI
   try {
     const here = createRooms<string, string>({ name: 'race' })
@@ -910,7 +928,7 @@ async function firstSubscriberRace(postgres: string | undefined): Promise<void> 
     here.publish('r', 'first')
     await stores[0]!.publish('warm', '')
     here.publish('r', 'second')
-    await Bun.sleep(300)
+    await Bun.sleep(300 + cursorDelayMs)
     expect(got).toEqual(['data: "first"\n\n', 'data: "second"\n\n'])
   }
   finally {
