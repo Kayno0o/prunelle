@@ -394,7 +394,10 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
       regionPaths.add(r.path)
   }
 
+  // Bun refuses a body past the largest cap an action takes, so every other route is held to the global cap here.
+  const serveBodyCap = actions.maxBodySize(maxRequestBodySize)
   const handleInternal = createRequestHandler({
+    bodyCapRaised: serveBodyCap > maxRequestBodySize,
     isDev, healthPath, healthHandler, resolveRequestId, finish, withHsts, serverError, assetMap, publicMap, serveFile, pluginHost, pluginMiddlewaresFor,
     actions, dispatchAction, fastPrerenderedMap, fastStaticPages, hasActions, regionPaths, router, trustProxy, httpsSite, consent, trustedOrigins, refuseCrossSite, checkBodyLimit,
     streams, htmlHeaders, compressCache, notifyError, renderError, renderDenied, renderNotFound, renderCompiledRoute,
@@ -412,8 +415,6 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   const handleRequest = withCors === undefined ? handleInternalRequest : async (request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void): Promise<Response> => withCors(request, remoteIp, setIdleTimeout)
   const handle = observe?.(handleRequest) ?? handleRequest
 
-  // Bun refuses a body past the largest cap an action takes, so every other route is held to the global cap here.
-  const serveBodyCap = actions.maxBodySize(maxRequestBodySize)
   const runRequest = (req: Request, remoteIp: string | undefined, setIdleTimeout: (seconds: number) => void): Promise<Response> => runWithAppContext(serverAppCtx, () => handleInternal(req, remoteIp, setIdleTimeout, serveBodyCap === maxRequestBodySize))
   const upgrade = createUpgradeHandler({
     appCtx: serverAppCtx, pluginHost, pluginMiddlewaresFor, actions, resolveRequestId, trustProxy, httpsSite, consent, refuseCrossSite, finish, notifyError, serverError,
