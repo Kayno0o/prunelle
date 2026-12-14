@@ -89,6 +89,28 @@ describe('redirects, favicon and fonts are core config keys (#438)', () => {
     }
   })
 
+  it('keeps the config redirects, favicon and fonts in build() output when its plugins are overridden (#556)', async () => {
+    const dir = configApp(`{ redirects: { '/old': '/new' }, favicon: 'src/assets/icon.svg', fonts: [{ family: 'Body', src: 'src/assets/body.woff2' }] }`, { 'src/assets/icon.svg': '<svg xmlns="http://www.w3.org/2000/svg"></svg>' })
+    await Bun.write(join(dir, 'src/assets/body.woff2'), FONT)
+    const manifest = await build({ root: dir, minify: false, plugins: [] })
+    expect(manifest.publicFiles).toContain('favicon.svg')
+    expect(manifest.styles.some(s => s.includes('fonts-'))).toBe(true)
+    await build({ root: dir, static: true, minify: false, plugins: [] })
+    expect(readFileSync(join(dir, 'dist/_redirects'), 'utf8')).toBe('/old /new 301\n')
+  })
+
+  it('keeps the config fonts when testApp() overrides the plugins (#556)', async () => {
+    const dir = configApp(`{ fonts: [{ family: 'Body', src: 'src/assets/body.woff2' }] }`)
+    await Bun.write(join(dir, 'src/assets/body.woff2'), FONT)
+    const app = await testApp({ root: dir, plugins: [] })
+    try {
+      expect(await (await app.fetch('/')).text()).toContain('<link rel="preload" href="/_pru/fonts/body-')
+    }
+    finally {
+      await app.app.dispose?.()
+    }
+  })
+
   it('keeps the request query on a redirect and merges it after the target own (#556)', async () => {
     const dir = configApp(`{ redirects: { '/old': '/new', '/q': '/new?a=1#top' } }`)
     const app = await testApp({ root: dir })
