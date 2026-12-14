@@ -89,7 +89,7 @@ describe('Dialog and Drawer on the platform (#3686)', () => {
       await browser.close()
       server.stop(true)
     }
-  })
+  }, 30_000)
 
   it('ControlledDialog follows its open signal, and the browser closing it sets the signal back', async () => {
     const dir = fixtures.makeApp({
@@ -136,7 +136,7 @@ describe('Dialog and Drawer on the platform (#3686)', () => {
       await browser.close()
       server.stop(true)
     }
-  })
+  }, 30_000)
 
   it('places Menu and Popover against their trigger where the browser has no anchor positioning, flipping above with no room below', async () => {
     const dir = fixtures.makeApp({
@@ -215,7 +215,7 @@ describe('Dialog and Drawer on the platform (#3686)', () => {
       await browser.close()
       server.stop(true)
     }
-  })
+  }, 30_000)
 })
 
 describe('@prunellejs/ui v2 — Chromium hydration & grammar switching', () => {

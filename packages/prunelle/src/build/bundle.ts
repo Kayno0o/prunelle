@@ -16,7 +16,7 @@ import { buildAsides } from './asides'
 import { isInNodeModules, isTsFile, relPosix, runBunBuild } from './files'
 import { isInside } from './is-inside'
 import { stampFiles, stampsMatch } from './graph'
-import { clientRuntimeFeatures, entryStaticImports, hydrateStrategies, islandLoaderFeatures, runParallelIslandBuild, writeClientEntries } from './client-entries'
+import { clientRuntimeFeatures, entryStaticImports, hydrateStrategies, islandLoaderFeatures, writeClientEntries } from './client-entries'
 
 export { runParallelIslandBuild }
 import { recordMetafileOutputs, scanEnvLeaks, standaloneCssFiles } from './client-outputs'
@@ -24,6 +24,7 @@ import { recordMetafileOutputs, scanEnvLeaks, standaloneCssFiles } from './clien
 export { standaloneCssFiles }
 import { clientLeakError, islandKey } from './islands'
 import { pluginHookError } from './plugin-host'
+import { runParallelIslandBuild } from './parallel-island-build'
 import { precompressFiles } from './precompress'
 import { graphUsesRegion } from './reach'
 import { PUBLIC_ENV_FILE, publicEnvDefines, publicEnvModule, writePublicEnvFile } from './public-env'

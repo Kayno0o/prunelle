@@ -658,9 +658,9 @@ describe('Audit #3526 Batch 2 — Compiler, SSR & DOM', () => {
 
       const d2 = domCore.hydrate(host2, () =>
         new Function(
-          '__template', '__insert', '__effect', '__setText', '__firstText', '__textAfter', '__skipText', '__skipRange', 'item', 'count',
+          '__template', '__insert', '__effect', '__setText', '__firstText', '__textAfter', '__skipText', '__skipRange', '__branch', 'item', 'count',
           `${domBody}\nreturn Mixed({ item, count })`,
-        )(domCore.template, domExtras.insert, domCore.effect, domCore.setText, domCore.firstText, domCore.textAfter, domCore.skipText, (domCore as Record<string, unknown>).skipRange, item, count),
+        )(domCore.template, domExtras.insert, domCore.effect, domCore.setText, domCore.firstText, domCore.textAfter, domCore.skipText, (domCore as Record<string, unknown>).skipRange, domExtras.branch, item, count),
       )
 
       // Claimed SSR span, no duplicate, and sibling #cnt bound to the right node!

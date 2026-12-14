@@ -315,6 +315,35 @@ describe('Track C.2c, C.2d, C.2f: store destructuring, .value snapshots, and mut
     expect(warned(derived('<b>{count.value}</b>'))).toEqual([])
   })
 
+  test('warns on a child calling a component or JSX helper that a signal change runs again, rebuilding its DOM (#564)', () => {
+    const page = (child: string): string => `
+      import { signal } from 'prunelle'
+      function Field(p) { return <input aria-label="Name" value={p.value} /> }
+      export default function Page() {
+        const name = signal('')
+        const on = signal(true)
+        const opt = { value: 'x' }
+        const field = (v) => <input aria-label="Name" value={v} />
+        const snap = () => { const v = name.value; return <input aria-label="Name" value={v} /> }
+        const live = () => <input aria-label="Name" value={name.value} />
+        return <div>{${child}}</div>
+      }
+    `
+    const component = 'prunelle compiler: Field(...) in Comp.tsx runs again each time `name.value` changes, rebuilding the DOM it returns and losing the focus in it: write <Field ... />, whose props update in place.'
+    expect(warned(page('Field({ value: name.value })'))).toEqual([component])
+    expect(warned(page('on.value && Field({ value: name.value })'))).toEqual([component])
+    expect(warned(page('on.value ? null : Field({ value: name.value })'))).toEqual([component])
+    expect(warned(page('Field({ value: name.value }) ?? \'none\''))).toEqual([component])
+    expect(warned(page('on.value && field(name.value)'))).toEqual(['prunelle compiler: field(...) in Comp.tsx runs again each time `name.value` changes, rebuilding the DOM it returns and losing the focus in it: read `name.value` inside the JSX field() returns.'])
+    expect(warned(page('on.value && snap()'))).toEqual([expect.stringMatching(/^prunelle compiler: snap\(\.\.\.\) in Comp\.tsx runs again each time `name\.value` changes/)])
+    expect(warned(page('on.value && live()'))).toEqual([])
+    expect(warned(page('Field({ value: opt.value })'))).toEqual([])
+    expect(warned(page('Field({ value: () => name.value })'))).toEqual([])
+    expect(warned(page('String(name.value)'))).toEqual([])
+    expect(warned(page('on.value && Boolean(name.value)'))).toEqual([])
+    expect(warned(`export default function Page({ name }) { return <div>{Field({ value: name.value })}</div> }\nfunction Field(p) { return <input aria-label="Name" value={p.value} /> }`)).toEqual([])
+  })
+
   test('warns on top-level .value snapshot rendered in JSX, skipping callbacks/effects/refs/shadowed names', () => {
     const badSig = `
       import { signal } from 'prunelle'

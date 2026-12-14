@@ -32,6 +32,10 @@ const HELPERS = `
   function Box(props) {
     return <section>{props.children}</section>
   }
+  function counted(form) {
+    globalThis.__conditionRuns = (globalThis.__conditionRuns ?? 0) + 1
+    return form.value.on
+  }
   function nested(form) {
     return <fieldset>{form.value.count > 0 && field(form)}</fieldset>
   }
@@ -71,6 +75,8 @@ const KEEPS = [
   ['an element', 'form.value.on && field(form)'],
   ['a fragment', 'form.value.on && pair(form)'],
   ['an array', 'form.value.on && list(form)'],
+  ['an ||', '!form.value.on || field(form)'],
+  ['a ??', 'form.value.missing ?? field(form)'],
   ['a ternary with null', 'form.value.on ? field(form) : null'],
   ['a ternary with text', 'form.value.on ? field(form) : \'off\''],
   ['a ternary of two helpers', 'form.value.on ? field(form) : other(form)'],
@@ -113,6 +119,44 @@ describe('#564 conditional children keep their DOM while the condition holds', (
     expect(host.querySelector('input.field')).toBe(input)
     expect(document.activeElement).toBe(input)
     expect(host.querySelectorAll('input')).toHaveLength(1)
+  })
+
+  test('a hydrated conditional shown after a falsy start keeps its input while typing', () => {
+    const { form, host, type } = render('form.value.on && field(form)', false, { on: false }, true)
+    expect(host.querySelector('input')).toBeNull()
+    form.value = { ...form.value, on: true }
+    const input = host.querySelector<HTMLInputElement>('input.field')!
+    input.focus()
+    type('ab')
+    expect(host.querySelector('input.field')).toBe(input)
+    expect(document.activeElement).toBe(input)
+  })
+
+  test('a hydrated ternary keeps the server\'s input while typing, and swaps on a flip', () => {
+    const { form, host, type } = render('form.value.on ? field(form) : other(form)', true, {}, true)
+    const input = host.querySelector<HTMLInputElement>('input.field')!
+    input.focus()
+    type('ab')
+    expect(host.querySelector('input.field')).toBe(input)
+    expect(host.querySelectorAll('input')).toHaveLength(1)
+    form.value = { ...form.value, on: false }
+    expect(host.querySelector('input')).toBeNull()
+    expect(host.querySelector('.other')!.textContent).toBe('ab')
+  })
+
+  test('the condition runs once when it turns falsy', () => {
+    const { form, host } = render('counted(form) && field(form)', false)
+    const g = globalThis as { __conditionRuns?: number }
+    g.__conditionRuns = 0
+    form.value = { ...form.value, on: false }
+    expect(host.querySelector('input')).toBeNull()
+    expect(g.__conditionRuns).toBe(1)
+  })
+
+  test('?? renders a falsy left side that is not nullish, as JavaScript does', () => {
+    const { host } = render('form.value.count ?? field(form)', false, { count: 0 })
+    expect(host.textContent).toBe('0after')
+    expect(host.querySelector('input')).toBeNull()
   })
 
   test('a flip of the condition swaps the branch, and back', () => {

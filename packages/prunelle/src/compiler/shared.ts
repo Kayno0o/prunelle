@@ -387,5 +387,5 @@ export function resolvePrunelleTag(tag: string, imports: readonly PrunelleTagBin
 }
 
 export type { ChildSlotKind, ExprContext, HydrationMarker, MapCallMatch, PlanChildSlotsOptions, PlannedChildSlot } from './slots'
-export { classifyJsxChild, createExprContext, isDefinitelyPrimitive, isNodeCapableExpr, isStaticBranch, matchJsxMapCall, mayReturnNode, planChildSlots } from './slots'
+export { classifyJsxChild, compilesToBranch, createExprContext, isDefinitelyPrimitive, isNodeCapableExpr, isStaticBranch, matchJsxMapCall, mayReturnNode, planChildSlots } from './slots'
 export type { Program }

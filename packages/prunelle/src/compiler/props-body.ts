@@ -5,7 +5,7 @@ import type { CompilerWarning } from './mistakes'
 import type { ReactiveImportCallees } from './signal-reads'
 import { walk } from './ast'
 import { collectMutatedNames, walkScoped } from './scope'
-import { calleeName, collectPatternNames, containsJsx, EVENT_ATTR, jsxTagName, unwrapTsExpr } from './shared'
+import { calleeName, collectPatternNames, containsJsx, EVENT_ATTR, isComponentTag, jsxTagName, unwrapTsExpr } from './shared'
 import { collectReactiveImportCallees } from './signal-reads'
 
 function isFunction(node: Node | null | undefined): node is FunctionNode {
@@ -119,6 +119,61 @@ function firstSignalRead(init: Node, scope: ReactiveScope): string | undefined {
   return found
 }
 
+// The functions returning JSX that `statements` declare, each with the first signal read its body makes before that JSX, if any.
+function collectJsxHelpers(statements: readonly Node[], scope: ReactiveScope, jsxNodes: WeakSet<Node>): Map<string, string | undefined> {
+  const helpers = new Map<string, string | undefined>()
+  for (const stmt of statements) {
+    const decl = stmt.type === 'ExportNamedDeclaration' || stmt.type === 'ExportDefaultDeclaration' ? stmt.declaration : stmt
+    const named: [string, FunctionNode][] = []
+    if (decl?.type === 'FunctionDeclaration' && decl.id !== null)
+      named.push([decl.id.name, decl])
+    else if (decl?.type === 'VariableDeclaration') {
+      for (const d of decl.declarations) {
+        const init = d.init === null ? undefined : unwrapTsExpr(d.init)
+        if (d.id.type === 'Identifier' && isFunction(init))
+          named.push([d.id.name, init])
+      }
+    }
+    for (const [name, fn] of named) {
+      if (fn.body !== null && containsJsx(fn.body, jsxNodes))
+        helpers.set(name, firstSignalRead(fn.body, scope))
+    }
+  }
+  return helpers
+}
+
+// A child calling a component or a JSX helper runs the call again each time a signal it reads changes, in its arguments or before its JSX, rebuilding the DOM it returns (#564).
+function checkRebuildingCall(expr: Node, scope: ReactiveScope, helpers: ReadonlyMap<string, string | undefined>, filename: string, warnings: CompilerWarning[]): void {
+  const node = unwrapTsExpr(expr)
+  if (node.type === 'LogicalExpression' || node.type === 'ConditionalExpression') {
+    for (const branch of node.type === 'LogicalExpression' ? [node.left, node.right] : [node.consequent, node.alternate])
+      checkRebuildingCall(branch, scope, helpers, filename, warnings)
+    return
+  }
+  if (node.type !== 'CallExpression' || node.callee.type !== 'Identifier')
+    return
+  const name = node.callee.name
+  const component = isComponentTag(name) && !(name in globalThis)
+  if (!component && !helpers.has(name))
+    return
+  const read = node.arguments.map(arg => firstSignalRead(arg, scope)).find(r => r !== undefined) ?? helpers.get(name)
+  if (read === undefined)
+    return
+  const fix = component ? `write <${name} ... />, whose props update in place` : `read \`${read}\` inside the JSX ${name}() returns`
+  warnings.push({ start: node.start, message: `prunelle compiler: ${name}(...) in ${filename} runs again each time \`${read}\` changes, rebuilding the DOM it returns and losing the focus in it: ${fix}.` })
+}
+
+function checkRebuildingCalls(body: Node, scope: ReactiveScope, helpers: ReadonlyMap<string, string | undefined>, filename: string, warnings: CompilerWarning[]): void {
+  walk(body, (node) => {
+    if (node.type !== 'JSXElement' && node.type !== 'JSXFragment')
+      return
+    for (const child of node.children) {
+      if (child.type === 'JSXExpressionContainer' && child.expression.type !== 'JSXEmptyExpression')
+        checkRebuildingCall(child.expression, scope, helpers, filename, warnings)
+    }
+  })
+}
+
 function collectModuleReactiveScope(program: Program, callees: ReactiveImportCallees): ReactiveScope {
   const scope: ReactiveScope = { signals: new Set(), fieldObjs: new Map(), stores: new Set() }
   for (const stmt of program.body) {
@@ -219,6 +274,7 @@ function checkComponentBody(
   code: string,
   callees: ReactiveImportCallees,
   moduleScope: ReactiveScope,
+  moduleStatements: readonly Node[],
   jsxNodes: WeakSet<Node>,
   filename: string,
   warnings: CompilerWarning[],
@@ -285,6 +341,7 @@ function checkComponentBody(
       recordDeclaratorBinding(d, callees, scope, snapshots, inner.kind === 'const')
     }
   }
+  checkRebuildingCalls(fn.body, scope, collectJsxHelpers([...moduleStatements, ...fn.body.body], scope, jsxNodes), filename, warnings)
 
   if (snapshots.size > 0) {
     const jsxUsed = findDirectJsxSnapshotReads(fn.body, snapshots, jsxNodes)
@@ -317,7 +374,7 @@ export function checkBodyPropsDestructure(
     for (const fn of declaredFunctions(stmt)) {
       const isBrowser = browserSpans.some(([s, e]) => fn.start >= s && fn.end <= e)
       if (isBrowser || hasReactiveHooks)
-        checkComponentBody(fn, code, callees, moduleScope, jsxNodes, filename, warnings, isBrowser)
+        checkComponentBody(fn, code, callees, moduleScope, program.body, jsxNodes, filename, warnings, isBrowser)
     }
   }
 }

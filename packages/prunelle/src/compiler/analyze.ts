@@ -484,7 +484,7 @@ function scanBody(program: Program, filename: string, code: string, imports: Imp
         return false
       if (isJsxNode(node))
         body.hasJsx = true
-      if (node.type === 'JSXElement' || node.type === 'JSXFragment')
+      if (node.type === 'JSXElement')
         checkMistakes(node, filename, code, warnings, resolveTag)
       else if (node.type === 'ExpressionStatement' || node.type === 'CallExpression')
         checkHabits(node, isEffect, filename)

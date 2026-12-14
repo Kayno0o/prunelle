@@ -4,7 +4,6 @@
 import type {
   ArrowFunctionExpression,
   BlockStatement,
-  Expression,
   Function as OxcFunction,
   JSXChild,
   JSXElement,
@@ -26,13 +25,13 @@ import { compileParamList, createPropCompiler, isStaticPropExpr, withoutBindings
 import { extractBlockKeyExpr, extractKeyExpr, literalArrayConsts, rewriteFreeIdentifiers } from './scope'
 import {
   cleanJsxText,
+  compilesToBranch,
   containsJsx,
   decodeHtmlEntities,
   escapeStaticText,
   filterMeaningfulChildren,
   isComponentTag,
   isJsxNode,
-  isNodeCapableExpr,
   jsxTagName,
   matchJsxMapCall,
   planChildSlots,
@@ -172,13 +171,9 @@ function compileComponentCall(ctx: DomCompilerCtx, node: JSXElement, scopeRewrit
   return hoisted ? `(() => { ${hoisted} return ${callee}(${props}); })()` : `${callee}(${props})`
 }
 
-// `&&` or `?:` with a branch that may render nodes goes through branch(); one that only renders text re-renders cheaply, without it.
+// A conditional that only renders text re-renders cheaply, without branch().
 function isConditionalExpr(ctx: DomCompilerCtx, expr: Node): boolean {
-  const node = unwrapParens(expr)
-  const mayRenderNodes = (branch: Expression): boolean => isNodeCapableExpr(branch, ctx.jsxNodes, ctx.exprContext)
-  if (node.type === 'LogicalExpression' && node.operator === '&&')
-    return mayRenderNodes(node.right)
-  return node.type === 'ConditionalExpression' && (mayRenderNodes(node.consequent) || mayRenderNodes(node.alternate))
+  return compilesToBranch(expr, ctx.jsxNodes, ctx.exprContext)
 }
 
 /** Compiles a `.map()` JSX loop into either `__eachStatic` or keyed `__loop`, reusable for both element children and fragments. */
@@ -485,8 +480,12 @@ function compileElementTree(ctx: DomCompilerCtx, rootEl: JSXElement, scopeRewrit
 function compileChildValue(ctx: DomCompilerCtx, expr: Node, scopeRewrites: ReadonlyMap<string, string>): string {
   const node = unwrapParens(expr)
   const conditional = isConditionalExpr(ctx, node)
-  if (conditional && node.type === 'LogicalExpression')
-    return `${ctx.use('branch')}(() => (${ctx.compileExpression(node.left, scopeRewrites)}), ${compileChildValue(ctx, node.right, scopeRewrites)})`
+  if (conditional && node.type === 'LogicalExpression') {
+    const left = ctx.compileExpression(node.left, scopeRewrites)
+    // `a || b` and `a ?? b` render `a` itself while it holds, read again so it stays reactive.
+    const held = node.operator === '&&' ? '' : `${node.operator === '??' ? ' != null' : ''}, () => (${left})`
+    return `${ctx.use('branch')}(() => (${left})${held}, ${compileChildValue(ctx, node.right, scopeRewrites)})`
+  }
   if (conditional && node.type === 'ConditionalExpression')
     return `${ctx.use('branch')}(() => (${ctx.compileExpression(node.test, scopeRewrites)}), ${compileChildValue(ctx, node.consequent, scopeRewrites)}, ${compileChildValue(ctx, node.alternate, scopeRewrites)})`
   return `() => (${ctx.compileExpression(node, scopeRewrites)})`

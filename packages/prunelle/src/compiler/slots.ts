@@ -68,6 +68,15 @@ export function matchJsxMapCall(expr: Node, jsxNodes?: WeakSet<Node>): MapCallMa
   return undefined
 }
 
+/** A conditional JSX child the DOM compiler renders through `branch()`: `&&`, `||`, `??` or `?:` with a branch that may render nodes (#564). `branch()` runs on `computed()`, so the client build keeps computed support wherever one occurs. */
+export function compilesToBranch(expr: Node, jsxNodes: WeakSet<Node>, exprContext: ExprContext | undefined): boolean {
+  const node = unwrapParens(expr)
+  const mayRenderNodes = (branch: Expression): boolean => isNodeCapableExpr(branch, jsxNodes, exprContext)
+  if (node.type === 'LogicalExpression')
+    return mayRenderNodes(node.right)
+  return node.type === 'ConditionalExpression' && (mayRenderNodes(node.consequent) || mayRenderNodes(node.alternate))
+}
+
 export function isStaticBranch(node: Node): boolean {
   const n = unwrapParens(node)
   if (isJsxNode(n))
