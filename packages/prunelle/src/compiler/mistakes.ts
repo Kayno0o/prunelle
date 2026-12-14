@@ -1,6 +1,6 @@
 // Refuses JSX that compiles but does the wrong thing, mostly habits from React, Solid and Astro, with an error naming the fix.
 
-import type { JSXAttribute, JSXAttributeItem, JSXChild, JSXElement, Node } from 'oxc-parser'
+import type { JSXAttribute, JSXAttributeItem, JSXChild, JSXElement, JSXFragment, Node } from 'oxc-parser'
 import type { ComplianceRule } from './compliance'
 import type { ServerOnlyInIsland } from './interactivity'
 import { URL_ATTRS } from '../attrs'
@@ -426,22 +426,25 @@ function checkComponentCall(expr: Node, filename: string, warnings: CompilerWarn
   }
 }
 
-/** Warns on a child that calls a component as a function with a signal read in its arguments (#564): the one conditional child prunelle cannot keep. */
-export function checkComponentCalls(children: readonly JSXChild[], filename: string, warnings: CompilerWarning[]): void {
+// Warns on a child that calls a component as a function with a signal read in its arguments (#564): the one conditional child prunelle cannot keep.
+function checkComponentCalls(children: readonly JSXChild[], filename: string, warnings: CompilerWarning[]): void {
   for (const child of children) {
     if (child.type === 'JSXExpressionContainer' && child.expression.type !== 'JSXEmptyExpression')
       checkComponentCall(child.expression, filename, warnings)
   }
 }
 
-/** Throws when a JSX element would compile into something other than what its author meant, and adds to `warnings` what may be meant but usually is not. */
+/** Throws when a JSX element or fragment would compile into something other than what its author meant, and adds to `warnings` what may be meant but usually is not. */
 export function checkMistakes(
-  element: JSXElement,
+  element: JSXElement | JSXFragment,
   filename: string,
   code: string,
   warnings: CompilerWarning[],
   resolveTag: (tag: string) => string | undefined = t => (t === 'Suspense' || t === 'Region' ? t : undefined),
 ): void {
+  checkComponentCalls(element.children, filename, warnings)
+  if (element.type === 'JSXFragment')
+    return
   const tag = jsxTagName(element.openingElement.name)
   const canonical = resolveTag(tag)
   const isElement = tag !== '' && !isComponentTag(tag)
