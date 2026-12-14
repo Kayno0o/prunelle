@@ -412,6 +412,57 @@ describe('prunelle upgrade moves a kay v2 app onto prunelle (#27)', () => {
     })
   })
 
+  it('drops regions() from the config, which 0.10 moved into prunelle, and names a use it cannot drop', () => {
+    const app = (config: string, from = '@prunellejs/spa'): string => appWith({
+      'package.json': `${JSON.stringify({ name: 'app', dependencies: from === '@prunellejs/spa' ? { prunelle: '^0.9.0', '@prunellejs/spa': '^0.9.0' } : { '@kayjs/kay': '^2.0.0', '@kayjs/spa': '^2.0.0' } })}\n`,
+      'prunelle.config.ts': config,
+    })
+    const alone = app(lines(
+      `import { regions } from '@prunellejs/spa'`,
+      `import { defineConfig } from 'prunelle/config'`,
+      ``,
+      `export default defineConfig({ plugins: [regions()] })`,
+    ))
+    expect(upgradeProject(alone).manual).toEqual([])
+    expect(read(alone, 'prunelle.config.ts')).toBe(lines(
+      `import { defineConfig } from 'prunelle/config'`,
+      ``,
+      `export default defineConfig({ plugins: [] })`,
+    ))
+
+    const beside = app(lines(
+      `import { spa, regions } from '@prunellejs/spa'`,
+      `export default defineConfig({`,
+      `  plugins: [`,
+      `    spa(),`,
+      `    regions(),`,
+      `  ],`,
+      `})`,
+    ))
+    upgradeProject(beside)
+    expect(read(beside, 'prunelle.config.ts')).toBe(lines(
+      `import { spa } from '@prunellejs/spa'`,
+      `export default defineConfig({`,
+      `  plugins: [`,
+      `    spa(),`,
+      `  ],`,
+      `})`,
+    ))
+
+    const fromKay = app(lines(`import { regions as swaps, spa } from '@kayjs/spa'`, `export default defineConfig({ plugins: [swaps(), spa()] })`), '@kayjs/spa')
+    upgradeProject(fromKay)
+    expect(read(fromKay, 'prunelle.config.ts')).toBe(lines(`import { spa } from '@prunellejs/spa'`, `export default defineConfig({ plugins: [spa()] })`))
+
+    const mine = lines(`import { regions } from './src/regions'`, `export default defineConfig({ plugins: [regions()] })`)
+    const appOwn = app(mine)
+    expect(upgradeProject(appOwn).manual).toEqual([])
+    expect(read(appOwn, 'prunelle.config.ts')).toBe(mine)
+
+    const kept = app(lines(`import { regions } from '@prunellejs/spa'`, `const swaps = regions()`, `export default defineConfig({ plugins: [swaps] })`))
+    expect(upgradeProject(kept).manual).toEqual([`prunelle.config.ts:2: regions() from @prunellejs/spa is gone since 0.10, where prunelle swaps a <Region> on its own: remove it and its import.`])
+    expect(read(kept, 'prunelle.config.ts')).toContain(`const swaps = regions()`)
+  })
+
   it('leaves kay names alone in an app already on prunelle, where they name kay v1 or a sentence about the rename', () => {
     const files = {
       'package.json': `${JSON.stringify({ name: 'blog', scripts: { bench: 'cd bench && bunx kay build' }, dependencies: { 'prunelle': `^${pkg.version}`, 'kay': 'npm:@kaynooo/kayjs@~1.51.0' } })}\n`,

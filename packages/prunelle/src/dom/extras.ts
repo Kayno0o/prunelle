@@ -5,7 +5,7 @@ import type { CatchProps } from '../context'
 import type { Owned } from '../reactivity/graph'
 import type { Owner } from '../reactivity/index'
 import { DOM_PROPS, isBlockedAttr } from '../attrs'
-import { batch, createOwner, disposeOwner, domEffect, getOwner, onCleanup, onEffectError, runOwned, runWithOwner, signal, untrack } from '../reactivity/index'
+import { batch, computed, createOwner, disposeOwner, domEffect, getOwner, onCleanup, onEffectError, runOwned, runWithOwner, signal, untrack } from '../reactivity/index'
 import { assertRenderable } from '../unrenderable'
 import { setAttr, setClass, setProp, setStyle } from './attrs'
 import { claimInsert, claimRange, skipRange } from './claim'
@@ -394,6 +394,12 @@ function mountNodes(
 
 export function insert(parent: Node, value: () => unknown, marker: Node | null = null, startMarker?: Node | null): void {
   domEffect(inserter(parent, value, marker, startMarker))
+}
+
+// The value of a conditional child whose branches are not JSX (`cond && helper()`): its insert re-runs when the condition turns truthy or falsy, not on every change of it, so the DOM a branch built and the focus in it stay (#564). Without `no`, it is `&&` and renders the falsy condition itself.
+export function branch(test: () => unknown, yes: () => unknown, no?: () => unknown): () => unknown {
+  const truthy = computed(() => !!test())
+  return () => truthy.value ? yes() : no ? no() : test()
 }
 
 // A child the compiler proved reads no signal (a hoisted loop key, a plain const): rendered once, with no effect to allocate or dispose.

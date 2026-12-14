@@ -15,7 +15,7 @@ import { assertNoForeignImport } from './foreign-imports'
 import { checkMissingImports } from './missing-imports'
 import { resolveInteractivity } from './interactivity'
 import { findNodeEnvReads } from './node-env'
-import { assertNoKayImport, asyncInteractiveError, checkExportHydrate, checkHabits, checkHydrateMode, checkMistakes, frontmatterMistake, guarded, islandRemoved, mistake, serverOnlyTagError, staticStringValue, wholeLoadShippedWarning } from './mistakes'
+import { assertNoKayImport, asyncInteractiveError, checkComponentCalls, checkExportHydrate, checkHabits, checkHydrateMode, checkMistakes, frontmatterMistake, guarded, islandRemoved, mistake, serverOnlyTagError, staticStringValue, wholeLoadShippedWarning } from './mistakes'
 import { walkScoped } from './scope'
 import { calleeName, decodeHtmlEntities, EVENT_ATTR, formatCodeFrame, formatDiagnostic, formatLoc, isComponentTag, isJsxNode, jsxTagName, resolvePrunelleTag, unwrapTsExpr } from './shared'
 import { checkKeyDefaults } from './key-defaults'
@@ -486,6 +486,8 @@ function scanBody(program: Program, filename: string, code: string, imports: Imp
         body.hasJsx = true
       if (node.type === 'JSXElement')
         checkMistakes(node, filename, code, warnings, resolveTag)
+      if (node.type === 'JSXElement' || node.type === 'JSXFragment')
+        checkComponentCalls(node.children, filename, warnings)
       else if (node.type === 'ExpressionStatement' || node.type === 'CallExpression')
         checkHabits(node, isEffect, filename)
       if (checkActions && isActionCall(node, imports.actionLocalName, imports.serverNamespaces) && !decls.registeredActions.has(node))
