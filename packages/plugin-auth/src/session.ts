@@ -149,11 +149,8 @@ export function createSessionManager<TUser extends AuthUser = AuthUser>(deps: Se
         return undefined
       }
 
-      // Both are awaited together so a rejection of either is seen.
-      const [userRecord, acting] = await Promise.all([
-        preloadedUser ?? observeAsync(store.getUserById(session.userId)),
-        preloadedEnded ?? actingEnded(session),
-      ])
+      // Awaited together so a rejection of either is seen.
+      const [userRecord, acting] = await Promise.all([preloadedUser ?? observeAsync(store.getUserById(session.userId)), preloadedEnded ?? actingEnded(session)])
       if (!userRecord || acting) {
         endResolution(ctx, true)
         await observeAsync(store.deleteSession(tokenHash))
