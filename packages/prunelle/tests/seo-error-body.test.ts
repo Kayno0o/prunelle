@@ -35,4 +35,21 @@ describe('@prunellejs/seo on a 4xx page (#438)', () => {
       await app.app.dispose?.()
     }
   })
+
+  it('leaves the canonical link off a page that sets its own 4xx status (#552)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-seo-status-'))
+    tempDirs.push(dir)
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/gone.tsx'), 'import type { RequestContext } from \'prunelle/server\'\nexport function load(ctx: RequestContext) { ctx.status(410); return {} }\nexport default function Gone() { return <h1>Gone</h1> }\n')
+
+    const app = await testApp({ root: dir, plugins: [seo({ site: 'https://example.test' })], dev: false, nodeEnv: 'test' })
+    try {
+      const res = await app.get('/gone')
+      expect(res.status).toBe(410)
+      expect(await res.text()).not.toContain('rel="canonical"')
+    }
+    finally {
+      await app.app.dispose?.()
+    }
+  })
 })

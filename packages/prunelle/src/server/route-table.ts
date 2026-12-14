@@ -269,7 +269,7 @@ async function renderPageDocument(
   const pageLang = typeof route.mod.lang === 'string' ? route.mod.lang : undefined
   // Plugin hooks get the tracked context too, so a head or transformHtml read of private request data keeps the page out of the cache.
   const hookCtx = privateTracker?.ctx ?? ctx
-  const headOut = deps.resolveDocumentHead(rctx, doc.headTags as readonly string[] | undefined, ctx.url, ctx.request, hookCtx)
+  const headOut = deps.resolveDocumentHead(rctx, doc.headTags as readonly string[] | undefined, ctx.url, ctx.request, hookCtx, status)
   const resolvedHead = headOut instanceof Promise ? await headOut : headOut
   const docHead = pageLang === undefined ? resolvedHead : { ...resolvedHead, lang: pageLang, htmlAttrs: { ...resolvedHead.htmlAttrs, lang: pageLang } }
   rctx.headFlushed = true
@@ -507,7 +507,7 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
       if (isRegion) {
         return respondRegion(
           ctx.request, mod, pageProps, entry.path, deps.htmlHeaders,
-          rctx => deps.resolveDocumentHead(rctx, doc.headTags as readonly string[] | undefined, ctx.url, ctx.request, ctx),
+          rctx => deps.resolveDocumentHead(rctx, doc.headTags as readonly string[] | undefined, ctx.url, ctx.request, ctx, responseStatusOf(ctx) ?? 200),
           deps.streamTimeout, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId),
           deps.hasHtmlTransformers ? html => deps.applyHtmlTransforms(html, ctx.url, ctx.request, ctx) : undefined,
           doc.buildId,
