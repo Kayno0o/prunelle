@@ -3,7 +3,7 @@
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6989
+    "/table": 6988
   },
   "bench-app (spa)": {
     "/about": 6763,
@@ -15,78 +15,78 @@
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6989
+    "/table": 6988
   },
   "bench-app (+content)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6989
+    "/table": 6988
   },
   "bench-app (+db)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6989
+    "/table": 6988
   },
   "bench-app (+files)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6989
+    "/table": 6988
   },
   "bench-app (+i18n)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 7728
+    "/table": 7727
   },
   "bench-app (+jobs)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6989
+    "/table": 6988
   },
   "bench-app (+mcp)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6989
+    "/table": 6988
   },
   "bench-app (+openapi)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6989
+    "/table": 6988
   },
   "bench-app (+otel)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6989
+    "/table": 6988
   },
   "bench-app (+pwa)": {
     "/about": 169,
     "/": 4077,
     "/regions": 5817,
-    "/table": 7158
+    "/table": 7157
   },
   "bench-app (+search)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6989
+    "/table": 6988
   },
   "bench-app (+tailwind)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6989
+    "/table": 6988
   },
   "bench-probes": {
-    "/animate": 7461,
-    "/list": 6462,
-    "/shared": 3833
+    "/animate": 7460,
+    "/list": 6461,
+    "/shared": 3832
   },
   "examples/noticeboard": {
     "/": 20801,
@@ -94,13 +94,13 @@
     "/notices/:id": 12569
   },
   "examples/showcase": {
-    "/account": 12510,
-    "/": 24137
+    "/account": 12512,
+    "/": 24146
   },
   "docs": {
     "/accessibilite": 1508,
     "/docs/*slug": 1508,
-    "/grammars": 16881,
+    "/grammars": 16925,
     "/": 1508,
     "/legal": 1508
   }
