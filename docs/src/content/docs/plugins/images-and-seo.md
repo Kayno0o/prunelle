@@ -77,7 +77,7 @@ import { shareCard } from '@prunellejs/images/plugin'
 const og = shareCard({ title: post.title, badge: 'Release' })
 ```
 
-To store an upload smaller than it arrives, `processImage(file, { width, height, quality, maxPixels })` from `@prunellejs/images/plugin` fits it in the width and height (never enlarging it), re-encodes it to WebP without its EXIF, XMP and IPTC, and returns a `Blob`. It reads JPEG, PNG, GIF, WebP and AVIF only, and refuses with a `prunelle: ` error an image whose header claims more than `maxPixels` (50 million by default) before decoding a byte, so a small file declaring gigapixels costs nothing. A `width`, `height`, `quality` (1 to 100) or `maxPixels` that is NaN, fractional where a whole number is needed, or out of range throws a `prunelle: ` error naming the option, instead of blaming the image. It needs `magick` on `PATH`.
+To store an upload smaller than it arrives, `processImage(file, { width, height, quality, maxPixels })` from `@prunellejs/images/plugin` fits it in the width and height (never enlarging it), re-encodes it to WebP without its EXIF, XMP and IPTC, and returns a `Blob`. It reads JPEG, PNG, GIF, WebP and AVIF only, and refuses with a `prunelle: ` error an image whose header claims more than `maxPixels` (50 million by default, `Infinity` turns the guard off for a trusted source) before decoding a byte, so a small file declaring gigapixels costs nothing. A `width`, `height`, `quality` (1 to 100) or `maxPixels` that is NaN, fractional where a whole number is needed, or out of range throws a `prunelle: ` error naming the option, instead of blaming the image. It needs `magick` on `PATH`.
 
 ```ts
 import { processImage } from '@prunellejs/images/plugin'

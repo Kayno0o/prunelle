@@ -44,6 +44,14 @@ describe('processImage (#483)', () => {
     await expect(processImage(new Blob([await sourcePng(400, 300)]), { maxPixels: 100_000 })).rejects.toThrow(/over the 100000 pixels/)
   })
 
+  it('turns the pixel guard off for maxPixels: Infinity, and still refuses zero and negatives', async () => {
+    const source = new Blob([await sourcePng(40, 30)])
+    expect(await dimensionsOf(await processImage(source, { maxPixels: Number.POSITIVE_INFINITY }))).toEqual({ width: 40, height: 30 })
+    await expect(processImage(source, { maxPixels: 0 })).rejects.toThrow(/^prunelle: processImage option maxPixels/)
+    await expect(processImage(source, { maxPixels: -1 })).rejects.toThrow(/^prunelle: processImage option maxPixels/)
+    await expect(processImage(source, { maxPixels: Number.NEGATIVE_INFINITY })).rejects.toThrow(/^prunelle: processImage option maxPixels/)
+  })
+
   it('refuses bytes that are not a raster image', async () => {
     await expect(processImage(new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>']))).rejects.toThrow(/^prunelle: processImage reads JPEG, PNG, GIF, WebP and AVIF/)
     await expect(processImage(new Blob(['not an image at all']))).rejects.toThrow(/^prunelle: processImage reads JPEG/)

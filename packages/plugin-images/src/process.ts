@@ -12,7 +12,7 @@ export interface ProcessImageOptions {
   height?: number | undefined
   /** WebP quality, 1 to 100 (default 80). */
   quality?: number | undefined
-  /** Most pixels (width x height) the source may claim, read from its header before it is decoded (default 50 million). */
+  /** Most pixels (width x height) the source may claim, read from its header before it is decoded (default 50 million, `Infinity` turns the guard off). */
   maxPixels?: number | undefined
 }
 
@@ -31,7 +31,7 @@ export async function processImage(source: Blob | Uint8Array<ArrayBuffer>, optio
   checkOption('width', options.width, 1, 65_535, true)
   checkOption('height', options.height, 1, 65_535, true)
   checkOption('quality', options.quality, 1, 100, true)
-  checkOption('maxPixels', options.maxPixels, 1, Number.MAX_SAFE_INTEGER, false)
+  checkOption('maxPixels', options.maxPixels === Number.POSITIVE_INFINITY ? undefined : options.maxPixels, 1, Number.MAX_SAFE_INTEGER, false)
   const bytes = source instanceof Blob ? new Uint8Array(await source.arrayBuffer()) : source
   const coder = sniffCoder(bytes)
   const size = coder === undefined ? undefined : readImageDimensions(bytes)
@@ -44,9 +44,7 @@ export async function processImage(source: Blob | Uint8Array<ArrayBuffer>, optio
     throw new Error('prunelle: processImage needs ImageMagick: install it so `magick` is on PATH.')
   const box = `${options.width ?? ''}x${options.height ?? ''}>`
   const result = await runMagick([
-    '-limit',
-    'area',
-    `${Math.ceil(maxPixels / 1e6)}MP`,
+    ...(Number.isFinite(maxPixels) ? ['-limit', 'area', `${Math.ceil(maxPixels / 1e6)}MP`] : []),
     '-limit',
     'disk',
     '1GiB',
