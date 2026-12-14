@@ -7,6 +7,7 @@ import type { Asides } from './asides'
 import type { ClientTransforms } from './client-plugin'
 import type { BuildCache, ModuleGraph } from './graph'
 import type { ActionsByFile, IslandPlan } from './islands'
+import type { ServerWorkers } from './server-workers'
 import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pluginSetsLang } from '../compiler/compliance'
@@ -30,6 +31,8 @@ import { graphUsesRegion } from './reach'
 import { PUBLIC_ENV_FILE, publicEnvDefines, publicEnvModule, writePublicEnvFile } from './public-env'
 import { PRUNELLE_SRC_ROOT, resolvePrunelleSpecifier, resolvesFromRoot } from './resolve'
 import { nameModuleState } from './seed-ids'
+import { rewriteWorkerUrls, serverWorkerFiles } from './server-workers'
+import { createTsxReach } from './tsx-reach'
 
 export interface BundleEnv {
   root: string
@@ -53,6 +56,8 @@ export interface BundleEnv {
   plugins: PrunellePlugin[]
   actionsByFile: ActionsByFile
   islands: IslandPlan
+  /** The workers server modules start by `new Worker(new URL('./x.ts', import.meta.url))`, built beside the server bundle. */
+  workers?: ServerWorkers | undefined
 }
 
 export function linkOrCopyFile(src: string, dst: string): void {
@@ -508,6 +513,8 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
   const splitServer = env.splitServer ?? env.isDev
   const transforms = pluginTransforms(env.plugins)
   const externalOutDir = !isInside(root, outDir, { orSame: true })
+  const workers = env.workers ?? new Map()
+  const workerFiles = serverWorkerFiles(workers)
 
   const serverSignature = cache !== undefined
     ? JSON.stringify({
@@ -518,6 +525,7 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
         seeds: islands.seedsModuleState,
         transforms: transforms.key,
         entries: [...entries].sort(),
+        workerFiles,
         islandChunks: [...islandChunks.entries()].sort(([a], [b]) => a.localeCompare(b)),
         reach: [...islands.reach].sort(),
         bindings: [...islands.pageBindings.entries()]
@@ -539,41 +547,14 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
     return []
   }
 
-  // Whether a file renders components, directly or through what it imports: such packages are bundled so Prunelle's SSR compiler transforms them.
-  const tsxReach = new Map<string, boolean>()
-  const reachesTsx = (start: string): boolean => {
-    const known = tsxReach.get(start)
-    if (known !== undefined)
-      return known
-    if (start.endsWith('.tsx')) {
-      tsxReach.set(start, true)
-      return true
-    }
-    const seen = new Set<string>([start])
-    const stack = [start]
-    while (stack.length > 0) {
-      for (const dep of graph.localDeps(stack.pop()!)) {
-        if (dep.endsWith('.tsx') || tsxReach.get(dep) === true) {
-          tsxReach.set(start, true)
-          return true
-        }
-        if (tsxReach.get(dep) === false || seen.has(dep))
-          continue
-        seen.add(dep)
-        stack.push(dep)
-      }
-    }
-    for (const node of seen)
-      tsxReach.set(node, false)
-    return false
-  }
+  const reachesTsx = createTsxReach(graph)
 
-  const serverLoadFilter = islands.seedsModuleState || transforms.active ? TS_FILTER : /\.tsx$/
+  const serverLoadFilter = islands.seedsModuleState || transforms.active || workers.size > 0 ? TS_FILTER : /\.tsx$/
   const serverPlugin: BunPlugin = {
     name: 'prunelle-server',
     setup(b) {
       resolveServerImports(b, env.isDev, root, outDir, reachesTsx, externalOutDir)
-      b.onLoad({ filter: serverLoadFilter }, (args) => {
+      const loadModule = (args: { path: string }): { contents: string, loader: 'ts' | 'tsx' } | undefined => {
         if (!args.path.endsWith('.tsx')) {
           if (isInNodeModules(args.path) || isInside(args.path, PRUNELLE_SRC_ROOT))
             return undefined
@@ -616,6 +597,16 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
         if (cache !== undefined && stamp !== undefined)
           cache.ssrCompiled.set(args.path, { mtimeMs: stamp.mtimeMs, size: stamp.size, key, code })
         return { contents: code, loader: 'tsx' }
+      }
+      b.onLoad({ filter: serverLoadFilter }, (args) => {
+        const loaded = loadModule(args)
+        const urls = workers.get(args.path)
+        if (urls === undefined)
+          return loaded
+        return {
+          contents: rewriteWorkerUrls(loaded?.contents ?? graph.source(args.path), urls, serverRoot, splitServer),
+          loader: loaded?.loader ?? (args.path.endsWith('.tsx') ? 'tsx' : 'ts'),
+        }
       })
     },
   }
@@ -624,7 +615,7 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
     if (transforms.failure !== undefined)
       throw transforms.failure
   }, {
-    entrypoints: splitServer ? [...entries, entry.file] : [entry.file],
+    entrypoints: [...(splitServer ? [...entries, entry.file] : [entry.file]), ...workerFiles],
     files: { [entry.file]: entry.source },
     outdir: serverDir,
     root: serverRoot,

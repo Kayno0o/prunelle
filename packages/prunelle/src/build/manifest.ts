@@ -93,6 +93,8 @@ export interface BuildManifest {
   statusPages?: StatusPageManifestEntry[] | undefined
   /** Custom app param matchers (`src/params/<name>.ts`), mapping matcher name to compiled module key. */
   paramMatchers?: Record<string, string> | undefined
+  /** Built worker files (`new Worker(new URL('./x.worker.ts', import.meta.url))` in server code), which `--compile` embeds as entrypoints of their own. */
+  workers?: string[] | undefined
   actions: ActionManifestEntry[]
   islands: Record<string, string>
   assets: string[]

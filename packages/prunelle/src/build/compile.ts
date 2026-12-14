@@ -23,7 +23,8 @@ export interface CompileExecutableOptions {
 
 export async function compileExecutable(opts: CompileExecutableOptions): Promise<void> {
   const { root, outDir, clientDir, manifest, assetPrefix, site, defaultPort, outfile, resolvePrunelleSpecifier, bunPlugins = [] } = opts
-  const entryPath = join(outDir, '__compile_entry.ts')
+  // Beside the server bundle, so the entrypoints share dist/server as their root and a worker is embedded where the bundle's `new URL('./x.worker.js', import.meta.url)` points.
+  const entryPath = join(outDir, 'server', '__compile_entry.ts')
   const entryJs = join(outDir, 'server', SERVER_ENTRY_FILE)
   const lifecycle = join(import.meta.dir, '../server/lifecycle.ts')
   const listen = join(import.meta.dir, '../server/listen.ts')
@@ -113,7 +114,8 @@ export async function compileExecutable(opts: CompileExecutableOptions): Promise
     let res: Awaited<ReturnType<typeof Bun.build>>
     try {
       res = await Bun.build({
-        entrypoints: [entryPath],
+        // Bun embeds a Worker file only when it is an entrypoint too.
+        entrypoints: [entryPath, ...(manifest.workers ?? []).map(file => join(outDir, file))],
         // The host passes the environment: a .env or bunfig.toml (with its preload) in whatever cwd the binary starts in is not the app's.
         compile: { outfile, autoloadDotenv: false, autoloadBunfig: false },
         minify: true,

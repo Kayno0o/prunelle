@@ -34,6 +34,7 @@ import { nodeEnvWarning, renderProblems, serverNodeEnvReads } from './render-rul
 import { resolvePrunelleSpecifier } from './resolve'
 import { assertNoRouteConflicts, discoverRouteMatchers, fileToRoutePath, hasRouteHandlerExport, missingPathsProblem, normalizeRoutePattern, pageLayoutFiles, routeExportProblem, routeFileProblem, SPECIAL_ROUTE_FILES, staticQueryProblem } from './routes'
 import { SERVER_ENTRY_FILE, serverEntrySource } from './server-entry'
+import { findServerWorkers, serverWorkerFiles, workerOutput } from './server-workers'
 import { findUnknownStatusPages } from './status-pages'
 
 export interface BuildOptions {
@@ -339,6 +340,11 @@ async function validateAppForms(run: BuildRun, routeFiles: readonly string[], gr
   }
 }
 
+/** The app's folder when a server file lives outside the routes folder, else the routes folder. */
+function serverRootFor(root: string, routesDir: string, ...outsideRoutes: boolean[]): string {
+  return outsideRoutes.includes(true) ? root : routesDir
+}
+
 async function runBuild(run: BuildRun, bundleModPromise: Promise<typeof import('./bundle')>): Promise<BuildManifest> {
   const { options, root, plugins, routesDir, outDir, assetPrefix, isDev, publicFiles } = run
   const clientDir = join(outDir, 'client')
@@ -377,14 +383,15 @@ async function runBuild(run: BuildRun, bundleModPromise: Promise<typeof import('
     .map(c => resolve(root, c))
     .filter(c => existsSync(c))
   const wantsAnalyze = wantsBundleAnalysis(run)
-  const env = { root, outDir, clientDir, serverDir, assetPrefix, lang: run.lang, publicEnv: run.publicEnv, isStatic, minify: run.minify, isDev, splitServer: options.splitServer ?? isDev, nodeEnv: run.nodeEnv, analyze: wantsAnalyze, graph, cache: options.cache, plugins, actionsByFile, islands }
+  const workers = findServerWorkers(graph)
+  const env = { root, outDir, clientDir, serverDir, assetPrefix, lang: run.lang, publicEnv: run.publicEnv, isStatic, minify: run.minify, isDev, splitServer: options.splitServer ?? isDev, nodeEnv: run.nodeEnv, analyze: wantsAnalyze, graph, cache: options.cache, plugins, actionsByFile, islands, workers }
 
   const routeEntryFiles = new Set([...specialFiles, ...pageFiles])
   const standaloneActionFiles = [...actionsByFile.keys()].filter(f => !routeEntryFiles.has(f))
   // `_entry.js` imports all of these; each stays an entrypoint so its code lands in a content-named chunk that `prunelle dev` keeps loaded while it is unchanged.
   const bundledModules = [...specialFiles, ...pageFiles, ...standaloneActionFiles, ...customMatcherFiles]
   const serverEntries = [...bundledModules, ...(hasConfigFile ? [configSrc] : [])]
-  const serverRoot = standaloneActionFiles.length > 0 || customMatcherFiles.length > 0 || hasConfigFile ? root : routesDir
+  const serverRoot = serverRootFor(root, routesDir, standaloneActionFiles.length > 0, customMatcherFiles.length > 0, hasConfigFile, workers.size > 0)
   const toOutRel = (srcFile: string): string =>
     relPosix(outDir, join(serverDir, relative(serverRoot, srcFile).replace(/\.(tsx|ts)$/, '.js')))
   const serverEntry = {
@@ -466,6 +473,7 @@ async function runBuild(run: BuildRun, bundleModPromise: Promise<typeof import('
     notFoundFile: hasNotFoundFile ? toOutRel(notFoundSrc) : undefined,
     ...(statusPages.length > 0 ? { statusPages } : {}),
     ...(paramMatchers !== undefined ? { paramMatchers } : {}),
+    ...(workers.size > 0 ? { workers: serverWorkerFiles(workers).map(f => relPosix(outDir, join(serverDir, workerOutput(serverRoot, f)))) } : {}),
     actions: buildActionEntries(actionsByFile, routesDir, toOutRel),
     islands: Object.fromEntries(client.islandChunks),
     assets,
