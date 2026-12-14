@@ -104,13 +104,14 @@ interface ActionDispatcherDeps {
   isDev: boolean
   refuseCrossSite: (request: Request, check: OriginRefusal, cookieStore?: CookieStore, requestId?: string) => Response
   checkBodyLimit: (request: Request, bodyLimited: boolean, cookieStore?: CookieStore, requestId?: string, limit?: number) => Promise<Request | Response>
+  holdToGlobalCap: (request: Request, bodyLimited: boolean, cookieStore?: CookieStore, requestId?: string) => Request | Response
   finish: (res: Response, request: Request, cookieStore?: CookieStore, requestId?: string, serverTiming?: string) => Response
   notifyError: NotifyError
   renderError: (error: unknown, cookieStore: CookieStore | undefined, url: URL, request: Request, ctx?: RequestContext) => Promise<Response>
 }
 
 function createActionDispatcher(deps: ActionDispatcherDeps) {
-  const { actions, rewrites, trustedOrigins, trustProxy, httpsSite, consent, rateLimits, isDev, refuseCrossSite, checkBodyLimit, finish, notifyError, renderError } = deps
+  const { actions, rewrites, trustedOrigins, trustProxy, httpsSite, consent, rateLimits, isDev, refuseCrossSite, checkBodyLimit, holdToGlobalCap, finish, notifyError, renderError } = deps
   const limiters = new WeakMap<RegisteredAction['act'], RateLimiter>()
   const limiterFor = (act: RegisteredAction['act']): RateLimiter | undefined => {
     if (act.rateLimit === undefined)
@@ -138,8 +139,10 @@ function createActionDispatcher(deps: ActionDispatcherDeps) {
     const originCheck = verifyOrigin(request, trustedOrigins, trustProxy, url)
     if (!originCheck.ok)
       return refuseCrossSite(request, originCheck, existing?.cookieStore, requestId)
-    // Only the action's own POST takes its cap: any other method is held to the global one before a middleware reads it.
-    const checked = await checkBodyLimit(request, bodyLimited, existing?.cookieStore, requestId, actionHandler?.act.maxBodySize)
+    // Only the action's own POST takes its cap: any other method is held to the global one as a middleware reads it.
+    const checked = actionHandler !== undefined
+      ? await checkBodyLimit(request, bodyLimited, existing?.cookieStore, requestId, actionHandler.act.maxBodySize)
+      : holdToGlobalCap(request, bodyLimited, existing?.cookieStore, requestId)
     if (checked instanceof Response)
       return checked
     req = checked
@@ -340,6 +343,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   let renderNotFound: ReturnType<typeof createNotFoundRenderer>
   let refuseCrossSite: ReturnType<typeof createRequestGuards>['refuseCrossSite']
   let checkBodyLimit: ReturnType<typeof createRequestGuards>['checkBodyLimit']
+  let holdToGlobalCap: ReturnType<typeof createRequestGuards>['holdToGlobalCap']
   let router: ReturnType<typeof compileRouteTable>['router']
   let fastStaticPages: ReturnType<typeof compileRouteTable>['fastStaticPages']
   let fastCachedPages: ReturnType<typeof buildFastCachedPages>
@@ -357,7 +361,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
     const fallbacks = createFallbackPages({ manifest, modules, routesPrefix, paramMatchers, lang, alwaysLoadRuntime, navigation: navigation.html, hasFavicon, dev: isDev, document, htmlHeaders, notifyError, finish })
     ;({ renderError, renderDenied } = fallbacks)
     renderNotFound = createNotFoundRenderer({ actions, pluginMiddlewaresFor, ancestorMiddlewaresFor, buildNotFoundResponse: fallbacks.buildNotFoundResponse, renderDenied, renderError, notifyError, finish })
-    ;({ refuseCrossSite, checkBodyLimit } = createRequestGuards(maxRequestBodySize, finish))
+    ;({ refuseCrossSite, checkBodyLimit, holdToGlobalCap } = createRequestGuards(maxRequestBodySize, finish))
     const compiledTable = compileRouteTable({
       manifest, modules, paramMatchers, lang, alwaysLoadRuntime, navigation: navigation.html, hasFavicon, middlewaresFor, isGatedByPlugin: pluginHost.isGatedByPlugin,
       pluginIntercepts: path => hasPluginRewrites || hasHeadHooks || hasHtmlTransformers || pluginRouter.match(literalPath(path)) !== undefined,
@@ -378,7 +382,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
     renderCompiledRoute = createCompiledRouteRenderer(compiledRouteDeps)
     fastCachedPages = buildFastCachedPages(compiledTable.cacheableStaticRoutes, compiledRouteDeps, withHsts)
     dispatchAction = createActionDispatcher({
-      actions, rewrites: pluginHost.rewrites, trustedOrigins, trustProxy, httpsSite, consent, rateLimits: pluginHost.rateLimits, isDev, refuseCrossSite, checkBodyLimit, finish, notifyError, renderError,
+      actions, rewrites: pluginHost.rewrites, trustedOrigins, trustProxy, httpsSite, consent, rateLimits: pluginHost.rateLimits, isDev, refuseCrossSite, checkBodyLimit, holdToGlobalCap, finish, notifyError, renderError,
     })
   }
   catch (error) {
@@ -397,7 +401,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   const serveBodyCap = actions.maxBodySize(maxRequestBodySize)
   const handleInternal = createRequestHandler({
     isDev, healthPath, healthHandler, resolveRequestId, finish, withHsts, serverError, assetMap, publicMap, serveFile, pluginHost, pluginMiddlewaresFor,
-    actions, dispatchAction, fastPrerenderedMap, fastStaticPages, hasActions, regionPaths, router, trustProxy, httpsSite, consent, trustedOrigins, refuseCrossSite, checkBodyLimit,
+    actions, dispatchAction, fastPrerenderedMap, fastStaticPages, hasActions, regionPaths, router, trustProxy, httpsSite, consent, trustedOrigins, refuseCrossSite, checkBodyLimit, holdToGlobalCap,
     streams, htmlHeaders, compressCache, notifyError, renderError, renderDenied, renderNotFound, renderCompiledRoute,
   })
 

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build } from '../src/build/index'
-import { action, createServer } from '../src/server/index'
+import { action, createServer, definePlugin } from '../src/server/index'
 
 const dirs: string[] = []
 afterAll(() => {
@@ -142,24 +142,31 @@ describe('a request no action receives is held to the global cap whoever raised 
       }
     `)
     const manifest = await build({ root: dir })
-    const app = await createServer({ root: dir, maxRequestBodySize: 256 })
+    // Reads a PUT's body on every path, action URLs included, and leaves any other method's body alone.
+    const reader = definePlugin({
+      name: 'put-reader',
+      server(api) {
+        api.use(async (ctx, next) => (ctx.request.method === 'PUT' ? ctx.text(`read ${(await ctx.request.text()).length}`) : next()))
+      },
+    })
+    const app = await createServer({ root: dir, maxRequestBodySize: 256, plugins: [reader] })
     const origin = 'http://localhost'
-    const send = (method: string, path: string, size: number) => app.handle(new Request(origin + path, {
+    const send = (method: string, path: string, size: number, withLength = false) => app.handle(new Request(origin + path, {
       method,
-      headers: { origin, 'content-type': 'text/plain' },
+      headers: { origin, 'content-type': 'text/plain', ...(withLength ? { 'content-length': String(size) } : {}) },
       body: 'a'.repeat(size),
     }))
     const urlOf = (name: string): string => manifest.actions.find(a => a.exportName === name)!.url
     return { send, urlOf }
   }
 
-  it('refuses a PUT or DELETE past the global cap on an action URL', async () => {
+  it('holds a PUT or DELETE on an action URL to the global cap, not the cap the action raised', async () => {
     const { send, urlOf } = await handleApp(true)
-    for (const method of ['PUT', 'DELETE']) {
-      expect((await send(method, urlOf('huge'), 5000)).status).toBe(413)
-      expect((await send(method, urlOf('plain'), 5000)).status).toBe(413)
-      expect((await send(method, urlOf('huge'), 100)).status).toBe(405)
-    }
+    expect((await send('PUT', urlOf('huge'), 5000)).status).toBe(413)
+    expect((await send('PUT', urlOf('plain'), 5000)).status).toBe(413)
+    expect(await (await send('PUT', urlOf('huge'), 100)).text()).toBe('read 100')
+    expect((await send('DELETE', urlOf('huge'), 5000, true)).status).toBe(413)
+    expect((await send('DELETE', urlOf('huge'), 5000)).status).toBe(405)
   })
 
   it('holds a 404 and a page-route request to the global cap when no action raised it, as prunelle dev runs the app', async () => {
@@ -168,5 +175,6 @@ describe('a request no action receives is held to the global cap whoever raised 
     expect((await send('PUT', '/', 5000)).status).toBe(413)
     expect((await send('POST', '/', 5000)).status).toBe(413)
     expect((await send('POST', '/', 100)).status).toBe(200)
+    expect((await send('PATCH', '/nowhere', 5000, true)).status).toBe(413)
   })
 })

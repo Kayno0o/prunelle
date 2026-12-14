@@ -17,7 +17,8 @@ import type { createStreamTracker } from './stream'
 import { maybeCompressResponse } from './compress'
 import { withPluginHtmlCsp } from './document'
 import { devErrorResponse } from './errors'
-import { acceptsHtml, enforceRequestBodyLimit, getDeniedInfo, makeRequestContext, runChain, wantsJson } from './http'
+import { bodyRefusal, capRequestBody } from './body-cap'
+import { acceptsHtml, enforceRequestBodyLimit, getDeniedInfo, makeRequestContext, runChain } from './http'
 import { createTiming, formatServerTiming, noteRoute, runTimedChain, withRequestId } from './health'
 import { stripHeadBody } from './page'
 import { allowedPluginMethodsHeader, takesEncoded } from './plugin-host'
@@ -99,15 +100,15 @@ export function createRequestGuards(maxRequestBodySize: number, finish: Finish) 
     if (bodyLimited && limit >= maxRequestBodySize)
       return request
     const bounded = await enforceRequestBodyLimit(request, limit)
-    if (bounded.ok)
-      return bounded.request
-    const status = bounded.aborted ? 400 : 413
-    const message = bounded.aborted ? 'Bad Request' : 'Payload Too Large'
-    return finish(wantsJson(request)
-      ? Response.json({ ok: false, status, error: message }, { status })
-      : new Response(message, { status, headers: { 'content-type': 'text/plain; charset=utf-8' } }), request, cookieStore, requestId)
+    return bounded.ok ? bounded.request : finish(bodyRefusal(request, bounded.aborted), request, cookieStore, requestId)
   }
-  return { refuseCrossSite, checkBodyLimit }
+  // A request no handler checks: held to the global cap as it is read, so one answered without reading its body never pulls it.
+  const holdToGlobalCap = (request: Request, bodyLimited: boolean, cookieStore?: CookieStore, requestId?: string): Request | Response => {
+    if (bodyLimited)
+      return request
+    return capRequestBody(request, maxRequestBodySize) ?? finish(bodyRefusal(request), request, cookieStore, requestId)
+  }
+  return { refuseCrossSite, checkBodyLimit, holdToGlobalCap }
 }
 
 export interface RequestHandlerDeps {
@@ -145,6 +146,7 @@ export interface RequestHandlerDeps {
   trustedOrigins: Set<string> | undefined
   refuseCrossSite: ReturnType<typeof createRequestGuards>['refuseCrossSite']
   checkBodyLimit: ReturnType<typeof createRequestGuards>['checkBodyLimit']
+  holdToGlobalCap: ReturnType<typeof createRequestGuards>['holdToGlobalCap']
   streams: ReturnType<typeof createStreamTracker>
   htmlHeaders: ReturnType<typeof createHtmlHeaders>
   compressCache: CompressionCache | undefined
@@ -264,7 +266,7 @@ function createRouteServers(deps: RequestHandlerDeps) {
 export function createRequestHandler(deps: RequestHandlerDeps) {
   const {
     isDev, healthPath, healthHandler, resolveRequestId, finish, withHsts, serverError, assetMap, publicMap, serveFile, pluginHost, actions, dispatchAction,
-    fastPrerenderedMap, fastStaticPages, hasActions, regionPaths, router, trustProxy, httpsSite, consent, trustedOrigins, refuseCrossSite, checkBodyLimit, notifyError, renderNotFound,
+    fastPrerenderedMap, fastStaticPages, hasActions, regionPaths, router, trustProxy, httpsSite, consent, trustedOrigins, refuseCrossSite, checkBodyLimit, holdToGlobalCap, notifyError, renderNotFound,
   } = deps
   const pluginRouter = pluginHost.router
   const { servePluginRoute, pluginMethodNotAllowed, serveCompiledRoute } = createRouteServers(deps)
@@ -383,18 +385,16 @@ export function createRequestHandler(deps: RequestHandlerDeps) {
         if (!originCheck.ok)
           return refuseCrossSite(request, originCheck, cookieStore, requestId)
       }
-      // No action targets this request, so a cap an action raised past the global one, or the dev server's wide limit, does not apply: a request no handler checks is refused before a middleware reads it.
-      const holdToGlobalCap = async (): Promise<Response | undefined> => {
-        if (bodyLimited || request.body === null)
-          return undefined
-        const checked = await checkBodyLimit(request, false, cookieStore, requestId)
-        if (checked instanceof Response)
-          return checked
-        ctx.request = checked
+      // No action targets this request, so a cap an action raised past the global one, or the dev server's wide limit, does not apply to what a middleware reads.
+      const holdBody = (): Response | undefined => {
+        const held = holdToGlobalCap(request, bodyLimited, cookieStore, requestId)
+        if (held instanceof Response)
+          return held
+        ctx.request = held
         return undefined
       }
       if (matched === undefined) {
-        const oversized = await holdToGlobalCap()
+        const oversized = holdBody()
         if (oversized !== undefined)
           return oversized
         if (pluginMatch !== undefined)
@@ -413,7 +413,7 @@ export function createRequestHandler(deps: RequestHandlerDeps) {
         ctx.request = checked
       }
       else {
-        const oversized = await holdToGlobalCap()
+        const oversized = holdBody()
         if (oversized !== undefined)
           return oversized
       }

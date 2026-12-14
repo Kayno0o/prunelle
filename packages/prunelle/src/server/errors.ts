@@ -10,6 +10,7 @@ import type { DeniedInfo, RequestContext } from './http'
 import type { ParamMatcherMap } from './param-matchers'
 import { createRenderContext, runWithRenderContext } from '../ssr/context'
 import { raw, renderDocument, ssrChild } from '../ssr/index'
+import { bodyRefusal, BodyTooLargeError } from './body-cap'
 import { cancelQuietly } from './discard'
 import { addedInlineStyleHashes, headTagStyleHashes, mergeStyleHashes, resolveRenderedIslands, revivePreload } from './document'
 import { devErrorPage, devErrorText, devErrorView } from './dev-error'
@@ -438,6 +439,8 @@ export function createFallbackPages(options: FallbackPagesOptions) {
   }
 
   async function renderError(error: unknown, cookieStore: CookieStore | undefined, url: URL, request: Request, ctx?: RequestContext, routeFile?: string): Promise<Response> {
+    if (error instanceof BodyTooLargeError)
+      return finish(bodyRefusal(request), request, cookieStore, ctx?.requestId)
     if (wantsJson(request)) {
       const res = options.dev
         ? devErrorResponse(error, request)
