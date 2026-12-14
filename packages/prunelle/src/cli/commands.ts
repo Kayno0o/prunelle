@@ -311,7 +311,7 @@ function startCommand(cwd: string): Commands[string] {
       }, { positionals: ['[dir]'], exits: SERVE_EXITS })
       const root = rootOf(cwd, values.root, dir)
       process.env.NODE_ENV ??= 'production'
-      const { followPrimary, isRolledWorker, parseWorkers, reportListening, superviseWorkers, workerOf } = await import('../server/workers')
+      const { assertPortFree, followPrimary, isRolledWorker, mustFindPortFree, parseWorkers, reportListening, superviseWorkers, workerOf } = await import('../server/workers')
       const worker = workerOf()
       if (worker !== undefined)
         followPrimary()
@@ -336,6 +336,8 @@ function startCommand(cwd: string): Commands[string] {
       const { port, hostname = '127.0.0.1', notice } = listen
       if (worker !== undefined && port === 0)
         return fail('--workers needs a fixed port, and port 0 gives each process its own', 1, 'set --port or PORT')
+      if (mustFindPortFree())
+        await failing('start', async () => assertPortFree(port, hostname))
       const { startServer } = await import('../server/start')
       const { handleSignals } = await import('../server/lifecycle')
       const { app, server } = await failing('start', async () => startServer({ root, port, hostname, reusePort: worker !== undefined }))

@@ -307,6 +307,23 @@ export function GET() {
     }
   }, 60_000)
 
+  it('refuses a port another prunelle start already serves, naming it (#548)', async () => {
+    const dir = app()
+    await build({ root: dir })
+    const port = freePort()
+    const first = start(dir, ['--port', String(port)])
+    try {
+      await until('the first server', async () => (await fetch(`http://127.0.0.1:${port}/_pru/health`)).ok ? true : undefined)
+      const second = start(dir, ['--port', String(port)])
+      expect(await second.exited).toBe(1)
+      expect(await new Response(second.stderr).text()).toContain(`prunelle start: port ${port} is already in use`)
+      expect((await fetch(`http://127.0.0.1:${port}/_pru/health`)).status).toBe(200)
+    }
+    finally {
+      first.kill('SIGKILL')
+    }
+  }, 60_000)
+
   it('refuses a count that is not one, and port 0 with several workers', async () => {
     const dir = app()
     const bad = start(dir, ['--workers', '0'])

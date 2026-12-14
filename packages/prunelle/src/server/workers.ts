@@ -9,6 +9,8 @@ import { watchBuilds } from './build-watch'
 /** `<index>/<count>` in a worker's environment; its absence means the process serves alone. */
 export const WORKER_ENV = 'PRUNELLE_WORKER'
 const GENERATION_ENV = 'PRUNELLE_GENERATION'
+/** Set on the first worker the primary starts, which checks no other process holds the port before it takes it with `reusePort`, since that would share it. */
+const PORT_CHECK_ENV = 'PRUNELLE_PORT_CHECK'
 /** The secret every worker signs with when the app sets none, so a form one rendered is accepted by the others. */
 export const WORKERS_SECRET_ENV = 'PRUNELLE_WORKERS_SECRET'
 /** The token the primary hands its workers: without it a worker believes no forwarded client address. */
@@ -34,6 +36,21 @@ export function workerOf(env: Record<string, string | undefined> = process.env):
 /** True in a worker a new build started, as against one the primary started with the app: it says nothing the first generation has said. */
 export function isRolledWorker(env: Record<string, string | undefined> = process.env): boolean {
   return (env[GENERATION_ENV] ?? '0') !== '0'
+}
+
+/** True in the worker that must find the port free: the first of the first generation. */
+export function mustFindPortFree(env: Record<string, string | undefined> = process.env): boolean {
+  return env[PORT_CHECK_ENV] === '1'
+}
+
+/** Throws `prunelle: port <n> is already in use ...` when a process holds the port; a plain bind fails against a `reusePort` one too, and a bind on loopback meets one on every interface. */
+export function assertPortFree(port: number, hostname: string | undefined): void {
+  try {
+    Bun.listen({ port, hostname: hostname ?? '127.0.0.1', socket: { data() {} } }).stop(true)
+  }
+  catch {
+    throw new Error(`prunelle: port ${port} is already in use: stop the process that serves it (another prunelle start, maybe) or give this one another port with --port or PORT`)
+  }
 }
 
 /** In a worker: stops it the way SIGTERM does once the primary is gone, whose stop signal would never come, and SO_REUSEPORT would let a new primary's workers share the port with it. */
@@ -223,7 +240,7 @@ export function superviseWorkers(options: SuperviseOptions): Supervisor {
   // The others wait for the first to listen: a config that fails to load is then reported by one worker, not by each.
   const start = (gen: Generation, index: number): void => {
     const worker = Bun.spawn(options.command, {
-      env: { ...env, [WORKER_ENV]: `${index}/${options.count}`, [GENERATION_ENV]: String(gen.id), [FORWARD_TOKEN_ENV]: forwardToken, ...(secret === undefined ? {} : { [WORKERS_SECRET_ENV]: secret }) },
+      env: { ...env, [WORKER_ENV]: `${index}/${options.count}`, [GENERATION_ENV]: String(gen.id), [FORWARD_TOKEN_ENV]: forwardToken, [PORT_CHECK_ENV]: gen.id === 0 && !gen.othersStarted ? '1' : '0', ...(secret === undefined ? {} : { [WORKERS_SECRET_ENV]: secret }) },
       stdio: ['ignore', 'inherit', 'inherit'],
       ipc: (message) => {
         if (isServingInfo(message)) {
