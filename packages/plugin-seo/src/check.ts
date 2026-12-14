@@ -7,7 +7,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { isInside } from 'prunelle/config'
 import { getAppContext } from 'prunelle/server'
-import { decodeEntities, parseRoute } from './check-head'
+import { decodeEntities, parseRoute, seoCallOffsets } from './check-head'
 
 const MAX_TITLE = 60
 const MAX_DESC = 160
@@ -54,45 +54,17 @@ function formatWarn(relFile: string, code: string | undefined, offset: number, r
   return `${relFile}:${line}:${col}: ${severity}: [seo/${rule}] ${detail}: ${fix}.`
 }
 
-const SEO_CALL_RE = /\bseo\s*\(/
-const CONFIG_KEY_RES = {
-  name: /\bname\s*[:,}]/,
-  description: /\bdescription\s*[:,}]/,
-  image: /\bimage\s*[:,}]/,
-  manifest: /\bmanifest\s*[:,}]/,
-  redirects: /\bredirects\s*[:,}]/,
-  favicon: /\bfavicon\s*[:,}]/,
-  fonts: /\bfonts\s*[:,}]/,
-}
-
-type ConfigKey = keyof typeof CONFIG_KEY_RES
+type ConfigKey = 'name' | 'description' | 'image' | 'manifest' | 'redirects' | 'favicon' | 'fonts'
 type ConfigMessage = (key: ConfigKey | undefined, rule: SeoRule, detail: string, fix: string, severity?: string) => string
 
-// The index of the `)` closing the call whose `(` is at `open`, quoted text skipped.
-function callEnd(code: string, open: number): number {
-  let depth = 0
-  for (let i = open; i < code.length; i++) {
-    const ch = code[i]
-    if (ch === '\'' || ch === '"' || ch === '`') {
-      for (i++; i < code.length && code[i] !== ch; i++) {
-        if (code[i] === '\\') i++
-      }
-    }
-    else if (ch === '(') { depth++ }
-    else if (ch === ')' && --depth === 0) { return i }
-  }
-  return code.length
-}
-
 // A config message points at its key in the seo() call of prunelle.config.ts, else at the call, else at 1:1.
-function configMessages(root: string): ConfigMessage {
+function configMessages(root: string, oxc: Oxc): ConfigMessage {
   const file = join(root, 'prunelle.config.ts')
   const code = existsSync(file) ? readFileSync(file, 'utf8') : ''
-  const call = code.search(SEO_CALL_RE)
-  const args = call < 0 ? '' : code.slice(call, callEnd(code, code.indexOf('(', call)))
+  const found = seoCallOffsets(oxc, file, code)
   return (key, rule, detail, fix, severity) => {
-    const at = key === undefined ? -1 : args.search(CONFIG_KEY_RES[key])
-    return formatWarn('prunelle.config.ts', code, Math.max(call, 0) + Math.max(at, 0), rule, detail, fix, severity)
+    const offset = (key === undefined ? undefined : found?.keys.get(key)) ?? found?.call ?? 0
+    return formatWarn('prunelle.config.ts', code, offset, rule, detail, fix, severity)
   }
 }
 
@@ -265,13 +237,13 @@ function checkRouteDescription(ctx: CheckPluginContext, state: StaticState, fall
   }
 }
 
-async function checkStaticRoutes(ctx: CheckPluginContext, options: SeoPluginOptions, siteConfigured: boolean, excluded: ReadonlySet<string>): Promise<StaticState> {
+async function checkStaticRoutes(ctx: CheckPluginContext, options: SeoPluginOptions, siteConfigured: boolean, excluded: ReadonlySet<string>, oxc: Oxc): Promise<StaticState> {
   const state: StaticState = {
     longTitleUrls: new Set(), longDescUrls: new Set(),
     dupTitles: new Set(), dupDescs: new Set(), warnedLayouts: new Set(),
     seenTitles: new Map(), seenDescs: new Map(),
   }
-  const cache: ParseCache = { oxc: await import('oxc-parser'), parsed: new Map() }
+  const cache: ParseCache = { oxc, parsed: new Map() }
   const descOpt = options.description
   const fallbackDesc = typeof descOpt === 'string' ? descOpt.trim().length > 0 : descOpt !== undefined && Object.values(descOpt).some(v => v.trim().length > 0)
   const hasDefaultImage = Boolean(options.image?.trim())
@@ -409,10 +381,11 @@ function checkMovedOptions(ctx: CheckPluginContext, options: SeoPluginOptions, a
 export async function checkSeo(ctx: CheckPluginContext, options: SeoPluginOptions, activeSite: string | undefined): Promise<void> {
   const siteConfigured = Boolean(options.site?.trim() || activeSite?.trim() || ctx.site?.trim())
   const excluded = new Set((options.sitemapExclude ?? []).map(normalizePath))
-  const at = configMessages(ctx.root)
+  const oxc = await import('oxc-parser')
+  const at = configMessages(ctx.root, oxc)
   checkConfigOptions(options, siteConfigured, ctx.warn, at)
   checkMovedOptions(ctx, options, at)
   checkImageFile(ctx, options.image, at)
-  const state = await checkStaticRoutes(ctx, options, siteConfigured, excluded)
+  const state = await checkStaticRoutes(ctx, options, siteConfigured, excluded, oxc)
   await checkPrerenderedHtml(ctx, state)
 }

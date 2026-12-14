@@ -238,6 +238,25 @@ export function parseRoute(oxc: Oxc, file: string, code: string): ParsedRoute | 
   return { code, exports: names, prerender, head, components }
 }
 
+/** Where the first `seo(...)` call of `code` starts, and where each top-level key of its options object does; `undefined` when there is no call. */
+export function seoCallOffsets(oxc: Oxc, file: string, code: string): { call: number, keys: Map<string, number> } | undefined {
+  const { program } = oxc.parseSync(file, code, { lang: 'ts' })
+  let found: { call: number, keys: Map<string, number> } | undefined
+  walk(oxc, program, (node) => {
+    if (found !== undefined || node.type !== 'CallExpression' || node.callee.type !== 'Identifier' || node.callee.name !== 'seo')
+      return
+    const keys = new Map<string, number>()
+    const options = node.arguments[0]
+    for (const prop of options?.type === 'ObjectExpression' ? options.properties : []) {
+      const key = prop.type === 'Property' && !prop.computed ? (prop.key.type === 'Identifier' ? prop.key.name : prop.key.type === 'Literal' ? String(prop.key.value) : undefined) : undefined
+      if (key !== undefined)
+        keys.set(key, prop.start)
+    }
+    found = { call: node.start, keys }
+  })
+  return found
+}
+
 function rootName(name: Extract<Node, { type: 'JSXMemberExpression' }>): string | undefined {
   let object = name.object
   while (object.type === 'JSXMemberExpression')

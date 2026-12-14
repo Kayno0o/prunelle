@@ -780,10 +780,10 @@ describe('@prunellejs/seo sitemap URL percent-encoding (#169)', async () => {
       }
     `)
 
-    const runWithPublic = (image: string) => {
+    const runWithPublic = async (image: string) => {
       const warnings: string[] = []
       const plugin = seo({ site: 'https://example.test', image })
-      plugin.check!({
+      await plugin.check!({
         root: dir,
         routesDir: join(dir, 'src/routes'),
         publicDir: join(dir, 'public'),
@@ -793,13 +793,13 @@ describe('@prunellejs/seo sitemap URL percent-encoding (#169)', async () => {
       return warnings
     }
 
-    const barePercent = runWithPublic('/og-100%.png')
+    const barePercent = await runWithPublic('/og-100%.png')
     expect(barePercent.some(w => w.includes('[seo/missing-image-file]'))).toBe(true)
 
     writeFileSync(join(dir, 'public/og-100%.png'), 'png')
-    expect(runWithPublic('/og-100%.png')).toEqual([])
+    expect(await runWithPublic('/og-100%.png')).toEqual([])
 
-    const escaped = runWithPublic('/../package.json')
+    const escaped = await runWithPublic('/../package.json')
     expect(escaped.some(w => w.includes('[seo/missing-image-file]'))).toBe(true)
   })
 })
@@ -866,5 +866,30 @@ describe('@prunellejs/seo check route paths and manifest (#438)', async () => {
 
     writeFileSync(join(dir, 'prunelle.config.ts'), 'export default defineConfig({\n  plugins: [seo(options), pwa({ manifest: {} })],\n})\n')
     expect(await at('removed-manifest')).toBe('prunelle.config.ts:2:13:')
+  })
+
+  it('reads the seo() call from the syntax tree, not a comment or a nested key (#558)', async () => {
+    const dir = makeTemp('prunelle-seo-config-ast-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'prunelle.config.ts'), [
+      '// the app\'s seo() lives below',
+      'export default defineConfig({',
+      '  plugins: [',
+      '    seo({',
+      '      jsonLd: [{ name: 1, image: 2, description: 3, manifest: 4, fonts: 5 }],',
+      '      name,',
+      '      description,',
+      '      manifest: { name: \'App\' },',
+      '      fonts: [],',
+      '    }),',
+      '  ],',
+      '})',
+    ].join('\n'))
+    const { errors, warnings } = await runSeoCheck(dir, { name: 'n'.repeat(70), description: 'd'.repeat(200), manifest: { name: 'App' }, fonts: [] } as never, 'https://example.test')
+    const at = (rule: string): string | undefined => [...errors, ...warnings].find(w => w.includes(`[seo/${rule}]`))?.split(/ (?:warning|error):/)[0]
+    expect(at('long-title')).toBe('prunelle.config.ts:6:7:')
+    expect(at('long-description')).toBe('prunelle.config.ts:7:7:')
+    expect(at('removed-manifest')).toBe('prunelle.config.ts:8:7:')
+    expect(at('moved-option')).toBe('prunelle.config.ts:9:7:')
   })
 })
