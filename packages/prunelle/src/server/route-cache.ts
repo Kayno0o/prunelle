@@ -78,6 +78,8 @@ const DEFAULT_FAILURE_COOLDOWN_MS = 5_000
 const MIN_COMPRESS_BYTES = 256
 // Campaign and click identifiers: they change who is counted, never what the page shows.
 const TRACKING_PARAM_RE = /^(?:utm_.+|gclid|gbraid|wbraid|dclid|fbclid|msclkid|mc_cid|mc_eid)$/
+/** Whether `name` is a campaign parameter (`utm_*`, `gclid`, ...) that the cache key and a page's `query` schema leave out. */
+export const isTrackingParam = (name: string): boolean => TRACKING_PARAM_RE.test(name)
 const TRACKING_SEARCH_RE = /[?&](?:utm_|(?:gclid|gbraid|wbraid|dclid|fbclid|msclkid|mc_cid|mc_eid)(?:[=&]|$))/
 
 /** Formats milliseconds into the cleanest short duration token (`1h`, `30s`, `500ms`). */

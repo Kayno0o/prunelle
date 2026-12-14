@@ -217,6 +217,31 @@ export default function Search(props: { data: { page: number, tag: string | null
     await expect(testApp({ root: wrong, outDir: 'dist' })).rejects.toThrow('prunelle: export const query in')
   })
 
+  test('refuses a query export beside prerender = true, which would never see a query (#556)', async () => {
+    const root = fixture({
+      'src/schema.ts': QUERY_SCHEMA,
+      'src/routes/a.tsx': 'import { searchQuery } from \'../schema\'\nexport const query = searchQuery\nexport const prerender = true\nexport async function load() { return {} }\nexport default function A() { return <main><h1>A</h1></main> }\n',
+    })
+    await expect(build({ root, outDir: 'dist' })).rejects.toThrow(/query in .*a\.tsx: prerender = true/)
+  })
+
+  test('lets a strict schema ignore the tracking parameters the route cache strips, and still refuses others (#556)', async () => {
+    const root = fixture({
+      'src/routes/strict.tsx': `export const query = { '~standard': { version: 1, vendor: 'test', validate: (value: unknown) => {
+  const unknown = Object.keys(value as object).filter(key => key !== 'page')
+  return unknown.length > 0 ? { issues: unknown.map(key => ({ message: 'Unknown parameter', path: [key] })) } : { value }
+} } }
+export async function load(ctx: { query: unknown }) { return { keys: Object.keys(ctx.query as object).join(',') } }
+export default function Strict(props: { data: { keys: string } }) { return <main><h1>keys [{props.data.keys}]</h1></main> }
+`,
+    })
+    const app = await testApp({ root, outDir: 'dist-strict' })
+    const ok = await app.get('/strict?page=2&utm_source=a&gclid=b&fbclid=c&mc_eid=d')
+    expect(ok.status).toBe(200)
+    expect(await ok.text()).toContain('keys [page]')
+    expect((await app.get('/strict?page=2&other=1')).status).toBe(400)
+  })
+
   test('types ctx.query from the schema', () => {
     const schema = {} as StandardSchemaV1<unknown, { page: number }>
     const read = (ctx: RouteContext<'/search', typeof schema>): number => ctx.query.page

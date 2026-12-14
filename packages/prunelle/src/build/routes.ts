@@ -187,6 +187,8 @@ export function routeExportProblemLocation(analysis: ModuleAnalysis, file: strin
   }
   if (analysis.exportedNames.includes('query') && !analysis.hasLoadExport)
     return { message: `export const query in ${file}: the page has no load() to read it: export async function load(ctx: RouteContext<'/path', typeof query>) and read ctx.query, or remove the export.`, offset: findExportOffset(analysis, 'query') }
+  if (analysis.exportedNames.includes('query') && analysis.hasPrerender)
+    return { message: `export const query in ${file}: prerender = true builds the page once, with no query, so the schema never rejects anything: remove prerender = true to check the query on each request, or remove the export.`, offset: findExportOffset(analysis, 'query') }
   for (const stmt of analysis.program.body) {
     if (stmt.type !== 'ExportNamedDeclaration' || stmt.declaration?.type !== 'VariableDeclaration')
       continue

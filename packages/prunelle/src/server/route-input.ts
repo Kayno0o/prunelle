@@ -3,6 +3,7 @@
 import type { RequestContext } from './http'
 import type { LoadedPageModule } from './page'
 import type { StandardSchemaV1 } from './standard-schema'
+import { isTrackingParam } from './route-cache'
 import { validateSchema } from './standard-schema'
 
 const QUERY_METHODS = new Set(['GET', 'HEAD'])
@@ -12,9 +13,11 @@ export function isStandardSchema(value: unknown): value is StandardSchemaV1 {
 }
 
 // A key repeated in the query becomes an array, the way a form's repeated field does.
-function queryObject(url: URL): Record<string, string | string[]> {
+function queryObject(url: URL, skipTracking = false): Record<string, string | string[]> {
   const out: Record<string, string | string[]> = {}
   for (const key of new Set(url.searchParams.keys())) {
+    if (skipTracking && isTrackingParam(key))
+      continue
     const values = url.searchParams.getAll(key)
     Object.defineProperty(out, key, { value: values.length === 1 ? values[0]! : values, enumerable: true, writable: true, configurable: true })
   }
@@ -35,7 +38,7 @@ export function withQuerySchema(mod: LoadedPageModule, file: string): LoadedPage
   return {
     ...mod,
     async load(ctx) {
-      const checked = await validateSchema(query, queryObject(ctx.url))
+      const checked = await validateSchema(query, queryObject(ctx.url, true))
       if (!checked.ok)
         return ctx.deny(400, 'Validation failed', checked.fieldErrors)
       Object.defineProperty(ctx, 'query', { value: checked.value, enumerable: true, configurable: true })
