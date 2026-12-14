@@ -161,4 +161,12 @@ describe('a request no action receives is held to the global cap whoever raised 
       expect((await send(method, urlOf('huge'), 100)).status).toBe(405)
     }
   })
+
+  it('holds a 404 and a page-route request to the global cap when no action raised it, as prunelle dev runs the app', async () => {
+    const { send } = await handleApp(false)
+    expect((await send('POST', '/nowhere', 5000)).status).toBe(413)
+    expect((await send('PUT', '/', 5000)).status).toBe(413)
+    expect((await send('POST', '/', 5000)).status).toBe(413)
+    expect((await send('POST', '/', 100)).status).toBe(200)
+  })
 })

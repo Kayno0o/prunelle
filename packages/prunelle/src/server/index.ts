@@ -396,7 +396,6 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   // Bun refuses a body past the largest cap an action takes, so every other route is held to the global cap here.
   const serveBodyCap = actions.maxBodySize(maxRequestBodySize)
   const handleInternal = createRequestHandler({
-    bodyCapRaised: serveBodyCap > maxRequestBodySize,
     isDev, healthPath, healthHandler, resolveRequestId, finish, withHsts, serverError, assetMap, publicMap, serveFile, pluginHost, pluginMiddlewaresFor,
     actions, dispatchAction, fastPrerenderedMap, fastStaticPages, hasActions, regionPaths, router, trustProxy, httpsSite, consent, trustedOrigins, refuseCrossSite, checkBodyLimit,
     streams, htmlHeaders, compressCache, notifyError, renderError, renderDenied, renderNotFound, renderCompiledRoute,

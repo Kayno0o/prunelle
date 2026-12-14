@@ -137,8 +137,6 @@ export interface RequestHandlerDeps {
   fastPrerenderedMap: ReadonlyMap<string, ServedFile>
   fastStaticPages: ReturnType<typeof compileRouteTable>['fastStaticPages']
   hasActions: boolean
-  /** An action takes a body past the global cap, so Bun lets one through that no other route may read. */
-  bodyCapRaised: boolean
   regionPaths: ReadonlySet<string>
   router: ReturnType<typeof compileRouteTable>['router']
   trustProxy: TrustProxy
@@ -266,7 +264,7 @@ function createRouteServers(deps: RequestHandlerDeps) {
 export function createRequestHandler(deps: RequestHandlerDeps) {
   const {
     isDev, healthPath, healthHandler, resolveRequestId, finish, withHsts, serverError, assetMap, publicMap, serveFile, pluginHost, actions, dispatchAction,
-    fastPrerenderedMap, fastStaticPages, hasActions, bodyCapRaised, regionPaths, router, trustProxy, httpsSite, consent, trustedOrigins, refuseCrossSite, checkBodyLimit, notifyError, renderNotFound,
+    fastPrerenderedMap, fastStaticPages, hasActions, regionPaths, router, trustProxy, httpsSite, consent, trustedOrigins, refuseCrossSite, checkBodyLimit, notifyError, renderNotFound,
   } = deps
   const pluginRouter = pluginHost.router
   const { servePluginRoute, pluginMethodNotAllowed, serveCompiledRoute } = createRouteServers(deps)
@@ -385,9 +383,9 @@ export function createRequestHandler(deps: RequestHandlerDeps) {
         if (!originCheck.ok)
           return refuseCrossSite(request, originCheck, cookieStore, requestId)
       }
-      // No action targets this request, so a cap an action raised past the global one does not apply: a request no handler checks is refused before a middleware reads it.
+      // No action targets this request, so a cap an action raised past the global one, or the dev server's wide limit, does not apply: a request no handler checks is refused before a middleware reads it.
       const holdToGlobalCap = async (): Promise<Response | undefined> => {
-        if (!bodyCapRaised || request.body === null)
+        if (bodyLimited || request.body === null)
           return undefined
         const checked = await checkBodyLimit(request, false, cookieStore, requestId)
         if (checked instanceof Response)
