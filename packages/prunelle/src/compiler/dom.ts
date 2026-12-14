@@ -4,6 +4,7 @@
 import type {
   ArrowFunctionExpression,
   BlockStatement,
+  Expression,
   Function as OxcFunction,
   JSXChild,
   JSXElement,
@@ -31,11 +32,13 @@ import {
   filterMeaningfulChildren,
   isComponentTag,
   isJsxNode,
+  isNodeCapableExpr,
   jsxTagName,
   matchJsxMapCall,
   planChildSlots,
   RAW_TEXT_ELEMENTS,
   resolvePrunelleTag,
+  unwrapParens,
 
   unwrapTsExpr,
   VOID_ELEMENTS,
@@ -143,12 +146,18 @@ function compileComponentCall(ctx: DomCompilerCtx, node: JSXElement, scopeRewrit
   }
 
   const meaningful = filterMeaningfulChildren(node.children)
+  let hoisted = ''
   if (meaningful.length === 1) {
     const child = meaningful[0]!
     if (child.type === 'JSXText')
       currentObj.push(`children: ${JSON.stringify(decodeHtmlEntities(cleanJsxText(child.value)))}`)
     else if (isJsxNode(child))
       currentObj.push(asGetter('children', compileRootJsx(ctx, child, scopeRewrites)))
+    else if (child.type === 'JSXExpressionContainer' && isConditionalExpr(ctx, child.expression)) {
+      const valueVar = ctx.freshVar('_c')
+      hoisted = `const ${valueVar} = ${compileChildValue(ctx, child.expression, scopeRewrites)};`
+      currentObj.push(`get children() { return ${valueVar}() }`)
+    }
     else if (child.type === 'JSXExpressionContainer' && child.expression.type !== 'JSXEmptyExpression')
       currentObj.push(asGetter('children', matchJsxMapCall(child.expression, ctx.jsxNodes) !== undefined ? compileFragmentChildren(ctx, node.children, scopeRewrites) : ctx.compileExpression(child.expression, scopeRewrites)))
   }
@@ -158,11 +167,18 @@ function compileComponentCall(ctx: DomCompilerCtx, node: JSXElement, scopeRewrit
 
   flushObj()
 
-  if (!hasSpread)
-    return `${callee}(${segments[0] ?? '{}'})`
-  if (segments.length === 1)
-    return `${callee}(${segments[0]!})`
-  return `${callee}(${ctx.use('mergeProps')}(${segments.join(', ')}))`
+  const props = !hasSpread || segments.length === 1 ? segments[0] ?? '{}' : `${ctx.use('mergeProps')}(${segments.join(', ')})`
+  // A conditional child's branch() is made once per call, outside the getter that reads it.
+  return hoisted ? `(() => { ${hoisted} return ${callee}(${props}); })()` : `${callee}(${props})`
+}
+
+// `&&` or `?:` with a branch that may render nodes goes through branch(); one that only renders text re-renders cheaply, without it.
+function isConditionalExpr(ctx: DomCompilerCtx, expr: Node): boolean {
+  const node = unwrapParens(expr)
+  const mayRenderNodes = (branch: Expression): boolean => isNodeCapableExpr(branch, ctx.jsxNodes, ctx.exprContext)
+  if (node.type === 'LogicalExpression' && node.operator === '&&')
+    return mayRenderNodes(node.right)
+  return node.type === 'ConditionalExpression' && (mayRenderNodes(node.consequent) || mayRenderNodes(node.alternate))
 }
 
 /** Compiles a `.map()` JSX loop into either `__eachStatic` or keyed `__loop`, reusable for both element children and fragments. */
@@ -309,7 +325,7 @@ function buildElementHtml(
 
   // A value that reads no signal is inserted once, without an effect.
   const emitInsert = (valueCode: string, marker: HydrationMarker, open: string, close: string, isStatic = false): void => {
-    const call = isStatic ? `${ctx.use('insertStatic')}(${elVar}, ${valueCode}` : `${ctx.use('insert')}(${elVar}, () => ${valueCode}`
+    const call = isStatic ? `${ctx.use('insertStatic')}(${elVar}, ${valueCode}` : `${ctx.use('insert')}(${elVar}, ${valueCode}`
     if (marker === 'none') {
       tree.ops.push(`${call}, null, null);`)
     }
@@ -374,7 +390,7 @@ function buildElementHtml(
         const renderedCode = slot.kind === 'component'
           ? compileComponentCall(ctx, slot.node, scopeRewrites)
           : compileRootJsx(ctx, slot.node, scopeRewrites)
-        emitInsert(renderedCode, marker, open, close)
+        emitInsert(asThunk(renderedCode), marker, open, close)
         continue
       }
 
@@ -405,9 +421,14 @@ function buildElementHtml(
         continue
       }
 
+      if (nodeCapable && isConditionalExpr(ctx, slot.expr)) {
+        emitInsert(compileChildValue(ctx, slot.expr, scopeRewrites), marker, open, close)
+        continue
+      }
       const exprCode = ctx.compileExpression(slot.expr, scopeRewrites)
       if (nodeCapable) {
-        emitInsert(exprCode, marker, open, close, isStaticPropExpr(slot.expr, scopeRewrites))
+        const isStatic = isStaticPropExpr(slot.expr, scopeRewrites)
+        emitInsert(isStatic ? exprCode : `() => ${exprCode}`, marker, open, close, isStatic)
       }
       else {
         const res = emitTextSlotOp(ctx, tree, elVar, domIndex, marker, open, close, exprCode, slot.expr, scopeRewrites)
@@ -458,6 +479,17 @@ function compileElementTree(ctx: DomCompilerCtx, rootEl: JSXElement, scopeRewrit
     return `${tmplName}()`
 
   return `(() => { const ${rootVar} = ${tmplName}(); ${walkStmts.join(' ')} ${tree.ops.join(' ')} return ${rootVar}; })()`
+}
+
+// The value function of a dynamic child: `&&` and `?:` go through `branch()`, which re-renders a branch on a flip of its condition, not on each change of what the condition reads (#564).
+function compileChildValue(ctx: DomCompilerCtx, expr: Node, scopeRewrites: ReadonlyMap<string, string>): string {
+  const node = unwrapParens(expr)
+  const conditional = isConditionalExpr(ctx, node)
+  if (conditional && node.type === 'LogicalExpression')
+    return `${ctx.use('branch')}(() => (${ctx.compileExpression(node.left, scopeRewrites)}), ${compileChildValue(ctx, node.right, scopeRewrites)})`
+  if (conditional && node.type === 'ConditionalExpression')
+    return `${ctx.use('branch')}(() => (${ctx.compileExpression(node.test, scopeRewrites)}), ${compileChildValue(ctx, node.consequent, scopeRewrites)}, ${compileChildValue(ctx, node.alternate, scopeRewrites)})`
+  return `() => (${ctx.compileExpression(node, scopeRewrites)})`
 }
 
 function compileFragmentChildren(ctx: DomCompilerCtx, children: readonly JSXChild[], scopeRewrites: ReadonlyMap<string, string>): string {
@@ -522,15 +554,13 @@ function compileFragmentChildren(ctx: DomCompilerCtx, children: readonly JSXChil
       const falseCode = isJsxNode(slot.alt) ? compileRootJsx(ctx, slot.alt, scopeRewrites) : ctx.compileExpression(slot.alt, scopeRewrites)
       items.push(emitFragRangeOp((p, m) => `${ctx.use('show')}(${p}, ${m}, () => ${whenCode}, ${asThunk(trueCode)}, ${asThunk(falseCode)})`, false))
     }
+    else if (marker === 'range') {
+      items.push(`${ctx.use('fragInsert')}(${compileChildValue(ctx, slot.expr, scopeRewrites)})`)
+    }
     else {
       const exprCode = ctx.compileExpression(slot.expr, scopeRewrites)
-      if (marker === 'range') {
-        items.push(`${ctx.use('fragInsert')}(() => (${exprCode}))`)
-      }
-      else {
-        const tVar = ctx.freshVar('_t')
-        items.push(`(() => { const ${tVar} = ${ctx.use('fragText')}("", true); ${formatSetTextOp(tVar, `(${exprCode})`, slot.expr, scopeRewrites, ctx.use, ctx.exprContext, ctx.loopHoist)} return ${tVar}; })()`)
-      }
+      const tVar = ctx.freshVar('_t')
+      items.push(`(() => { const ${tVar} = ${ctx.use('fragText')}("", true); ${formatSetTextOp(tVar, `(${exprCode})`, slot.expr, scopeRewrites, ctx.use, ctx.exprContext, ctx.loopHoist)} return ${tVar}; })()`)
     }
   }
   flushStatic()

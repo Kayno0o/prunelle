@@ -170,7 +170,7 @@ describe('#3631 island props script, serialization, <pru-slot>, and $hydrate edg
     const domModalBody = domModalCode.replace(/^\s*import .*\n/gm, '').replace('export default function', 'export default function')
     writeIslandChunk(modalChunk, `
       const { template: __template, effect: __effect, delegate: __delegate, skipRange: __skipRange } = globalThis.__pruRt3631;
-      const { show: __show, insert: __insert } = globalThis.__pruRt3631;
+      const { show: __show, insert: __insert, branch: __branch } = globalThis.__pruRt3631;
       const { signal } = globalThis.__pruRt3631;
       ${domModalBody}
     `)
