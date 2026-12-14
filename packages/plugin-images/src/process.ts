@@ -19,8 +19,19 @@ export interface ProcessImageOptions {
 const DEFAULT_QUALITY = 80
 const DEFAULT_MAX_PIXELS = 50_000_000
 
-/** Resizes `source` to fit `width` x `height` (never enlarging it), re-encodes it to WebP and drops its EXIF, XMP and IPTC. Throws `prunelle: ...` for bytes that are not a JPEG, PNG, GIF, WebP or AVIF, for a header claiming more than `maxPixels`, and when ImageMagick cannot read the image. */
+function checkOption(name: string, value: number | undefined, min: number, max: number, integer: boolean): void {
+  if (value === undefined)
+    return
+  if (!Number.isFinite(value) || value < min || value > max || (integer && !Number.isInteger(value)))
+    throw new Error(`prunelle: processImage option ${name} is ${value}: pass ${integer ? 'a whole number' : 'a number'} from ${min} to ${max}.`)
+}
+
+/** Resizes `source` to fit `width` x `height` (never enlarging it), re-encodes it to WebP and drops its EXIF, XMP and IPTC. Throws `prunelle: ...` for bytes that are not a JPEG, PNG, GIF, WebP or AVIF, for a header claiming more than `maxPixels`, for a `width`, `height`, `quality` or `maxPixels` that is not a whole number in range, and when ImageMagick cannot read the image. */
 export async function processImage(source: Blob | Uint8Array<ArrayBuffer>, options: ProcessImageOptions = {}): Promise<Blob> {
+  checkOption('width', options.width, 1, 65_535, true)
+  checkOption('height', options.height, 1, 65_535, true)
+  checkOption('quality', options.quality, 1, 100, true)
+  checkOption('maxPixels', options.maxPixels, 1, Number.MAX_SAFE_INTEGER, false)
   const bytes = source instanceof Blob ? new Uint8Array(await source.arrayBuffer()) : source
   const coder = sniffCoder(bytes)
   const size = coder === undefined ? undefined : readImageDimensions(bytes)

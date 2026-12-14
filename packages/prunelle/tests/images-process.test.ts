@@ -48,4 +48,14 @@ describe('processImage (#483)', () => {
     await expect(processImage(new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>']))).rejects.toThrow(/^prunelle: processImage reads JPEG, PNG, GIF, WebP and AVIF/)
     await expect(processImage(new Blob(['not an image at all']))).rejects.toThrow(/^prunelle: processImage reads JPEG/)
   })
+
+  it('refuses an option that is not a usable number, naming it', async () => {
+    const source = new Blob([await sourcePng(40, 30)])
+    await expect(processImage(source, { maxPixels: Number.NaN })).rejects.toThrow(/^prunelle: processImage option maxPixels/)
+    await expect(processImage(source, { quality: Number.NaN })).rejects.toThrow(/^prunelle: processImage option quality/)
+    await expect(processImage(source, { quality: 101 })).rejects.toThrow(/^prunelle: processImage option quality/)
+    await expect(processImage(source, { width: Number.NaN })).rejects.toThrow(/^prunelle: processImage option width/)
+    await expect(processImage(source, { width: 0 })).rejects.toThrow(/^prunelle: processImage option width/)
+    await expect(processImage(source, { height: -5 })).rejects.toThrow(/^prunelle: processImage option height/)
+  })
 })
