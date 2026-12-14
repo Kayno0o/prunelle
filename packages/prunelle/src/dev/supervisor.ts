@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path'
 import { isWebSocketUpgrade } from '../server/websocket'
 import { recordDevCrashError } from './error-log'
 import { createDevHostCheck } from './host-check'
-import { DEV_CHILD_ENV, DEV_CLIENT_IP_HEADER } from './protocol'
+import { DEV_CHILD_ENV, DEV_CLIENT_IP_HEADER, DEV_SERVER_MAX_BODY } from './protocol'
 import { buildErrorResponse, createReloadHub, makeDevReloadAssets } from './reload'
 import { createSupervisorWsBridge } from './ws-bridge'
 
@@ -36,8 +36,6 @@ const CHILD_ENTRY = join(import.meta.dir, 'child.ts')
 const STOP_GRACE_MS = 5000
 const KEPT_STDERR = 8192
 const DEFAULT_MAX_RSS_MB = 2048
-// When no CLI/API limit is set, let the child process enforce `prunelle.config.ts`'s `maxRequestBodySize` (including updates across recycles).
-const DEFAULT_SUPERVISOR_MAX_BODY = 1024 * 1024 * 1024
 
 async function drainStderr(stream: ReadableStream<Uint8Array>): Promise<string> {
   let tail = ''
@@ -191,7 +189,7 @@ export async function devSupervisor(options: DevSupervisorOptions): Promise<{ ur
     port: options.port ?? 3000,
     hostname: options.hostname ?? '127.0.0.1',
     idleTimeout: 30,
-    maxRequestBodySize: options.maxRequestBodySize ?? DEFAULT_SUPERVISOR_MAX_BODY,
+    maxRequestBodySize: DEV_SERVER_MAX_BODY,
     async fetch(request, srv) {
       const refused = checkHost(request)
       if (refused !== undefined)

@@ -12,8 +12,7 @@ import { existsSync, readdirSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { clearBuildCache } from '../build/graph'
 import { build, createBuildCache } from '../build/index'
-import { loadConfig, resolveServerConfig } from '../plugins/index'
-import { DEFAULT_MAX_REQUEST_BODY_SIZE } from '../server/http'
+import { loadConfig } from '../plugins/index'
 import { createServer } from '../server/index'
 import { DEFAULT_WS_IDLE_TIMEOUT, DEFAULT_WS_MAX_PAYLOAD_LENGTH, isWebSocketUpgrade } from '../server/websocket'
 import { createDevRuntimeErrorSink, recordDevBuildError } from './error-log'
@@ -21,7 +20,7 @@ import { createModuleStore } from './modules'
 import { createDevHostCheck } from './host-check'
 import { createHotSwaps } from './hot-islands'
 import { handleOpenEditorRequest } from './open-editor'
-import { DEV_CLIENT_IP_HEADER } from './protocol'
+import { DEV_CLIENT_IP_HEADER, DEV_SERVER_MAX_BODY } from './protocol'
 import { createRebuildQueue } from './queue'
 import { createDevTypecheck, reportTypeErrors } from './typecheck'
 import { devErrorText, devErrorView } from '../server/dev-error'
@@ -120,12 +119,11 @@ const DEV_WEBSOCKET: WebSocketHandler<WebSocketHandlers> = {
 
 function startDevHttpServer(
   options: DevServerOptions,
-  maxRequestBodySize: number,
   configPort: number | undefined,
   onFetch: (request: Request, srv: Server<WebSocketHandlers>) => Promise<Response | undefined>,
 ): { server: Server<WebSocketHandlers>, url: string } {
   const hostname = options.hostname ?? '127.0.0.1'
-  const serveOptions = { maxRequestBodySize, fetch: onFetch, websocket: DEV_WEBSOCKET }
+  const serveOptions = { maxRequestBodySize: DEV_SERVER_MAX_BODY, fetch: onFetch, websocket: DEV_WEBSOCKET }
   const server = options.unix !== undefined
     ? Bun.serve({ ...serveOptions, unix: options.unix })
     : Bun.serve({ ...serveOptions, port: options.port ?? configPort ?? 3000, hostname, idleTimeout: 30 })
@@ -309,13 +307,11 @@ export async function devServer(options: DevServerOptions): Promise<{
     console.warn(`[prunelle dev] could not attach plugin watchers: ${err instanceof Error ? err.message : String(err)}`)
   }
 
-  const runtimeCfg = resolveServerConfig(initialCfg, { maxRequestBodySize: options.maxRequestBodySize })
   const allowedOrigins = allowedOriginsOf(activeCfg)
   // Behind the supervisor's socket, the supervisor has checked the Host already.
   const checkHost = options.unix === undefined ? createDevHostCheck(options.hostname, allowedOrigins) : undefined
   const { server, url } = startDevHttpServer(
     options,
-    runtimeCfg.maxRequestBodySize ?? DEFAULT_MAX_REQUEST_BODY_SIZE,
     initialCfg.port,
     (request, srv) => handleAppFetch(request, srv, { root, unix: options.unix, checkHost, hub, reloadAssets, lastError, app: current?.app, trustedOrigins: activeCfg.trustedOrigins, trustProxy: activeCfg.trustProxy }),
   )

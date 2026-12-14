@@ -8,6 +8,9 @@ export const DEV_CLIENT_IP_HEADER = 'x-pru-dev-client-ip'
 /** The environment variable holding the app process's {@link DevChildOptions}, as JSON. */
 export const DEV_CHILD_ENV = 'PRUNELLE_DEV_CHILD'
 
+/** What Bun accepts of a body in dev: the app enforces its own caps, the global one and each action's, so a raised action cap is not cut short here. */
+export const DEV_SERVER_MAX_BODY = 1024 * 1024 * 1024
+
 export interface DevChildOptions {
   root: string
   routesDir?: string | undefined

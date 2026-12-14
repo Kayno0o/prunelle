@@ -1,5 +1,5 @@
 import { describe, expect, it, spyOn } from 'bun:test'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { build, createBuildCache } from '../src/build/index'
 import { runCli } from '../src/cli/index'
@@ -390,6 +390,42 @@ describe('#3633 prunelle dev config propagation, cleanup, shutdown race, and dyn
       await srv.stop()
     }
     expect(existsSync(join(dir, '.prunelle-dev'))).toBe(false)
+  })
+
+  it('honours an action\'s own maxBodySize and keeps the global cap on other routes (#549)', async () => {
+    const dir = makeTemp('prunelle-549-dev-action-cap-')
+    linkWorkspacePackages(dir)
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    mkdirSync(join(dir, 'src/actions'), { recursive: true })
+    writeFileSync(join(dir, 'src/actions/caps.ts'), `
+      import { action } from 'prunelle/server'
+      const schema = { '~standard': { version: 1 as const, vendor: 'test', validate(v: unknown) { return { value: v as { msg: string } } } } }
+      export const big = action(schema, input => ({ len: input.msg.length }), { maxBodySize: 100000 })
+    `)
+    writeFileSync(join(dir, 'src/routes/upload.ts'), `
+      export const csrf = false
+      export async function POST({ request }: { request: Request }) {
+        return Response.json({ bytes: (await request.text()).length })
+      }
+    `)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `
+      import { big } from '../actions/caps'
+      export default function Home() { return <form action={big} method="post"><input name="msg" aria-label="msg" /></form> }
+    `)
+    const srv = await devServer({ root: dir, port: 0, maxRequestBodySize: 256 })
+    try {
+      const manifest = JSON.parse(readFileSync(join(dir, '.prunelle-dev/b1/manifest.json'), 'utf8')) as { actions: { exportName: string, url: string }[] }
+      const url = manifest.actions.find(a => a.exportName === 'big')!.url
+      const post = (path: string, body: string, type: string) => fetch(srv.url + path, { method: 'POST', headers: { origin: srv.url, 'content-type': type }, body })
+      const ok = await post(url, JSON.stringify({ msg: 'a'.repeat(5000) }), 'application/json')
+      expect(ok.status).toBe(200)
+      expect(await ok.json()).toEqual({ ok: true, data: { len: 5000 } })
+      expect((await post('/upload', 'a'.repeat(5000), 'text/plain')).status).toBe(413)
+      expect((await post('/nowhere', 'a'.repeat(5000), 'text/plain')).status).toBe(413)
+    }
+    finally {
+      await srv.stop()
+    }
   })
 
   it('awaits in-flight rebuild and currentApp.dispose() before removing .prunelle-dev on stop()', async () => {
