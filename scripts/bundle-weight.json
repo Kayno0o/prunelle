@@ -3,7 +3,7 @@
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6988
+    "/table": 6989
   },
   "bench-app (spa)": {
     "/about": 6763,
@@ -15,92 +15,92 @@
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6988
+    "/table": 6989
   },
   "bench-app (+content)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6988
+    "/table": 6989
   },
   "bench-app (+db)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6988
+    "/table": 6989
   },
   "bench-app (+files)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6988
+    "/table": 6989
   },
   "bench-app (+i18n)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 7727
+    "/table": 7728
   },
   "bench-app (+jobs)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6988
+    "/table": 6989
   },
   "bench-app (+mcp)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6988
+    "/table": 6989
   },
   "bench-app (+openapi)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6988
+    "/table": 6989
   },
   "bench-app (+otel)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6988
+    "/table": 6989
   },
   "bench-app (+pwa)": {
     "/about": 169,
     "/": 4077,
     "/regions": 5817,
-    "/table": 7157
+    "/table": 7158
   },
   "bench-app (+search)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6988
+    "/table": 6989
   },
   "bench-app (+tailwind)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6988
+    "/table": 6989
   },
   "bench-probes": {
-    "/animate": 7460,
-    "/list": 6461,
-    "/shared": 3832
+    "/animate": 7461,
+    "/list": 6463,
+    "/shared": 3835
   },
   "examples/noticeboard": {
-    "/": 20801,
-    "/login": 12569,
-    "/notices/:id": 12569
+    "/": 20807,
+    "/login": 12571,
+    "/notices/:id": 12571
   },
   "examples/showcase": {
-    "/account": 12512,
-    "/": 24146
+    "/account": 12556,
+    "/": 24193
   },
   "docs": {
     "/accessibilite": 1508,
     "/docs/*slug": 1508,
-    "/grammars": 16925,
+    "/grammars": 16917,
     "/": 1508,
     "/legal": 1508
   }
