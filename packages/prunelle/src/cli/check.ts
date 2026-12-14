@@ -5,6 +5,7 @@ import type { ModuleAnalysis } from '../compiler/analyze'
 import type { ComplianceConfig } from '../compiler/compliance'
 import type { CheckPluginContext, CheckRoute, PrunelleConfig, PrunellePlugin } from '../plugins/index'
 import { existsSync, readFileSync } from 'node:fs'
+import type { CompilerWarning } from '../compiler/mistakes'
 import { basename, join, relative, resolve } from 'node:path'
 import { isInNodeModules, isNotSourceDir, isTsFile, relPosix, walkFiles, walkRoutes } from '../build/files'
 import { ModuleGraph } from '../build/graph'
@@ -18,7 +19,7 @@ import { findUnknownStatusPages } from '../build/status-pages'
 import { analyzeModule } from '../compiler/analyze'
 import { findCachedRoutePrivateReads } from '../compiler/cacheability'
 import { collectProjectComplianceWarnings, pluginChecksTitle, pluginSetsLang, shouldEmitWarning } from '../compiler/compliance'
-import { graphForwardedSrcWarnings } from '../compiler/compliance-forwarded-calls'
+import { gatedForwardLoads, graphForwardedSrcWarnings } from '../compiler/compliance-forwarded-calls'
 import { collectMistakes, PrunelleMistake, serverOnlyTagError } from '../compiler/mistakes'
 import { DIAGNOSTIC_PREFIX_RE, formatDiagnostic, formatLoc } from '../compiler/shared'
 import { createAppContext, loadConfig, resolvePlugins, runWithAppContext } from '../plugins/index'
@@ -133,6 +134,21 @@ function loadCheckedModule(
     ? formatDiagnostic(locOf(root, file, sources, error.start), msg.replaceAll(file, rel))
     : normalizeDiagnosticPath(root, file, msg))
   return undefined
+}
+
+// The warnings only the whole graph shows: promoted ones and a component's forwarded `src`, and the per-file warnings taken back for a component call whose component renders that URL only inside its own gate.
+function pushGraphWarnings(graph: Parameters<typeof gatedForwardLoads>[0], promoted: readonly { file: string, warning: CompilerWarning }[], unparsable: ReadonlySet<string>, root: string, sources: Map<string, string>, warnings: string[], compliance: ComplianceConfig | undefined, site: string | undefined): void {
+  for (const { file, start } of gatedForwardLoads(graph, unparsable)) {
+    for (const w of graph.analyses.get(file)?.warnings ?? []) {
+      const at = w.start === start ? warnings.indexOf(formatDiagnostic(locOf(root, file, sources, start), w.message.replaceAll(file, relPosix(root, file)), 'warning')) : -1
+      if (at !== -1)
+        warnings.splice(at, 1)
+    }
+  }
+  for (const { file, warning } of [...promoted, ...graphForwardedSrcWarnings(graph, unparsable)]) {
+    if (!isInNodeModules(file) && shouldEmitWarning(warning, compliance, site))
+      warnings.push(formatDiagnostic(locOf(root, file, sources, warning.start), warning.message.replaceAll(file, relPosix(root, file)), 'warning'))
+  }
 }
 
 function formatIslandIssue(issue: IslandIssue, root: string, sources: Map<string, string>): string {
@@ -351,10 +367,7 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
     errors.push(formatIslandIssue(issue, root, sources))
   warnings.push(...formatIslandValueWarnings(islands.valueUses, root, graph, f => sourceOf(f, sources), compliance))
   warnings.push(...formatIslandSchemaWarnings(graph, islands, f => sourceOf(f, sources), compliance))
-  for (const { file, warning } of [...islands.promotedWarnings, ...graphForwardedSrcWarnings(graph, unparsable)]) {
-    if (!isInNodeModules(file) && shouldEmitWarning(warning, compliance, site))
-      warnings.push(formatDiagnostic(locOf(root, file, sources, warning.start), warning.message.replaceAll(file, relPosix(root, file)), 'warning'))
-  }
+  pushGraphWarnings(graph, islands.promotedWarnings, unparsable, root, sources, warnings, compliance, site)
 
   // 3b. Static guardrails: non-serializable island props, route exports, route conflicts, missing paths()
   const seenRoutes = new Map<string, string>()

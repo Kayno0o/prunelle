@@ -9,6 +9,8 @@ import { jsxTagName, unwrapTsExpr } from './shared'
 export interface ForwardedSrc {
   /** Per top-level component, the props it hands straight to a `src` (`props.cover`, or a destructured `cover`). */
   components: Map<string, Set<string>>
+  /** Per top-level component, the props it hands to a `src` only inside its own `<ConsentGate>`: they wait for consent, so a call site has nothing to report. */
+  gated: Map<string, Set<string>>
   /** The `src` attributes that only pass a prop on: the call site holds the URL, not this file. */
   attrs: WeakSet<JSXAttribute>
 }
@@ -55,31 +57,37 @@ function propsIn(expr: Expression, scope: PropsScope): string[] {
   return []
 }
 
-function scanSrcAttrs(node: unknown, scope: PropsScope, found: Set<string>, attrs: WeakSet<JSXAttribute>): void {
+interface SrcScan { found: Set<string>, gated: Set<string>, attrs: WeakSet<JSXAttribute> }
+
+function scanSrcAttrs(node: unknown, scope: PropsScope, scan: SrcScan, inGate: boolean): void {
   if (node === null || typeof node !== 'object')
     return
   if (Array.isArray(node)) {
     for (const item of node)
-      scanSrcAttrs(item, scope, found, attrs)
+      scanSrcAttrs(item, scope, scan, inGate)
     return
   }
   const ast = node as Node
   if (typeof ast.type !== 'string')
     return
-  if (ast.type === 'JSXElement' && SRC_TAGS.has(jsxTagName(ast.openingElement.name))) {
-    const attr = findAttr(ast.openingElement.attributes, 'src')
+  let childGate = inGate
+  if (ast.type === 'JSXElement') {
+    const tag = jsxTagName(ast.openingElement.name)
+    const category = tag === 'ConsentGate' ? findAttr(ast.openingElement.attributes, 'category')?.value : undefined
+    childGate = inGate || (tag === 'ConsentGate' && !(category?.type === 'Literal' && category.value === 'essential'))
+    const attr = SRC_TAGS.has(tag) ? findAttr(ast.openingElement.attributes, 'src') : undefined
     const value = attr?.value
     if (attr !== undefined && value?.type === 'JSXExpressionContainer' && value.expression.type !== 'JSXEmptyExpression') {
       const props = propsIn(value.expression, scope)
       for (const prop of props)
-        found.add(prop)
+        (inGate ? scan.gated : scan.found).add(prop)
       if (props.length > 0)
-        attrs.add(attr)
+        scan.attrs.add(attr)
     }
   }
   const rec = ast as unknown as Record<string, unknown>
   for (const key of visitorKeys[ast.type] ?? [])
-    scanSrcAttrs(rec[key], scope, found, attrs)
+    scanSrcAttrs(rec[key], scope, scan, childGate)
 }
 
 // The functions a module declares at its top level, by name: `function A`, `const A = () => ...`, `export default function`.
@@ -108,14 +116,16 @@ export function collectForwardedSrc(program: Program): ForwardedSrc {
   const known = cache.get(program)
   if (known !== undefined)
     return known
-  const result: ForwardedSrc = { components: new Map(), attrs: new WeakSet() }
+  const result: ForwardedSrc = { components: new Map(), gated: new Map(), attrs: new WeakSet() }
   for (const [name, fn] of topLevelFunctions(program)) {
     const scope = propsScopeOf(fn)
-    const found = new Set<string>()
+    const scan: SrcScan = { found: new Set(), gated: new Set(), attrs: result.attrs }
     if (scope !== undefined)
-      scanSrcAttrs(fn.body, scope, found, result.attrs)
-    if (found.size > 0)
-      result.components.set(name, found)
+      scanSrcAttrs(fn.body, scope, scan, false)
+    if (scan.found.size > 0)
+      result.components.set(name, scan.found)
+    if (scan.gated.size > 0)
+      result.gated.set(name, scan.gated)
   }
   cache.set(program, result)
   return result

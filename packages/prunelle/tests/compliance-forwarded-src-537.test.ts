@@ -82,6 +82,16 @@ describe('a third-party URL given to a component that renders it as src (#537)',
     expect(check).toEqual([])
   })
 
+  it.each(['video', 'url'])('stays silent on a component that wraps its own embed in a ConsentGate, whatever its prop %s is called (#556)', async (prop) => {
+    const files = {
+      'src/components/embed.tsx': `/** @jsxImportSource prunelle */\nimport { ConsentGate } from 'prunelle'\nexport function Embed(p: { ${prop}: string }) { return <ConsentGate category="media"><iframe src={p.${prop}} title="video" /></ConsentGate> }\n`,
+      'src/routes/index.tsx': `import { Embed } from '../components/embed'\nexport const prerender = true\nexport default function Home() { return <main><Embed ${prop}="https://www.youtube.com/embed/x" /></main> }\n`,
+    }
+    const { build, check } = await reports(files)
+    expect(build).toEqual([])
+    expect(check).toEqual([])
+  })
+
   it('stays silent on the origin of the site', async () => {
     const files = { ...page(`<Card cover="https://my-site.fr/a.png" />`), 'prunelle.config.ts': 'export default { site: \'https://my-site.fr\' }\n' }
     const { build, check } = await reports(files)

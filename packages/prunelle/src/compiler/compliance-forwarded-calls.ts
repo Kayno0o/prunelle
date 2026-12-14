@@ -22,8 +22,10 @@ export interface ForwardedGraph {
   load: (file: string) => { program: Program, exportLocals: ReadonlyMap<string, string> }
 }
 
-// The props `tag` hands to a `src`, found through the import that names it or the module's own declaration.
-function forwardedPropsOf(tag: string, file: string, program: Program, imports: readonly ImportInfo[], graph: ForwardedGraph): ReadonlySet<string> | undefined {
+interface ForwardedProps { found?: ReadonlySet<string> | undefined, gated?: ReadonlySet<string> | undefined }
+
+// What `tag` hands to a `src`, found through the import that names it or the module's own declaration: the props it renders ungated, and those only inside its own gate.
+function forwardedOf(tag: string, file: string, program: Program, imports: readonly ImportInfo[], graph: ForwardedGraph): ForwardedProps {
   const [head, member] = tag.split('.') as [string, string | undefined]
   for (const imp of imports) {
     const spec = imp.specifiers.find(s => s.local === head)
@@ -32,12 +34,17 @@ function forwardedPropsOf(tag: string, file: string, program: Program, imports: 
     const imported = member === undefined ? spec.imported : spec.imported === '*' ? member : undefined
     const target = imported === undefined || imported === '*' ? undefined : graph.resolve(file, imp.source)
     if (target === undefined)
-      return undefined
+      return {}
     const exported = graph.exportTarget(target, imported!)
     const analysis = graph.load(exported.file)
-    return collectForwardedSrc(analysis.program).components.get(analysis.exportLocals.get(exported.exportName) ?? exported.exportName)
+    const name = analysis.exportLocals.get(exported.exportName) ?? exported.exportName
+    const forwarded = collectForwardedSrc(analysis.program)
+    return { found: forwarded.components.get(name), gated: forwarded.gated.get(name) }
   }
-  return member === undefined ? collectForwardedSrc(program).components.get(head) : undefined
+  if (member !== undefined)
+    return {}
+  const forwarded = collectForwardedSrc(program)
+  return { found: forwarded.components.get(head), gated: forwarded.gated.get(head) }
 }
 
 // A gate on the essential category always renders its children, so it holds nothing back.
@@ -48,8 +55,10 @@ function opensGate(element: JSXElement, tag: string, imports: readonly ImportInf
   return !(value?.type === 'Literal' && value.value === 'essential')
 }
 
+type GraphWithSources = ForwardedGraph & { analyses: ReadonlyMap<string, ModuleAnalysis>, source: (file: string) => string }
+
 /** The warnings of every app file of a loaded graph, a package under node_modules never reporting its own markup. `unparsable` lists the files that failed to parse: with one, reading a component's file could throw, and the syntax error is reported already. */
-export function graphForwardedSrcWarnings(graph: ForwardedGraph & { analyses: ReadonlyMap<string, ModuleAnalysis>, source: (file: string) => string }, unparsable: ReadonlySet<string> = new Set()): { file: string, warning: CompilerWarning }[] {
+export function graphForwardedSrcWarnings(graph: GraphWithSources, unparsable: ReadonlySet<string> = new Set()): { file: string, warning: CompilerWarning }[] {
   const out: { file: string, warning: CompilerWarning }[] = []
   if (unparsable.size > 0)
     return out
@@ -62,11 +71,29 @@ export function graphForwardedSrcWarnings(graph: ForwardedGraph & { analyses: Re
   return out
 }
 
+/** The literal `src`, `href` or `url` of component calls that the per-file check reports though the component renders it only inside its own gate: those warnings are dropped. */
+export function gatedForwardLoads(graph: GraphWithSources, unparsable: ReadonlySet<string> = new Set()): { file: string, start: number }[] {
+  const out: { file: string, start: number }[] = []
+  if (unparsable.size > 0)
+    return out
+  for (const [file, analysis] of graph.analyses) {
+    if (!analysis.hasJsx || isInNodeModules(file))
+      continue
+    forEachUngatedComponent(analysis.program, analysis.imports, (element, tag) => {
+      const { found, gated } = forwardedOf(tag, file, analysis.program, analysis.imports, graph)
+      const props = [...gated ?? []].filter(name => READ_WITHOUT_FOLLOWING.has(name) && found?.has(name) !== true)
+      for (const load of thirdPartyPropLoads(element, props))
+        out.push({ file, start: load.start })
+    })
+  }
+  return out
+}
+
 function forwardedSrcWarnings(file: string, code: string, program: Program, imports: readonly ImportInfo[], graph: ForwardedGraph): CompilerWarning[] {
   const ignores = parsePrunelleIgnores(code)
   const warnings: CompilerWarning[] = []
-  const report = (element: JSXElement, tag: string): void => {
-    const props = forwardedPropsOf(tag, file, program, imports, graph)
+  forEachUngatedComponent(program, imports, (element, tag) => {
+    const props = forwardedOf(tag, file, program, imports, graph).found
     if (props === undefined)
       return
     for (const load of thirdPartyPropLoads(element, [...props].filter(name => !READ_WITHOUT_FOLLOWING.has(name)))) {
@@ -79,7 +106,12 @@ function forwardedSrcWarnings(file: string, code: string, program: Program, impo
         message: `[rgpd/third-party-url] <${tag} ${load.attr}="${load.url}"> in ${file} loads a third-party resource without consent: ${THIRD_PARTY_FIX}.`,
       })
     }
-  }
+  })
+  return warnings
+}
+
+// Calls `each` for every component element of `program` that no `<ConsentGate>` wraps.
+function forEachUngatedComponent(program: Program, imports: readonly ImportInfo[], each: (element: JSXElement, tag: string) => void): void {
   const visit = (node: unknown, gated: boolean): void => {
     if (node === null || typeof node !== 'object')
       return
@@ -96,7 +128,7 @@ function forwardedSrcWarnings(file: string, code: string, program: Program, impo
       const tag = jsxTagName(ast.openingElement.name)
       if (isComponentTag(tag)) {
         if (!gated)
-          report(ast, tag)
+          each(ast, tag)
         childGated = gated || opensGate(ast, tag, imports)
       }
     }
@@ -105,5 +137,4 @@ function forwardedSrcWarnings(file: string, code: string, program: Program, impo
       visit(rec[key], childGated)
   }
   visit(program, false)
-  return warnings
 }

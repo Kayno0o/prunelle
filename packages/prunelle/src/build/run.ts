@@ -15,7 +15,7 @@ import type { BundleReport, IslandOrigin } from './report'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { collectProjectComplianceWarnings, pluginChecksTitle, pluginSetsLang, shouldEmitWarning } from '../compiler/compliance'
-import { graphForwardedSrcWarnings } from '../compiler/compliance-forwarded-calls'
+import { gatedForwardLoads, graphForwardedSrcWarnings } from '../compiler/compliance-forwarded-calls'
 import { formatCodeFrame, formatDiagnostic, formatLoc } from '../compiler/shared'
 import { createAppContext, loadConfig, resolvePlugins, runWithAppContext } from '../plugins/index'
 import { keepSiteConfigPlugin } from '../plugins/site-config'
@@ -192,9 +192,12 @@ function emitBuildWarnings(run: BuildRun, graph: ModuleGraph, routeFiles: readon
     const loc = formatLoc(rel, graph.source(file), warning.start)
     console.warn(formatDiagnostic(loc, warning.message.replaceAll(file, rel), 'warning'))
   }
+  const gatedLoads = new Set(gatedForwardLoads(graph).map(load => `${load.file}\0${load.start}`))
   for (const [file, analysis] of graph.analyses) {
-    for (const warning of analysis.warnings)
-      emitOne(file, warning)
+    for (const warning of analysis.warnings) {
+      if (!gatedLoads.has(`${file}\0${warning.start}`))
+        emitOne(file, warning)
+    }
   }
   for (const { file, warning } of [...promotedWarnings, ...graphForwardedSrcWarnings(graph)])
     emitOne(file, warning)
