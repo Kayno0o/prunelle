@@ -242,6 +242,13 @@ export function missingPathsProblem(analysis: ModuleAnalysis, pattern: string, i
   return undefined
 }
 
+/** A page exporting `query` in a static export, which builds every page once with no query, so the schema would never reject anything. */
+export function staticQueryProblem(analysis: ModuleAnalysis, isStatic: boolean): { offset: number, message: string } | undefined {
+  if (!isStatic || !analysis.exportedNames.includes('query'))
+    return undefined
+  return { offset: findExportOffset(analysis, 'query'), message: 'export const query is read on each request, and `prunelle build --static` builds the page once with no query: remove the export, or build without --static to serve the page.' }
+}
+
 export function assertPathUrls(urls: unknown, file: string): asserts urls is string[] {
   if (!Array.isArray(urls))
     throw new Error(`prunelle build: paths() in ${file} returned ${JSON.stringify(urls)}: return an array of URL paths such as ["/posts/a"].`)

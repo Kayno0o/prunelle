@@ -225,6 +225,16 @@ export default function Search(props: { data: { page: number, tag: string | null
     await expect(build({ root, outDir: 'dist' })).rejects.toThrow(/query in .*a\.tsx: prerender = true/)
   })
 
+  test('refuses a query export in a static export, and autoPrerender leaves such a page dynamic (#556)', async () => {
+    const root = fixture({
+      'src/schema.ts': QUERY_SCHEMA,
+      'src/routes/a.tsx': 'import { searchQuery } from \'../schema\'\nexport const query = searchQuery\nexport async function load() { return {} }\nexport default function A() { return <main><h1>A</h1></main> }\n',
+    })
+    await expect(build({ root, outDir: 'dist-static', static: true })).rejects.toThrow(/query is read on each request.*--static/s)
+    const manifest = await build({ root, outDir: 'dist-auto', autoPrerender: true })
+    expect(manifest.routes.find(r => r.path === '/a')?.prerender).toBeFalsy()
+  })
+
   test('lets a strict schema ignore the tracking parameters the route cache strips, and still refuses others (#556)', async () => {
     const root = fixture({
       'src/routes/strict.tsx': `export const query = { '~standard': { version: 1, vendor: 'test', validate: (value: unknown) => {

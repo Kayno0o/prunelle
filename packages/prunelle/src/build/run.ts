@@ -32,7 +32,7 @@ import { createPluginHost, createPublicFiles } from './plugin-host'
 import { preloadZlib } from './precompress'
 import { nodeEnvWarning, renderProblems, serverNodeEnvReads } from './render-rules'
 import { resolvePrunelleSpecifier } from './resolve'
-import { assertNoRouteConflicts, discoverRouteMatchers, fileToRoutePath, hasRouteHandlerExport, missingPathsProblem, normalizeRoutePattern, pageLayoutFiles, routeExportProblem, routeFileProblem, SPECIAL_ROUTE_FILES } from './routes'
+import { assertNoRouteConflicts, discoverRouteMatchers, fileToRoutePath, hasRouteHandlerExport, missingPathsProblem, normalizeRoutePattern, pageLayoutFiles, routeExportProblem, routeFileProblem, SPECIAL_ROUTE_FILES, staticQueryProblem } from './routes'
 import { SERVER_ENTRY_FILE, serverEntrySource } from './server-entry'
 import { findUnknownStatusPages } from './status-pages'
 
@@ -221,9 +221,10 @@ async function planCheckedIslands(root: string, routesDir: string, graph: Module
       place(file, problem.offset, problem.message)
   }
   for (const file of pageFiles) {
-    const missing = missingPathsProblem(graph.analyses.get(file)!, normalizeRoutePattern(fileToRoutePath(routesDir, file)), isStatic)
-    if (missing !== undefined)
-      place(file, missing.offset, `prunelle build: ${missing.message}`)
+    const analysis = graph.analyses.get(file)!
+    const problem = missingPathsProblem(analysis, normalizeRoutePattern(fileToRoutePath(routesDir, file)), isStatic) ?? staticQueryProblem(analysis, isStatic)
+    if (problem !== undefined)
+      place(file, problem.offset, `prunelle build: ${problem.message}`)
   }
   if (pageFiles.some(f => graph.analyses.get(f)?.cache !== undefined)) {
     const { findCachedRoutePrivateReads } = await import('../compiler/cacheability')
