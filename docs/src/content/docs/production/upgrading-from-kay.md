@@ -22,6 +22,7 @@ Run from the root of a Bun workspace, it rewrites every workspace package that d
 - **Imports & symbols**: `@kayjs/kay/server` (and kay v2 aliases like `kay/server`) become `prunelle/server`, and kay-prefixed types and bindings rename in place (`KayPlugin` → `PrunellePlugin`, `KayLocals` → `PrunelleLocals`, including `declare module` blocks). Exported or colliding names keep their old spelling as an alias. Files under `public/` (or `publicDir`) stay untouched.
 - **Browser wire names**: `data-kay-*` attributes, `<kay-island>` / `<kay-s>` tags, `/_kay/` paths, `x-kay-*` headers, `kay:navigate` / `kay:region` / `kay:consent` events, `kay_session` / `kay_consent` cookies, and `@prunellejs/ui` `@layer kui` / `.kui-sr-only` / `data-kui-fallback` / `UI_KUI_LAYER_SERVICE` names update to their `pru` / `UI_LAYER_SERVICE` spellings (`data-pru-*`, `pru-island`, `/_pru/`, `@layer pru-ui`, `.pru-sr-only`).
 - **Build & CI files**: `tsconfig.json`, `bunfig.toml`, `.gitignore` (ensuring `.prunelle-cache/` is ignored), `Dockerfile`, `Justfile`, `Makefile`, compose files, and Forgejo/Gitea/GitHub workflows update to Prunelle's package, CLI, config, and cache names. In these files `kay` becomes `prunelle` only where it runs the CLI (after `bunx`, `bun` or `npx`, or before one of its commands), so a user or a runner label named `kay` stays.
+- **Moved names**: `images`, `shareCard` and the other server-only names of `@prunellejs/images` move to an import from `@prunellejs/images/plugin`, leaving `<Picture>` and `image()` where they are.
 - **Agent instructions**: `AGENTS.md` and `CLAUDE.md` update to point coding agents at `node_modules/prunelle/llms.txt`.
 
 It also removes stale `.kay-cache` and `.kay-dev` build folders. A symbolic link is never followed, so a file outside the app is never rewritten.
@@ -34,4 +35,4 @@ Accounts are preserved automatically: the first time `sqliteAuthStore()` opens a
 
 ## What stays manual
 
-Any import Prunelle cannot serve (such as a removed export or `@kayjs/kay/dom`) is printed with its file and line, and the command exits `1`. Fix those imports, then run `prunelle check`. Until then, `prunelle build` refuses any `@kayjs/*` import and prints the Prunelle spelling so an app cannot mix both.
+Any import Prunelle cannot serve (such as a removed export or `@kayjs/kay/dom`) is printed with its file and line, and the command exits `1`. The same goes for an option `seo()` no longer reads (`redirects`, `favicon`, `fonts`, `manifest`): each is named with its line and the place to move it to. Fix those imports, then run `prunelle check`. Until then, `prunelle build` refuses any `@kayjs/*` import and prints the Prunelle spelling so an app cannot mix both.

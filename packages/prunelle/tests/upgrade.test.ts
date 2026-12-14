@@ -463,6 +463,38 @@ describe('prunelle upgrade moves a kay v2 app onto prunelle (#27)', () => {
     expect(read(kept, 'prunelle.config.ts')).toContain(`const swaps = regions()`)
   })
 
+  it('moves the @prunellejs/images names 0.12 put in /plugin, and names the seo options it moved out of seo() (#554)', () => {
+    const dir = appWith({
+      'package.json': `${JSON.stringify({ name: 'app', dependencies: { '@kayjs/kay': '^2.0.0', '@kayjs/images': '^2.0.0', '@kayjs/seo': '^2.0.0' } })}\n`,
+      'kay.config.ts': lines(
+        `import { images } from '@kayjs/images'`,
+        `import { seo } from '@kayjs/seo'`,
+        `export default defineConfig({`,
+        `  plugins: [`,
+        `    images(),`,
+        `    seo({ name: 'App', favicon: '/a.svg', redirects: {} }),`,
+        `  ],`,
+        `})`,
+      ),
+      'src/card.tsx': lines(
+        `import { Picture, shareCard as card, type ImageAsset, type ShareCardInput } from '@kayjs/images'`,
+        `export const x = card`,
+      ),
+      'src/types.ts': `import type { ImagesPluginOptions } from '@kayjs/images'\n`,
+    })
+    expect(upgradeProject(dir).manual).toEqual([
+      'prunelle.config.ts:6: seo({ favicon }) is no longer read: move it to defineConfig({ favicon }).',
+      'prunelle.config.ts:6: seo({ redirects }) is no longer read: move it to defineConfig({ redirects }).',
+    ])
+    expect(read(dir, 'prunelle.config.ts')).toContain(`import { images } from '@prunellejs/images/plugin'\n`)
+    expect(read(dir, 'src/card.tsx')).toBe(lines(
+      `import { Picture, type ImageAsset } from '@prunellejs/images'`,
+      `import { shareCard as card, type ShareCardInput } from '@prunellejs/images/plugin'`,
+      `export const x = card`,
+    ))
+    expect(read(dir, 'src/types.ts')).toBe(`import type { ImagesPluginOptions } from '@prunellejs/images/plugin'\n`)
+  })
+
   it('leaves kay names alone in an app already on prunelle, where they name kay v1 or a sentence about the rename', () => {
     const files = {
       'package.json': `${JSON.stringify({ name: 'blog', scripts: { bench: 'cd bench && bunx kay build' }, dependencies: { 'prunelle': `^${pkg.version}`, 'kay': 'npm:@kaynooo/kayjs@~1.51.0' } })}\n`,

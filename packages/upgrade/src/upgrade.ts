@@ -3,6 +3,7 @@
 import type { Dirent } from 'node:fs'
 import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
+import { checkSeoMovedOptions, moveImagesPluginImports } from './moved'
 import { dropRegionsPlugin, renameKayNames } from './names'
 import { PRUNELLE_VERSION, prunelleEntry } from './prunelle'
 import { parseTsx, walk } from './syntax'
@@ -163,6 +164,15 @@ function upgradeDir(root: string, inheritedAliases?: ReadonlyMap<string, string>
     if (file === 'prunelle.config.ts') {
       try {
         next = dropRegionsPlugin(file, next, manual)
+      }
+      catch (err) {
+        manual.push(formatParseManual(file, err, 'fix the syntax error and re-run prunelle upgrade'))
+      }
+    }
+    if (SOURCE_FILE_RE.test(file)) {
+      try {
+        next = moveImagesPluginImports(file, next)
+        checkSeoMovedOptions(file, next, manual)
       }
       catch (err) {
         manual.push(formatParseManual(file, err, 'fix the syntax error and re-run prunelle upgrade'))
