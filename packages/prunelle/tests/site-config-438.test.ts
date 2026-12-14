@@ -111,6 +111,14 @@ describe('redirects, favicon and fonts are core config keys (#438)', () => {
       expect(err).toContain(part)
   })
 
+  it('refuses a redirect cycle of three, reports it once and leaves a chain that ends alone (#556)', async () => {
+    const dir = configApp(`{ redirects: { '/a': '/b', '/b': '/c', '/c': '/a', '/x': '/a', '/y': '/new' } }`)
+    const err = await testApp({ root: dir }).then(() => '', (e: Error) => e.message)
+    expect(err).toContain('"/a", "/b" and "/c" redirect to each other')
+    expect(err.split('redirect to each other')).toHaveLength(2)
+    expect(err).not.toContain('"/y"')
+  })
+
   it('adds no plugin and no _redirects when the config sets none of the three keys', async () => {
     const dir = configApp('{}')
     await build({ root: dir, static: true, minify: false })

@@ -4,7 +4,13 @@ import type { RequestContext } from '../server/index'
 import type { FinalizeBuildContext, ServerPluginAPI } from './types'
 import type { ActiveI18nConfig } from './services'
 
-type RedirectStatus = 301 | 302 | 307 | 308
+const REDIRECT_STATUSES = [301, 302, 307, 308] as const
+
+type RedirectStatus = typeof REDIRECT_STATUSES[number]
+
+const isRedirectStatus = (status: number): status is RedirectStatus => (REDIRECT_STATUSES as readonly number[]).includes(status)
+
+const listOf = (items: readonly string[], last = 'and'): string => items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} ${last} ${items.at(-1)}`
 
 export type RedirectTarget = string | { to: string, status?: RedirectStatus | undefined }
 
@@ -53,29 +59,44 @@ function withQuery(to: string, search: string): string {
   return hash === -1 ? joined : `${joined}${to.slice(hash)}`
 }
 
-const REDIRECT_STATUSES = [301, 302, 307, 308]
 const pathOnly = (value: string): string => normalizePathname(value.split(/[?#]/)[0] ?? '')
 
-/** The problems of a config's `redirects`: a source without a leading slash, an empty target, a status the server does not take, a redirect to itself and two that send each other round. */
+// The path that `from` leads back to by following `targets`, or undefined when the chain ends.
+function cycleFrom(from: string, targets: ReadonlyMap<string, string>): string[] | undefined {
+  const chain = [from]
+  for (let next = targets.get(from); next !== undefined; next = targets.get(next)) {
+    const at = chain.indexOf(next)
+    if (at !== -1)
+      return chain.slice(at)
+    chain.push(next)
+  }
+  return undefined
+}
+
+/** The problems of a config's `redirects`: a source without a leading slash, an empty target, a status the server does not take, a redirect to itself and a chain that sends back to where it began, however long. */
 export function redirectProblems(redirects: Record<string, RedirectTarget>): string[] {
   const problems: string[] = []
   const targets = new Map<string, string>()
   for (const [from, target] of Object.entries(redirects)) {
-    const { to, status } = typeof target === 'string' ? { to: target, status: 301 } : { to: target.to, status: target.status ?? 301 }
+    const { to, status } = parts(target)
     if (!from.startsWith('/'))
       problems.push(`redirects "${from}" does not start with "/", so it never matches: write "/${from}"`)
     if (typeof to !== 'string' || to === '')
       problems.push(`redirects "${from}" has an empty target: give the path or URL it goes to`)
     else if (to.startsWith('/') && !to.startsWith('//'))
       targets.set(pathOnly(from), pathOnly(to))
-    if (!REDIRECT_STATUSES.includes(status))
-      problems.push(`redirects "${from}" has status ${status}: use 301, 302, 307 or 308`)
+    if (!isRedirectStatus(status))
+      problems.push(`redirects "${from}" has status ${status}: use ${listOf(REDIRECT_STATUSES.map(String), 'or')}`)
   }
-  for (const [from, to] of targets) {
-    if (from === to)
-      problems.push(`redirects "${from}" redirects to itself and would answer forever: remove it or point it elsewhere`)
-    else if (from < to && targets.get(to) === from)
-      problems.push(`redirects "${from}" and "${to}" redirect to each other and would answer forever: remove one`)
+  const reported = new Set<string>()
+  for (const from of targets.keys()) {
+    const cycle = cycleFrom(from, targets)
+    if (cycle === undefined || reported.has(cycle.toSorted().join('\0')))
+      continue
+    reported.add(cycle.toSorted().join('\0'))
+    problems.push(cycle.length === 1
+      ? `redirects "${cycle[0]}" redirects to itself and would answer forever: remove it or point it elsewhere`
+      : `redirects ${listOf(cycle.map(path => `"${path}"`))} redirect to each other and would answer forever: remove one`)
   }
   return problems
 }
