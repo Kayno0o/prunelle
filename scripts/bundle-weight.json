@@ -3,104 +3,104 @@
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6988
+    "/table": 6989
   },
   "bench-app (spa)": {
-    "/about": 6764,
-    "/": 9970,
-    "/regions": 10647,
-    "/table": 12997
+    "/about": 6763,
+    "/": 9967,
+    "/regions": 10644,
+    "/table": 12993
   },
   "bench-app (+analytics)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6988
+    "/table": 6989
   },
   "bench-app (+content)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6988
+    "/table": 6989
   },
   "bench-app (+db)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6988
+    "/table": 6989
   },
   "bench-app (+files)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6988
+    "/table": 6989
   },
   "bench-app (+i18n)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 7727
+    "/table": 7728
   },
   "bench-app (+jobs)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6988
+    "/table": 6989
   },
   "bench-app (+mcp)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6988
+    "/table": 6989
   },
   "bench-app (+openapi)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6988
+    "/table": 6989
   },
   "bench-app (+otel)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6988
+    "/table": 6989
   },
   "bench-app (+pwa)": {
     "/about": 169,
     "/": 4077,
     "/regions": 5817,
-    "/table": 7157
+    "/table": 7158
   },
   "bench-app (+search)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6988
+    "/table": 6989
   },
   "bench-app (+tailwind)": {
     "/about": 0,
     "/": 3908,
     "/regions": 5648,
-    "/table": 6988
+    "/table": 6989
   },
   "bench-probes": {
-    "/animate": 7462,
+    "/animate": 7461,
     "/list": 6462,
     "/shared": 3833
   },
   "examples/noticeboard": {
-    "/": 20803,
-    "/login": 12570,
-    "/notices/:id": 12570
+    "/": 20801,
+    "/login": 12569,
+    "/notices/:id": 12569
   },
   "examples/showcase": {
-    "/account": 12479,
-    "/": 24098
+    "/account": 12510,
+    "/": 24137
   },
   "docs": {
     "/accessibilite": 1508,
     "/docs/*slug": 1508,
-    "/grammars": 16879,
+    "/grammars": 16881,
     "/": 1508,
     "/legal": 1508
   }
