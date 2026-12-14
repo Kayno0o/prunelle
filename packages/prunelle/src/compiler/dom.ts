@@ -476,15 +476,16 @@ function compileElementTree(ctx: DomCompilerCtx, rootEl: JSXElement, scopeRewrit
   return `(() => { const ${rootVar} = ${tmplName}(); ${walkStmts.join(' ')} ${tree.ops.join(' ')} return ${rootVar}; })()`
 }
 
-// The value function of a dynamic child: `&&` and `?:` go through `branch()`, which re-renders a branch on a flip of its condition, not on each change of what the condition reads (#564).
+// The value function of a dynamic child: `&&` and `?:` go through `branch()`, which re-renders a branch on a flip of its condition, not on each change of what the condition reads (#564), and `||` and `??` through `fallback()`, which also runs the left side once (#568).
 function compileChildValue(ctx: DomCompilerCtx, expr: Node, scopeRewrites: ReadonlyMap<string, string>): string {
   const node = unwrapParens(expr)
   const conditional = isConditionalExpr(ctx, node)
   if (conditional && node.type === 'LogicalExpression') {
-    const left = ctx.compileExpression(node.left, scopeRewrites)
-    // `a || b` and `a ?? b` render `a` itself while it holds, read again so it stays reactive.
-    const held = node.operator === '&&' ? '' : `${node.operator === '??' ? ' != null' : ''}, () => (${left})`
-    return `${ctx.use('branch')}(() => (${left})${held}, ${compileChildValue(ctx, node.right, scopeRewrites)})`
+    const left = `() => (${ctx.compileExpression(node.left, scopeRewrites)})`
+    const right = compileChildValue(ctx, node.right, scopeRewrites)
+    return node.operator === '&&'
+      ? `${ctx.use('branch')}(${left}, ${right})`
+      : `${ctx.use('fallback')}(${left}, ${right}, ${node.operator === '??'})`
   }
   if (conditional && node.type === 'ConditionalExpression')
     return `${ctx.use('branch')}(() => (${ctx.compileExpression(node.test, scopeRewrites)}), ${compileChildValue(ctx, node.consequent, scopeRewrites)}, ${compileChildValue(ctx, node.alternate, scopeRewrites)})`

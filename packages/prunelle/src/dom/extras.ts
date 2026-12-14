@@ -409,6 +409,13 @@ export function branch(test: () => unknown, yes: () => unknown, no?: () => unkno
   }
 }
 
+// The value of `{a || b}` and `{a ?? b}`: `a` runs once per change of what it reads and renders while it holds, and `b` re-renders only when `a` stops holding, not on each change of it (#568).
+export function fallback(left: () => unknown, right: () => unknown, nullish: boolean): () => unknown {
+  const value = computed(left)
+  const holds = computed(() => (nullish ? value.value != null : Boolean(value.value)))
+  return () => (holds.value ? value.value : right())
+}
+
 // A child the compiler proved reads no signal (a hoisted loop key, a plain const): rendered once, with no effect to allocate or dispose.
 export function insertStatic(parent: Node, value: unknown, marker: Node | null = null, startMarker?: Node | null): void {
   inserter(parent, () => value, marker, startMarker)()

@@ -153,6 +153,19 @@ describe('#564 conditional children keep their DOM while the condition holds', (
     expect(g.__conditionRuns).toBe(1)
   })
 
+  for (const operator of ['||', '??']) {
+    test(`the left side of ${operator} runs once per change of what it reads (#568)`, () => {
+      const g = globalThis as { __conditionRuns?: number }
+      const { form, host } = render(`counted(form) ${operator} field(form)`, false, { on: operator === '||' ? 1 : 0 } as unknown as Partial<Form>)
+      g.__conditionRuns = 0
+      form.value = { ...form.value, name: 'b' }
+      expect(g.__conditionRuns).toBe(1)
+      expect(host.textContent).toBe(`${operator === '||' ? 1 : 0}after`)
+      form.value = { ...form.value, on: (operator === '||' ? 0 : null) as unknown as boolean }
+      expect(host.querySelector<HTMLInputElement>('input.field')!.value).toBe('b')
+    })
+  }
+
   test('?? renders a falsy left side that is not nullish, as JavaScript does', () => {
     const { host } = render('form.value.count ?? field(form)', false, { count: 0 })
     expect(host.textContent).toBe('0after')
