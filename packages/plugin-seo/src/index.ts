@@ -120,6 +120,30 @@ function resolveOgLocale(
   return reqLocale !== undefined ? toOgLocale(reqLocale) : undefined
 }
 
+function addOgLocales(head: DocumentHeadContext, ctx: RequestContext, options: SeoPluginOptions, i18nCfg: ActiveI18nConfig | undefined): void {
+  const reqLocale = 'locale' in ctx.locals && typeof ctx.locals.locale === 'string' ? ctx.locals.locale : undefined
+  // i18n sets `head.lang` to the page's own `export const lang`, which differs from the request's locale for a single-language page.
+  const ownLang = i18nCfg !== undefined && head.lang !== undefined && head.lang !== (reqLocale ?? i18nCfg.defaultLocale) ? head.lang : undefined
+  const ogLocale = resolveOgLocale(options.locale, ownLang ?? reqLocale, i18nCfg)
+  if (ogLocale !== undefined && !head.headHtml.includes('property="og:locale"'))
+    head.add(`<meta property="og:locale" content="${escAttr(ogLocale)}">`)
+  if (i18nCfg === undefined || ownLang !== undefined || i18nCfg.locales.length < 2 || head.headHtml.includes('property="og:locale:alternate"'))
+    return
+  const currentLoc = reqLocale ?? i18nCfg.defaultLocale
+  const emitted = new Set<string>()
+  if (ogLocale !== undefined)
+    emitted.add(ogLocale)
+  for (const loc of i18nCfg.locales) {
+    if (loc === currentLoc)
+      continue
+    const altOg = resolveOgLocale(options.locale, loc, i18nCfg)
+    if (altOg !== undefined && !emitted.has(altOg)) {
+      emitted.add(altOg)
+      head.add(`<meta property="og:locale:alternate" content="${escAttr(altOg)}">`)
+    }
+  }
+}
+
 function applySeoHead(
   head: DocumentHeadContext,
   ctx: RequestContext,
@@ -141,25 +165,7 @@ function applySeoHead(
     }
   }
 
-  const reqLocale = 'locale' in ctx.locals && typeof ctx.locals.locale === 'string' ? ctx.locals.locale : undefined
-  const ogLocale = resolveOgLocale(options.locale, reqLocale, i18nCfg)
-  if (ogLocale !== undefined && !head.headHtml.includes('property="og:locale"'))
-    head.add(`<meta property="og:locale" content="${escAttr(ogLocale)}">`)
-  if (i18nCfg !== undefined && i18nCfg.locales.length > 1 && !head.headHtml.includes('property="og:locale:alternate"')) {
-    const currentLoc = reqLocale ?? i18nCfg.defaultLocale
-    const emitted = new Set<string>()
-    if (ogLocale !== undefined)
-      emitted.add(ogLocale)
-    for (const loc of i18nCfg.locales) {
-      if (loc === currentLoc)
-        continue
-      const altOg = resolveOgLocale(options.locale, loc, i18nCfg)
-      if (altOg !== undefined && !emitted.has(altOg)) {
-        emitted.add(altOg)
-        head.add(`<meta property="og:locale:alternate" content="${escAttr(altOg)}">`)
-      }
-    }
-  }
+  addOgLocales(head, ctx, options, i18nCfg)
 
   const fallbackDesc = resolveFallbackDescription(options.description, ctx, i18nCfg)
   if (fallbackDesc && !head.headHtml.includes('name="description"')) {

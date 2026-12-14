@@ -148,6 +148,37 @@ describe('@prunellejs/seo issue #388', () => {
         await appMono.app.dispose?.()
       }
     })
+
+    it('takes og:locale of a single-language page from its own `lang`, with no alternate (#553)', async () => {
+      const dir = makeTemp('prunelle-seo-553-')
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      for (const [file, lang] of [['salut', 'fr'], ['hola', 'es']]) {
+        writeFileSync(join(dir, `src/routes/${file}.tsx`), `
+          import { Head } from 'prunelle'
+          export const lang = '${lang}'
+          export default function Page() {
+            return <><Head><title>Page</title></Head><h1>Page</h1></>
+          }
+        `)
+      }
+      const app = await testApp({
+        root: dir,
+        site: 'https://example.test',
+        plugins: [i18n({ locales: ['en', 'fr'], defaultLocale: 'en', detectLocale: false }), seo({ name: 'Demo' })],
+      })
+      try {
+        const salut = await (await app.get('/salut')).text()
+        expect(salut).toContain('<html lang="fr"')
+        expect(salut).toContain('<meta property="og:locale" content="fr_FR">')
+        expect(salut).not.toContain('og:locale:alternate')
+        const hola = await (await app.get('/hola')).text()
+        expect(hola).toContain('<meta property="og:locale" content="es_ES">')
+        expect(hola).not.toContain('og:locale:alternate')
+      }
+      finally {
+        await app.app.dispose?.()
+      }
+    })
   })
 
   describe('2. sitemap hreflang="x-default" and async/static extraUrls', () => {

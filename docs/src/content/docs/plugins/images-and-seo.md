@@ -104,7 +104,7 @@ seo({
 })
 ```
 
-The canonical link is the page's path on `site`. A list page past the first keeps its number (`/blog?page=2`), so each page of a paginated list is indexed on its own; every other query parameter, such as `utm_source`, is left out. When `@prunellejs/i18n` is active, `og:locale` and `og:locale:alternate` are emitted per request (mapping BCP 47 tags to `ll_CC`, with optional `locale` overrides as a string or `Record<locale, string>`), and `/sitemap.xml` includes `hreflang="x-default"` alongside every locale alternate. `extraUrls` accepts a static array or a synchronous/async function. Past 50,000 URLs, `/sitemap.xml` becomes a sitemap index over `sitemap-1.xml`, `sitemap-2.xml` and so on, 50,000 URLs each, the most one file may hold.
+The canonical link is the page's path on `site`. A list page past the first keeps its number (`/blog?page=2`), so each page of a paginated list is indexed on its own; every other query parameter, such as `utm_source`, is left out. When `@prunellejs/i18n` is active, `og:locale` and `og:locale:alternate` are emitted per request (mapping BCP 47 tags to `ll_CC`, with optional `locale` overrides as a string or `Record<locale, string>`; a page that sets `export const lang` takes `og:locale` from that language and has no alternate), and `/sitemap.xml` includes `hreflang="x-default"` alongside every locale alternate. `extraUrls` accepts a static array or a synchronous/async function. Past 50,000 URLs, `/sitemap.xml` becomes a sitemap index over `sitemap-1.xml`, `sitemap-2.xml` and so on, 50,000 URLs each, the most one file may hold.
 
 ### Redirects, favicons & self-hosted fonts (`prunelle.config.ts`)
 
