@@ -357,13 +357,6 @@ export function createRequestHandler(deps: RequestHandlerDeps) {
         if (rewrittenAction !== undefined)
           return await dispatchAction(rewrittenAction, request, url, effectivePath, remoteIp, bodyLimited, requestId, { ctx, cookieStore })
       }
-      // No action targets this request, so a cap an action raised past the global one does not apply: refuse before any middleware reads the body.
-      if (!bodyLimited && request.body !== null) {
-        const checked = await checkBodyLimit(request, false, cookieStore, requestId)
-        if (checked instanceof Response)
-          return checked
-        ctx.request = checked
-      }
       const { scopedPath: effectiveScopedPath, staticPath: effectiveStaticPath } = effective
 
       const method = request.method.toUpperCase()
@@ -390,7 +383,20 @@ export function createRequestHandler(deps: RequestHandlerDeps) {
         if (!originCheck.ok)
           return refuseCrossSite(request, originCheck, cookieStore, requestId)
       }
+      // No action targets this request, so a cap an action raised past the global one does not apply: a request no handler checks is refused before a middleware reads it.
+      const holdToGlobalCap = async (): Promise<Response | undefined> => {
+        if (bodyLimited || request.body === null)
+          return undefined
+        const checked = await checkBodyLimit(request, false, cookieStore, requestId)
+        if (checked instanceof Response)
+          return checked
+        ctx.request = checked
+        return undefined
+      }
       if (matched === undefined) {
+        const oversized = await holdToGlobalCap()
+        if (oversized !== undefined)
+          return oversized
         if (pluginMatch !== undefined)
           return await pluginMethodNotAllowed(request, ctx, cookieStore, pluginMatch, effectiveScopedPath, scopedPath, requestId, timing)
         return renderNotFound(cookieStore, ctx.url, request, ctx, effective, scopedPath, timing)
@@ -405,6 +411,11 @@ export function createRequestHandler(deps: RequestHandlerDeps) {
         if (checked instanceof Response)
           return checked
         ctx.request = checked
+      }
+      else {
+        const oversized = await holdToGlobalCap()
+        if (oversized !== undefined)
+          return oversized
       }
       noteRoute(request, route.entry.path)
       return await serveCompiledRoute(ctx, cookieStore, route, method, effectiveScopedPath, scopedPath, staticPath, setIdleTimeout, requestId, timing)
