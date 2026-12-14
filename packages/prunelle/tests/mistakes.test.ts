@@ -110,19 +110,6 @@ describe('prunelle refuses mistakes carried over from other frameworks', () => {
     expect(warningsOf('<select aria-label="x" onChange={fn} />')).toEqual([])
   })
 
-  test('a component called as a function with a signal read in its arguments warns, since it rebuilds its DOM on each change (#564)', () => {
-    const warningsOf = (jsx: string): string[] => analyzeModule('Page.tsx', `function Field(p) { return <input aria-label="Name" value={p.value} /> }\nexport default function Page({ form, name }) { return ${jsx} }`).warnings.map(w => w.message)
-    const rebuilds = 'prunelle compiler: Field({...}) called as a function in Page.tsx runs again, and rebuilds its DOM and the focus in it, each time a signal its arguments read changes; write <Field ... /> so its props update without rebuilding it.'
-    expect(warningsOf('<div>{Field({ value: name.value })}</div>')).toEqual([rebuilds])
-    expect(warningsOf('<>{form.value.on && Field({ value: form.value.name })}</>')).toEqual([rebuilds])
-    expect(warningsOf('<div>{form.value.on ? null : Field({ value: name.value })}</div>')).toEqual([rebuilds])
-    expect(warningsOf('<div>{Field({ value: name.value }) ?? \'none\'}</div>')).toEqual([rebuilds])
-    expect(warningsOf('<div>{Field({ value: form.name })}</div>')).toEqual([])
-    expect(warningsOf('<div>{form.value.on && Field({ form })}</div>')).toEqual([])
-    expect(warningsOf('<div>{Field({ value: () => name.value })}</div>')).toEqual([])
-    expect(warningsOf('<div>{field({ value: name.value })}</div>')).toEqual([])
-  })
-
   test('a browser global read while a component renders or its module loads warns, since the server has none (#3657)', () => {
     const warningsOf = (source: string): string[] => analyzeModule('Page.tsx', `import { effect, onMount } from 'prunelle'\n${source}`).warnings.map(w => w.message)
     const read = (name: string, when: string): string => `prunelle compiler: \`${name}\` read ${when} in Page.tsx: the server has no \`${name}\`, so it throws; read it in onMount() or an event handler, or check \`typeof ${name} !== 'undefined'\` first.`

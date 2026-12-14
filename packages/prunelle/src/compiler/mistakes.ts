@@ -1,6 +1,6 @@
 // Refuses JSX that compiles but does the wrong thing, mostly habits from React, Solid and Astro, with an error naming the fix.
 
-import type { JSXAttribute, JSXAttributeItem, JSXChild, JSXElement, Node } from 'oxc-parser'
+import type { JSXAttribute, JSXAttributeItem, JSXElement, Node } from 'oxc-parser'
 import type { ComplianceRule } from './compliance'
 import type { ServerOnlyInIsland } from './interactivity'
 import { URL_ATTRS } from '../attrs'
@@ -396,42 +396,6 @@ function checkFocusAndChange(tag: string, attributes: readonly JSXAttributeItem[
   const isTextField = tag === 'textarea' || (tag === 'input' && (type === undefined || (type?.type === 'Literal' && typeof type.value === 'string' && TEXT_INPUT_TYPES.has(type.value))))
   if (isTextField)
     warnings.push({ message: `prunelle compiler: onChange on <${tag}> in ${filename} fires when the field loses focus, not per keystroke; write onInput={...} for every keystroke.`, start: onChange.start })
-}
-
-// A signal read in a component's arguments, outside a function: `Field({ value: name.value })`.
-function readsSignalEagerly(arg: Node): boolean {
-  let found = false
-  walk(arg, (node): boolean | void => {
-    if (found || node.type === 'ArrowFunctionExpression' || node.type === 'FunctionExpression')
-      return false
-    if (node.type === 'MemberExpression' && !node.computed && node.property.type === 'Identifier' && node.property.name === 'value')
-      found = true
-  })
-  return found
-}
-
-function checkComponentCall(expr: Node, filename: string, warnings: CompilerWarning[]): void {
-  const node = unwrapTsExpr(unwrapParens(expr))
-  if (node.type === 'LogicalExpression') {
-    checkComponentCall(node.left, filename, warnings)
-    checkComponentCall(node.right, filename, warnings)
-  }
-  else if (node.type === 'ConditionalExpression') {
-    checkComponentCall(node.consequent, filename, warnings)
-    checkComponentCall(node.alternate, filename, warnings)
-  }
-  else if (node.type === 'CallExpression' && node.callee.type === 'Identifier' && isComponentTag(node.callee.name) && node.arguments.some(readsSignalEagerly)) {
-    const name = node.callee.name
-    warnings.push({ message: `prunelle compiler: ${name}({...}) called as a function in ${filename} runs again, and rebuilds its DOM and the focus in it, each time a signal its arguments read changes; write <${name} ... /> so its props update without rebuilding it.`, start: node.start })
-  }
-}
-
-/** Warns on a child that calls a component as a function with a signal read in its arguments (#564): the one conditional child prunelle cannot keep. */
-export function checkComponentCalls(children: readonly JSXChild[], filename: string, warnings: CompilerWarning[]): void {
-  for (const child of children) {
-    if (child.type === 'JSXExpressionContainer' && child.expression.type !== 'JSXEmptyExpression')
-      checkComponentCall(child.expression, filename, warnings)
-  }
 }
 
 /** Throws when a JSX element would compile into something other than what its author meant, and adds to `warnings` what may be meant but usually is not. */

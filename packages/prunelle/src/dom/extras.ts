@@ -398,8 +398,15 @@ export function insert(parent: Node, value: () => unknown, marker: Node | null =
 
 // The value of a conditional child whose branches are not JSX (`cond && helper()`): its insert re-runs when the condition turns truthy or falsy, not on every change of it, so the DOM a branch built and the focus in it stay (#564). Without `no`, it is `&&` and renders the falsy condition itself.
 export function branch(test: () => unknown, yes: () => unknown, no?: () => unknown): () => unknown {
-  const truthy = computed(() => !!test())
-  return () => truthy.value ? yes() : no ? no() : test()
+  // Holds `true` while the condition is truthy, else its falsy value, which `&&` renders as it is.
+  const held = computed(() => {
+    const value = test()
+    return value ? true : value
+  })
+  return () => {
+    const value = held.value
+    return value === true ? yes() : no ? no() : value
+  }
 }
 
 // A child the compiler proved reads no signal (a hoisted loop key, a plain const): rendered once, with no effect to allocate or dispose.
