@@ -815,7 +815,7 @@
     "defineConfig": "value: (config: PrunelleConfig) => PrunelleConfig",
     "definePlugin": "value: (plugin: PrunellePlugin) => PrunellePlugin",
     "distLocator": "value: (options: { clientDir: string; assetPrefix: string; publicDirs: readonly string[]; }) => Locate",
-    "DocumentHeadContext": "interface { readonly status: number; lang: string; readonly htmlAttrs: Record<string, string>; title: string | undefined; readonly headHtml: string; add: (html: string) => void }",
+    "DocumentHeadContext": "interface { readonly status: number; lang: string; routeLang?: string | undefined; readonly htmlAttrs: Record<string, string>; title: string | undefined; readonly headHtml: string; add: (html: string) => void }",
     "draftAccessibilityStatement": "value: (options: AccessibilityDeclarationOptions) => AccessibilityDeclarationResult",
     "FinalizeBuildContext": "interface { readonly root: string; readonly outDir: string; readonly prerenderDir?: string | undefined; readonly assetPrefix: string; readonly site?: string | undefined; readonly minify: boolean; readonly isStatic: boolean; readonly dev: boolean; readonly routes: ReadonlyArray<RouteManifestEntry>; readonly publicFiles: ReadonlyArray<string>; readonly assets?: ReadonlyArray<string> | undefined; emitAsset: (relPath: string, content: Uint8Array | string) => string; emitPublic: (relPath: string, content: Uint8Array | string) => string; provide: <T>(key: ServiceKey<T>, value: T) => void; inject: <T>(key: ServiceKey<T>) => T | undefined; setData: (data: Record<string, unknown>) => void }",
     "FirstLoad": "interface { html: number; css: number; js: number; fonts: number; images: number; other: number; total: number; cached: number; files: number; external: number }",

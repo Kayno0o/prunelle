@@ -264,6 +264,8 @@ export interface DocumentHeadContext {
   readonly status: number
   /** Current document `lang` attribute (mutating sets `<html lang="...">`). */
   lang: string
+  /** The language the route exports as `lang`, set by `@prunellejs/i18n` for a single-language page and left out for a translated one. */
+  routeLang?: string | undefined
   /** Extra attributes emitted on `<html>`. */
   readonly htmlAttrs: Record<string, string>
   /** Inner HTML of the page's `<title>` tag (if rendered via `<Head><title>...</title></Head>`), or `undefined`. */

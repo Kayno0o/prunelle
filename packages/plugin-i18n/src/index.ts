@@ -562,6 +562,7 @@ export function i18n(options: I18nOptions): PrunellePlugin {
       const routeLang = strippedPath !== undefined ? matchRouteLang(state.routeLangIndex, strippedPath, ctx.params ?? {}) : undefined
       if (routeLang !== undefined) {
         head.lang = routeLang
+        head.routeLang = routeLang
         if (isRtl(routeLang))
           head.htmlAttrs.dir = 'rtl'
         return

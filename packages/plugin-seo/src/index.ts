@@ -122,8 +122,8 @@ function resolveOgLocale(
 
 function addOgLocales(head: DocumentHeadContext, ctx: RequestContext, options: SeoPluginOptions, i18nCfg: ActiveI18nConfig | undefined): void {
   const reqLocale = 'locale' in ctx.locals && typeof ctx.locals.locale === 'string' ? ctx.locals.locale : undefined
-  // i18n sets `head.lang` to the page's own `export const lang`, which differs from the request's locale for a single-language page.
-  const ownLang = i18nCfg !== undefined && head.lang !== undefined && head.lang !== (reqLocale ?? i18nCfg.defaultLocale) ? head.lang : undefined
+  // i18n sets `routeLang` to the page's own `export const lang`: that language, not the request's locale, is the page's.
+  const ownLang = i18nCfg !== undefined ? head.routeLang : undefined
   const ogLocale = resolveOgLocale(options.locale, ownLang ?? reqLocale, i18nCfg)
   if (ogLocale !== undefined && !head.headHtml.includes('property="og:locale"'))
     head.add(`<meta property="og:locale" content="${escAttr(ogLocale)}">`)

@@ -179,6 +179,36 @@ describe('@prunellejs/seo issue #388', () => {
         await app.app.dispose?.()
       }
     })
+
+    for (const [title, path, lang, locale] of [
+      ['at the default locale', '/hello', 'en', 'en_US'],
+      ['under its own locale prefix', '/fr/salut', 'fr', 'fr_FR'],
+    ] as const) {
+      it(`gives a page with \`export const lang = '${lang}'\` no alternate, ${title} (#553)`, async () => {
+        const dir = makeTemp('prunelle-seo-553-edges-')
+        mkdirSync(join(dir, 'src/routes'), { recursive: true })
+        writeFileSync(join(dir, `src/routes/${path.split('/').pop()}.tsx`), `
+          import { Head } from 'prunelle'
+          export const lang = '${lang}'
+          export default function Page() {
+            return <><Head><title>Page</title></Head><h1>Page</h1></>
+          }
+        `)
+        const app = await testApp({
+          root: dir,
+          site: 'https://example.test',
+          plugins: [i18n({ locales: ['en', 'fr'], defaultLocale: 'en', detectLocale: false }), seo({ name: 'Demo' })],
+        })
+        try {
+          const html = await (await app.get(path)).text()
+          expect(html).toContain(`<meta property="og:locale" content="${locale}">`)
+          expect(html).not.toContain('og:locale:alternate')
+        }
+        finally {
+          await app.app.dispose?.()
+        }
+      })
+    }
   })
 
   describe('2. sitemap hreflang="x-default" and async/static extraUrls', () => {
