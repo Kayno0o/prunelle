@@ -497,7 +497,14 @@ describe('a region swap keeps the [data-persist] elements the user is in (#327)'
     const page = await open(path)
     await page.waitFor(() => (document.getElementById('pframe') as HTMLIFrameElement | null)?.contentDocument?.readyState === 'complete')
     await page.evaluate(`(() => {
-      new MutationObserver(() => { const s = document.getElementById('pstate'); if (s) s.dataset.t = s.textContent }).observe(document.body, { childList: true, subtree: true })
+      window.__pseen = []
+      new MutationObserver(() => {
+        const s = document.getElementById('pstate')
+        if (s && s.dataset.t !== s.textContent) {
+          s.dataset.t = s.textContent
+          window.__pseen.push(s.textContent)
+        }
+      }).observe(document.body, { childList: true, subtree: true })
       document.getElementById('pq').__live = 1
       document.getElementById('pframe').contentWindow.__live = 1
     })()`)
@@ -569,8 +576,9 @@ describe('a region swap keeps the [data-persist] elements the user is in (#327)'
       q.dispatchEvent(new Event('input', { bubbles: true }))
       window.__release()
     })()`)
-    await pstate(page, 'q=a doc=b')
+    // The state of the first answer may be swapped out before a wait for it starts: the page records each one.
     await pstate(page, 'q=ap doc=b')
+    expect((await page.evaluate<string[]>('window.__pseen')).slice(-2)).toEqual(['q=a doc=b', 'q=ap doc=b'])
     expect(await page.evaluate('location.search')).toBe('?slow=1&q=ap&doc=b')
     expect(await page.evaluate('document.getElementById("pq").value')).toBe('ap')
   }, 30_000)
