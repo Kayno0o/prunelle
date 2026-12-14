@@ -40,7 +40,7 @@ import { isTlsProxyOverHttp, linkOrigin, TLS_PROXY_WARNING } from './http'
 import { buildMailDeliverer, createLinkService } from './links'
 import { createAuthGuard, createOrgManager } from './orgs'
 import { createAccountService } from './account'
-import { createAdminService } from './admin'
+import { ADMIN_ROLE, createAdminService } from './admin'
 import { activityRetentionDays, createSecurity } from './security'
 import { createInactivityPurge, inactivityPeriod, inactivityProblems, warnIfAccountsKeptForever } from './inactivity'
 import { createPasskeyManager } from './passkeys'
@@ -600,7 +600,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
 
   const security = createSecurity({ store, options, getTrustProxy: () => trustProxy, deliverMail, getSite: () => site, defaultRedirect })
   const pruneOptions = pruneOptionsOf(options.unverifiedTtlSeconds, requireEmailVerification, security)
-  const sessions = createSessionManager({ store, cookieName, ...sessionConfig(options), getTrustProxy: () => trustProxy, isSecureCookie, security })
+  const sessions = createSessionManager({ store, cookieName, ...sessionConfig(options), getTrustProxy: () => trustProxy, isSecureCookie, security, isAdmin: user => hasRole(user, ADMIN_ROLE) })
   const { totpEnabled, passkeysEnabled, orgsEnabled, twoFactorRedirect, totp, account, admin, inactivity, passkeys, orgs, links, password } = buildAuthServices({
     options, store, sessions, security, hasRole, secrets, basePath, cookieName, defaultRedirect, tokenTtlMs, minPasswordLength, maxPasswordLength, requireEmailVerification, period, deliverMail, getSite: () => site, isSecureCookie,
   })

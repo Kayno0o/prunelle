@@ -38,6 +38,29 @@ for (const [label, makeStore] of storeKinds) {
     }
   })
 
+  test(`#547 ${label}: an act-as session ends when its admin is banned or loses the admin role`, async () => {
+    const { auth, app, alice, admin, signIn, close } = await securityApp(minimalApp(), makeStore)
+    try {
+      const resolved = async (): Promise<string | undefined> => ((await (await app.get('/auth/session', JSON_HEADERS)).json()) as SessionAnswer).user?.id
+      await signIn('admin@example.com')
+      await app.post(`/auth/admin/users/${alice.id}/act-as`, {}, JSON_HEADERS)
+      expect(await resolved()).toBe(alice.id)
+      await auth.store.updateUser(admin.id, { roles: ['user'] })
+      expect(await resolved()).toBeUndefined()
+      await auth.store.updateUser(admin.id, { roles: ['admin'] })
+
+      app.clearCookies()
+      await signIn('admin@example.com')
+      await app.post(`/auth/admin/users/${alice.id}/act-as`, {}, JSON_HEADERS)
+      expect(await resolved()).toBe(alice.id)
+      await auth.banUser(admin.id, { reason: 'compromised' })
+      expect(await resolved()).toBeUndefined()
+    }
+    finally {
+      await close()
+    }
+  })
+
   test(`#469 ${label}: an admin's visit as an account is not the owner's activity, and keeps its deletion warning`, async () => {
     const { auth, app, alice, signIn, close } = await securityApp(minimalApp(), makeStore)
     try {

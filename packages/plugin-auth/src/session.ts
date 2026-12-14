@@ -3,8 +3,10 @@
 import type { PrunelleLocals, RequestContext, TrustProxy } from 'prunelle/server'
 import type { SecurityService } from './security'
 import type { OpenSessionOptions } from './session-lifecycle'
+import type { AuthBan } from './events'
 import type { AuthSession, AuthStore, AuthUser, PublicUser } from './store'
 import { sha256Hex } from './crypto'
+import { isBanActive } from './events'
 import { createSessionCore, defineLocal, hasAsyncStoreMethods, isPromiseLike, reportSessionFailure } from './session-core'
 import { createSessionLifecycle } from './session-lifecycle'
 import { toPublicUser } from './store'
@@ -58,6 +60,8 @@ export interface SessionManagerDeps<TUser extends AuthUser = AuthUser> {
   isSecureCookie: (ctx: RequestContext) => boolean
   /** Refuses a banned account a session, and logs the sign-in of one it opens. */
   security?: Pick<SecurityService, 'signedIn' | 'refuseBanned'> | undefined
+  /** Whether an account may still act as others: a session opened by an admin who lost the role stops resolving. */
+  isAdmin?: ((user: TUser) => boolean) | undefined
 }
 
 export interface SessionManager<TUser extends AuthUser = AuthUser> {
@@ -75,6 +79,19 @@ export interface SessionManager<TUser extends AuthUser = AuthUser> {
   sweepRenewedAt(): void
 }
 
+// An act-as session lasts while the admin who opened it exists, is not banned and still holds the admin role.
+function actingSessionEnded<TUser extends AuthUser>(deps: SessionManagerDeps<TUser>, observeAsync: <T>(value: T | Promise<T>) => T | Promise<T>, session: AuthSession): boolean | Promise<boolean> {
+  const adminId = session.impersonatorId
+  if (adminId === undefined)
+    return false
+  const admin = observeAsync(deps.store.getUserById(adminId))
+  const ban = observeAsync(deps.store.getBan?.(adminId))
+  const ended = (user: TUser | undefined, banned: AuthBan | undefined): boolean => user === undefined || isBanActive(banned) || (deps.isAdmin !== undefined && !deps.isAdmin(user))
+  if (isPromiseLike(admin) || isPromiseLike(ban))
+    return Promise.all([admin, ban]).then(([user, banned]) => ended(user, banned))
+  return ended(admin, ban)
+}
+
 export function createSessionManager<TUser extends AuthUser = AuthUser>(deps: SessionManagerDeps<TUser>): SessionManager<TUser> {
   const { store, absoluteTtlMs } = deps
   const core = createSessionCore(deps)
@@ -87,6 +104,8 @@ export function createSessionManager<TUser extends AuthUser = AuthUser>(deps: Se
   const dropSession = (tokenHash: string): void => {
     void Promise.resolve(observeAsync(store.deleteSession(tokenHash))).catch(reportSessionFailure('could not delete a refused session'))
   }
+
+  const actingEnded = (session: AuthSession): boolean | Promise<boolean> => actingSessionEnded(deps, observeAsync, session)
 
   function finalizeResolved(ctx: RequestContext, rawToken: string, tokenHash: string, session: AuthSession, userRecord: TUser): { user: PublicUser<TUser>, session: AuthSession } {
     const pub = toPublicUser(userRecord)
@@ -130,7 +149,7 @@ export function createSessionManager<TUser extends AuthUser = AuthUser>(deps: Se
       }
 
       const userRecord = preloadedUser !== undefined ? await preloadedUser : await observeAsync(store.getUserById(session.userId))
-      if (!userRecord) {
+      if (!userRecord || await actingEnded(session)) {
         endResolution(ctx, true)
         await observeAsync(store.deleteSession(tokenHash))
         return undefined
@@ -179,9 +198,10 @@ export function createSessionManager<TUser extends AuthUser = AuthUser>(deps: Se
       return { resolved: undefined }
     }
     const maybeUser = observeAsync(store.getUserById(maybeSession.userId))
-    if (isPromiseLike(maybeUser))
-      return { pending: resolveRequestSession(ctx, Promise.resolve(maybeSession), maybeUser) }
-    if (!maybeUser) {
+    const ended = actingEnded(maybeSession)
+    if (isPromiseLike(maybeUser) || isPromiseLike(ended))
+      return { pending: resolveRequestSession(ctx, Promise.resolve(maybeSession), Promise.resolve(maybeUser)) }
+    if (!maybeUser || ended) {
       endResolution(ctx, true)
       dropSession(tokenHash)
       return { resolved: undefined }
