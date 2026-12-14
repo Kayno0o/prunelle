@@ -273,7 +273,8 @@ interface CanonicalRedirectOptions {
 
 // One URL per page: the default locale is prefixed (301 away) only with prefixDefault, and unprefixed (302 to the prefix) only without it.
 // Matching against the build's prerendered HTML URLs and SSR HTML page routes lets us redirect before load() / downstream middleware
-// and avoids 404s on dynamic prerendered routes, while leaving plugin routes, API routes, single-language pages and missing pages alone.
+// and avoids 404s on dynamic prerendered routes, while leaving plugin routes, API routes and missing pages alone.
+// A single-language page is never served under a locale prefix: that URL answers a 308 to the page.
 function createCanonicalRedirectMiddleware(opts: CanonicalRedirectOptions): Middleware {
   const { locales, defaultLocale, prefixDefault, assetPrefix, assetPrefixSlash, canonicalRoutes, routeLangIndex, renderedAppPages } = opts
   return async (ctx, next) => {
@@ -282,6 +283,9 @@ function createCanonicalRedirectMiddleware(opts: CanonicalRedirectOptions): Midd
       return next()
     const rawPath = ctx.url.pathname
     const { locale, path } = stripLocalePrefix(rawPath, locales)
+    // A single-language page is one URL, the unprefixed one the sitemap lists.
+    if (locale !== undefined && matchRouteLang(routeLangIndex(), path, ctx.params) !== undefined)
+      return ctx.redirect(`${path}${ctx.url.search}`, 308)
     let target: string
     let status: 301 | 302
     if (locale === undefined && prefixDefault) {

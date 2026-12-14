@@ -12,17 +12,14 @@ const { makeApp: appWith } = useTempFixtures('prunelle-i18n-links-')
 const LINKS = `<nav><a href="/about">About</a><a href="/about?x=1#top">Query</a></nav>`
 
 describe('single-language routes', () => {
-  test('a link on a page with its own lang follows the locale prefix of the URL, like any page', async () => {
+  test('a link on a page with its own lang is rewritten, and the page has no locale-prefixed copy (#553)', async () => {
     const root = appWith({
       'src/routes/about.tsx': `export default function About() { return <main><h1>About</h1></main> }`,
       'src/routes/legal.tsx': `export const lang = 'fr'\nexport default function Legal() { return <main><h1>Legal</h1>${LINKS}</main> }`,
     })
     const app = await testApp({ root, plugins: [i18n({ locales: ['en', 'fr'], defaultLocale: 'en' })] })
     try {
-      const prefixed = await (await app.get('/fr/legal')).text()
-      expect(prefixed).toContain('<html lang="fr"')
-      expect(prefixed).toContain('href="/fr/about"')
-      expect(prefixed).toContain('href="/fr/about?x=1#top"')
+      expect((await app.get('/fr/legal', { redirect: 'manual' })).status).toBe(308)
       const plain = await (await app.get('/legal')).text()
       expect(plain).toContain('<html lang="fr"')
       expect(plain).toContain('href="/about"')

@@ -97,11 +97,8 @@ describe('#388 @prunellejs/i18n route-level export const lang', () => {
       expect(a11yHtml).not.toContain('dir="rtl"')
       expect(a11yHtml).not.toContain('hreflang=')
 
-      // Visiting the single-language French page under an RTL locale prefix still omits dir="rtl" and hreflang
-      const a11yUnderAr = await (await app.get('/ar/accessibilite')).text()
-      expect(a11yUnderAr).toContain('<html lang="fr"')
-      expect(a11yUnderAr).not.toContain('dir="rtl"')
-      expect(a11yUnderAr).not.toContain('hreflang=')
+      // The single-language French page has no copy under an RTL locale prefix (#553)
+      expect((await app.get('/ar/accessibilite', { redirect: 'manual' })).status).toBe(308)
 
       // Single-language Arabic page gets lang="ar" dir="rtl" without multi-locale hreflang alternates
       const arHtml = await (await app.get('/ar-notice')).text()
@@ -523,4 +520,29 @@ describe('#443 Intl formatters are built once per locale and options', () => {
     expect(countConstructions('NumberFormat', run)).toBe(0)
     expect(countConstructions('DateTimeFormat', run)).toBe(0)
   })
+})
+
+describe('#553 a single-language page has one URL', () => {
+  const routes = {
+    'src/routes/salut.tsx': 'export const lang = \'fr\'\nexport default function Salut() { return <h1>Salut</h1> }\n',
+    'src/routes/about.tsx': 'export default function About() { return <h1>About</h1> }\n',
+  }
+
+  for (const prefixDefault of [false, true]) {
+    it(`redirects /fr/salut to /salut with a 308 and keeps the query (prefixDefault ${prefixDefault})`, async () => {
+      const root = appWith('prunelle-i18n-553-', routes)
+      const t = await testApp({ root, plugins: [i18n({ locales: ['en', 'fr'], defaultLocale: 'en', detectLocale: false, prefixDefault })] })
+      try {
+        const res = await t.get('/fr/salut?a=1', { redirect: 'manual' })
+        expect(res.status).toBe(308)
+        expect(res.headers.get('location')).toBe('/salut?a=1')
+        expect((await t.get('/salut')).status).toBe(200)
+        // A translated page keeps its locale copy.
+        expect((await t.get('/fr/about', { redirect: 'manual' })).status).toBe(200)
+      }
+      finally {
+        await t.app.dispose?.()
+      }
+    })
+  }
 })

@@ -182,7 +182,6 @@ describe('@prunellejs/seo issue #388', () => {
 
     for (const [title, path, lang, locale] of [
       ['at the default locale', '/hello', 'en', 'en_US'],
-      ['under its own locale prefix', '/fr/salut', 'fr', 'fr_FR'],
     ] as const) {
       it(`gives a page with \`export const lang = '${lang}'\` no alternate, ${title} (#553)`, async () => {
         const dir = makeTemp('prunelle-seo-553-edges-')
