@@ -7,6 +7,7 @@ import type { BuildManifest, StatusPageManifestEntry } from './manifest'
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { resolvePlugins } from '../plugins/index'
+import { keepSiteConfigPlugin } from '../plugins/site-config'
 import { createDocumentHooks, createHtmlHeaders } from '../server/document'
 import { createFallbackPages } from '../server/errors'
 import { resolveParamMatchers } from '../server/param-matchers'
@@ -150,7 +151,7 @@ export async function emitStaticNotFoundPages(options: StaticNotFoundOptions): P
   if (options.entry === undefined)
     return
 
-  const plugins = resolvePlugins(options.pluginOverride ?? options.entry.prunelleConfig.plugins)
+  const plugins = resolvePlugins(keepSiteConfigPlugin(options.pluginOverride, options.entry.prunelleConfig.plugins))
   const lang = options.entry.prunelleConfig.lang ?? 'en'
   const trustProxy = options.entry.prunelleConfig.trustProxy ?? false
   let renderError: unknown

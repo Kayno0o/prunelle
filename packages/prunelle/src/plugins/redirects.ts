@@ -43,6 +43,43 @@ function parts(target: RedirectTarget): { to: string, status: RedirectStatus } {
   return typeof target === 'string' ? { to: target, status: 301 } : { to: target.to, status: target.status ?? 301 }
 }
 
+// The request's query follows the redirect, merged after the target's own.
+function withQuery(to: string, search: string): string {
+  if (search === '' || search === '?')
+    return to
+  const hash = to.indexOf('#')
+  const base = hash === -1 ? to : to.slice(0, hash)
+  const joined = base.includes('?') ? `${base}&${search.slice(1)}` : `${base}${search}`
+  return hash === -1 ? joined : `${joined}${to.slice(hash)}`
+}
+
+const REDIRECT_STATUSES = [301, 302, 307, 308]
+const pathOnly = (value: string): string => normalizePathname(value.split(/[?#]/)[0] ?? '')
+
+/** The problems of a config's `redirects`: a source without a leading slash, an empty target, a status the server does not take, a redirect to itself and two that send each other round. */
+export function redirectProblems(redirects: Record<string, RedirectTarget>): string[] {
+  const problems: string[] = []
+  const targets = new Map<string, string>()
+  for (const [from, target] of Object.entries(redirects)) {
+    const { to, status } = typeof target === 'string' ? { to: target, status: 301 } : { to: target.to, status: target.status ?? 301 }
+    if (!from.startsWith('/'))
+      problems.push(`redirects "${from}" does not start with "/", so it never matches: write "/${from}"`)
+    if (typeof to !== 'string' || to === '')
+      problems.push(`redirects "${from}" has an empty target: give the path or URL it goes to`)
+    else if (to.startsWith('/') && !to.startsWith('//'))
+      targets.set(pathOnly(from), pathOnly(to))
+    if (!REDIRECT_STATUSES.includes(status))
+      problems.push(`redirects "${from}" has status ${status}: use 301, 302, 307 or 308`)
+  }
+  for (const [from, to] of targets) {
+    if (from === to)
+      problems.push(`redirects "${from}" redirects to itself and would answer forever: remove it or point it elsewhere`)
+    else if (from < to && targets.get(to) === from)
+      problems.push(`redirects "${from}" and "${to}" redirect to each other and would answer forever: remove one`)
+  }
+  return problems
+}
+
 export function registerRedirects(api: ServerPluginAPI, redirects: Record<string, RedirectTarget>, i18n: ActiveI18nConfig | undefined): void {
   for (const [from, target] of Object.entries(redirects)) {
     const { to, status } = parts(target)
@@ -51,23 +88,23 @@ export function registerRedirects(api: ServerPluginAPI, redirects: Record<string
       const source = normalizePathname(from)
       api.use((ctx, next) => {
         const read = ctx.request.method === 'GET' || ctx.request.method === 'HEAD'
-        return read && normalizePathname(ctx.url.pathname) === source ? ctx.redirect(to, status, { external: true }) : next()
+        return read && normalizePathname(ctx.url.pathname) === source ? ctx.redirect(withQuery(to, ctx.url.search), status, { external: true }) : next()
       }, { scope: source })
       continue
     }
     const handler = (ctx: RequestContext): Response => {
       if (i18n === undefined)
-        return ctx.redirect(to, status, { external: true })
+        return ctx.redirect(withQuery(to, ctx.url.search), status, { external: true })
       const locale = 'locale' in ctx.locals && typeof ctx.locals.locale === 'string' ? ctx.locals.locale : i18n.defaultLocale
-      return ctx.redirect(localizeTarget(to, locale, i18n), status, { external: true })
+      return ctx.redirect(withQuery(localizeTarget(to, locale, i18n), ctx.url.search), status, { external: true })
     }
     api.route('GET', from, handler)
     api.route('HEAD', from, handler)
   }
 }
 
-// A static export has no server to run the redirect routes, so `prunelle build --static` writes exact rules to `_redirects` (Netlify and Cloudflare Pages read it too) and states them in its Caddy and nginx snippets. Sources holding a route pattern (`:` or `*`) are left out, and unprefixed rules expand across all configured locales.
-export function emitRedirectsFile(ctx: FinalizeBuildContext, redirects: Record<string, RedirectTarget>, i18n: ActiveI18nConfig | undefined): void {
+// A static export has no server to run the redirect routes, so `prunelle build --static` writes exact rules to `_redirects`, followed by the rules of the app's own `public/_redirects` if it has one (Netlify and Cloudflare Pages read it too), and states them in its Caddy and nginx snippets. Sources holding a route pattern (`:` or `*`) are left out, and unprefixed rules expand across all configured locales.
+export function emitRedirectsFile(ctx: FinalizeBuildContext, redirects: Record<string, RedirectTarget>, i18n: ActiveI18nConfig | undefined, ownRules?: string | undefined): void {
   const localized = i18n !== undefined && i18n.locales.length > 0 ? i18n : undefined
   const explicitPrefixed = new Set<string>()
   if (localized !== undefined) {
@@ -95,6 +132,8 @@ export function emitRedirectsFile(ctx: FinalizeBuildContext, redirects: Record<s
       }
     }
   }
+  if (lines.length > 0 && ownRules !== undefined && ownRules.trim() !== '')
+    lines.push(ownRules.trim())
   if (lines.length > 0)
     ctx.emitPublic('_redirects', `${lines.join('\n')}\n`)
 }

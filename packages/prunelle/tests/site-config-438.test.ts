@@ -64,6 +64,47 @@ describe('redirects, favicon and fonts are core config keys (#438)', () => {
     }
   })
 
+  it('keeps the rules of public/_redirects beside the config redirects in a static export (#551)', async () => {
+    const dir = configApp(`{ redirects: { '/old': '/new' } }`, { 'public/_redirects': '/legacy /new 301\n' })
+    await build({ root: dir, static: true, minify: false })
+    expect(readFileSync(join(dir, 'dist/_redirects'), 'utf8')).toBe('/old /new 301\n/legacy /new 301\n')
+  })
+
+  it('keeps the config redirects and favicon when testApp() overrides the plugins (#556)', async () => {
+    const dir = configApp(`{ redirects: { '/old': '/new' }, favicon: 'src/assets/icon.svg' }`, { 'src/assets/icon.svg': '<svg xmlns="http://www.w3.org/2000/svg"></svg>' })
+    const app = await testApp({ root: dir, plugins: [] })
+    try {
+      const res = await app.fetch('/old')
+      expect(res.status).toBe(301)
+      expect(await (await app.fetch('/')).text()).toContain('<link rel="icon" href="/favicon.svg"')
+    }
+    finally {
+      await app.app.dispose?.()
+    }
+  })
+
+  it('keeps the request query on a redirect and merges it after the target own (#556)', async () => {
+    const dir = configApp(`{ redirects: { '/old': '/new', '/q': '/new?a=1#top' } }`)
+    const app = await testApp({ root: dir })
+    try {
+      expect((await app.fetch('/old?x=1&y=2')).headers.get('location')).toBe('/new?x=1&y=2')
+      expect((await app.fetch('/q?x=1')).headers.get('location')).toBe('/new?a=1&x=1#top')
+      expect((await app.fetch('/old')).headers.get('location')).toBe('/new')
+    }
+    finally {
+      await app.app.dispose?.()
+    }
+  })
+
+  it('refuses redirects that loop, are empty, have a bad status or a source without a slash (#556)', async () => {
+    const bad = `{ redirects: { '/self': '/self', '/ping': '/pong', '/pong': '/ping', '/empty': '', '/s': { to: '/new', status: 300 as never }, 'nolead': '/new' } }`
+    const dir = configApp(bad)
+    const err = await testApp({ root: dir }).then(() => '', (e: Error) => e.message)
+    expect(err).toStartWith('prunelle: ')
+    for (const part of ['"/self" redirects to itself', '"/ping" and "/pong" redirect to each other', '"/empty" has an empty target', '"/s" has status 300', '"nolead" does not start with "/"'])
+      expect(err).toContain(part)
+  })
+
   it('adds no plugin and no _redirects when the config sets none of the three keys', async () => {
     const dir = configApp('{}')
     await build({ root: dir, static: true, minify: false })

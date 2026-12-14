@@ -4,7 +4,8 @@ import type { RedirectTarget } from './redirects'
 import type { ActiveI18nConfig } from './services'
 import type { FontEntry } from './site-assets'
 import type { PrunelleConfig, PrunellePlugin } from './types'
-import { extname } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { extname, join } from 'node:path'
 import { emitRedirectsFile, registerRedirects } from './redirects'
 import { I18N_CONFIG_SERVICE } from './services'
 import { emitFavicons, emitFonts, shouldPreloadFont } from './site-assets'
@@ -16,6 +17,7 @@ export interface SiteConfigKeys {
   redirects?: Record<string, RedirectTarget> | undefined
   favicon?: string | string[] | undefined
   fonts?: FontEntry[] | undefined
+  publicDir?: string | undefined
 }
 
 /** The plugin for the `redirects`, `favicon` and `fonts` of `config`, or none when it sets none of them. */
@@ -46,10 +48,20 @@ export function siteConfigPlugin(config: SiteConfigKeys): PrunellePlugin | undef
     },
 
     afterPrerender(ctx) {
-      if (ctx.isStatic && redirects !== undefined)
-        emitRedirectsFile(ctx, redirects, ctx.inject<ActiveI18nConfig>(I18N_CONFIG_SERVICE))
+      if (!ctx.isStatic || redirects === undefined)
+        return
+      const own = join(ctx.root, config.publicDir ?? 'public', '_redirects')
+      emitRedirectsFile(ctx, redirects, ctx.inject<ActiveI18nConfig>(I18N_CONFIG_SERVICE), existsSync(own) ? readFileSync(own, 'utf8') : undefined)
     },
   }
+}
+
+/** `override` (a caller's replacement for the config's plugins) with the config's site-keys plugin kept in front, or `fromConfig` when there is no override. */
+export function keepSiteConfigPlugin(override: PrunellePlugin[] | undefined, fromConfig: readonly PrunellePlugin[] | undefined): PrunellePlugin[] | undefined {
+  if (override === undefined)
+    return fromConfig === undefined ? undefined : [...fromConfig]
+  const site = fromConfig?.find(p => p.name === SITE_CONFIG_PLUGIN)
+  return site === undefined || override.some(p => p.name === SITE_CONFIG_PLUGIN) ? override : [site, ...override]
 }
 
 /** `config` with the plugin for its site keys put first, whether it went through `defineConfig` or is a bare object; a config that sets none, or has the plugin already, is returned as it is. */

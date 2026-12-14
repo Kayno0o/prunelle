@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { SERVER_ENTRY_FILE } from '../build/server-entry'
 import { loadConfig, resolveServerConfig } from '../plugins/index'
+import { keepSiteConfigPlugin } from '../plugins/site-config'
 import { devFromEnv } from './env'
 import { createStaticDirServer } from './static-dir'
 
@@ -123,7 +124,7 @@ async function serveStaticDir(options: ServerOptions, root: string, outDir: stri
     isDev,
     {
       navigation: options.navigation ?? config.navigation,
-      plugins: options.plugins ?? config.plugins,
+      plugins: keepSiteConfigPlugin(options.plugins, config.plugins),
       onError: options.onError ?? config.onError,
       errorSink: options.errorSink,
       httpsSite: !isDev && site?.startsWith('https://') === true,

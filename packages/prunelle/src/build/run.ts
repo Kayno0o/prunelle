@@ -18,6 +18,7 @@ import { collectProjectComplianceWarnings, pluginChecksTitle, pluginSetsLang, sh
 import { graphForwardedSrcWarnings } from '../compiler/compliance-forwarded-calls'
 import { formatCodeFrame, formatDiagnostic, formatLoc } from '../compiler/shared'
 import { createAppContext, loadConfig, resolvePlugins, runWithAppContext } from '../plugins/index'
+import { keepSiteConfigPlugin } from '../plugins/site-config'
 import { actionHash } from '../server/action-hash'
 import { recordCachedPluginAssets, refreshCacheWatches, relocateCache, restoreCachedPluginAssets } from './cache-state'
 import { assertSafeOutDir, fileSize, isHiddenPublicPath, isInNodeModules, normalizeAssetPrefix, relPosix, walkAllFiles, walkRoutes } from './files'
@@ -157,7 +158,7 @@ export async function build(options: BuildOptions): Promise<BuildManifest> {
   })
 
   const run: BuildRun = {
-    options, root, plugins: resolvePlugins(options.plugins ?? fileConfig.plugins), routesDir, publicDir, finalOutDir, stageDir, outDir, stageSuffix, assetPrefix, site,
+    options, root, plugins: resolvePlugins(keepSiteConfigPlugin(options.plugins, fileConfig.plugins)), routesDir, publicDir, finalOutDir, stageDir, outDir, stageSuffix, assetPrefix, site,
     lang: options.lang ?? fileConfig.lang, publicEnv: fileConfig.publicEnv, budget, defaultPort: fileConfig.port, compliance: fileConfig.compliance,
     consentMaxAge: fileConfig.consent?.maxAge, autoPrerender: options.autoPrerender ?? fileConfig.autoPrerender ?? false, minify: options.minify ?? true, isDev, precompress: options.precompress ?? (options.static === true ? true : !isDev), nodeEnv: effectiveNodeEnv, appCtx, publicFiles,
   }

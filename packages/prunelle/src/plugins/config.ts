@@ -1,6 +1,8 @@
 // Config helpers: `defineConfig`, `definePlugin`, the known `prunelle.config.ts` keys, and the merge of its runtime keys with caller overrides.
 
 import type { PrunelleConfig, PrunellePlugin, ServerRuntimeConfig } from './types'
+import { redirectProblems } from './redirects'
+import { keepSiteConfigPlugin } from './site-config'
 
 export function defineConfig(config: PrunelleConfig): PrunelleConfig {
   return config
@@ -71,6 +73,9 @@ export function assertKnownConfigKeys(config: object): void {
   const publicEnv: unknown = (config as { publicEnv?: unknown }).publicEnv
   if (publicEnv !== undefined && !(Array.isArray(publicEnv) && publicEnv.every(name => typeof name === 'string' && PUBLIC_ENV_NAME.test(name))))
     problems.push(`publicEnv in prunelle.config.ts lists ${Array.isArray(publicEnv) ? JSON.stringify(publicEnv.find(name => typeof name !== 'string' || !PUBLIC_ENV_NAME.test(name))) : String(publicEnv)}, which is not a PUBLIC_ variable name: give an array of names starting with PUBLIC_, so a reader of the code sees the value reaches the browser`)
+  const redirects = (config as PrunelleConfig).redirects
+  if (typeof redirects === 'object' && redirects !== null)
+    problems.push(...redirectProblems(redirects).map(problem => `${problem} (prunelle.config.ts)`))
   if (problems.length > 0)
     throw new Error(`prunelle: ${problems.join('\nprunelle: ')}`)
 }
@@ -87,6 +92,8 @@ export function resolveServerConfig(
       if (value !== undefined)
         merged[key] = value
     }
+    if (overrides.plugins !== undefined)
+      merged.plugins = keepSiteConfigPlugin(overrides.plugins, fileConfig?.plugins)
   }
   return merged as ServerRuntimeConfig
 }
