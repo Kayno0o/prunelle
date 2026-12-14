@@ -122,6 +122,7 @@ export function createSessionManager<TUser extends AuthUser = AuthUser>(deps: Se
     ctx: RequestContext,
     preloadedSession?: Promise<AuthSession | undefined>,
     preloadedUser?: Promise<TUser | undefined>,
+    preloadedEnded?: boolean | Promise<boolean>,
   ): Promise<{ user: PublicUser<TUser>, session: AuthSession } | undefined> {
     if (resolvedContexts.has(ctx.locals)) {
       const user = resolvedUsers.get(ctx.locals) ?? (ctx.locals.user as PublicUser<TUser> | undefined)
@@ -148,8 +149,12 @@ export function createSessionManager<TUser extends AuthUser = AuthUser>(deps: Se
         return undefined
       }
 
-      const userRecord = preloadedUser !== undefined ? await preloadedUser : await observeAsync(store.getUserById(session.userId))
-      if (!userRecord || await actingEnded(session)) {
+      // Both are awaited together so a rejection of either is seen.
+      const [userRecord, acting] = await Promise.all([
+        preloadedUser ?? observeAsync(store.getUserById(session.userId)),
+        preloadedEnded ?? actingEnded(session),
+      ])
+      if (!userRecord || acting) {
         endResolution(ctx, true)
         await observeAsync(store.deleteSession(tokenHash))
         return undefined
@@ -200,7 +205,7 @@ export function createSessionManager<TUser extends AuthUser = AuthUser>(deps: Se
     const maybeUser = observeAsync(store.getUserById(maybeSession.userId))
     const ended = actingEnded(maybeSession)
     if (isPromiseLike(maybeUser) || isPromiseLike(ended))
-      return { pending: resolveRequestSession(ctx, Promise.resolve(maybeSession), Promise.resolve(maybeUser)) }
+      return { pending: resolveRequestSession(ctx, Promise.resolve(maybeSession), Promise.resolve(maybeUser), ended) }
     if (!maybeUser || ended) {
       endResolution(ctx, true)
       dropSession(tokenHash)
