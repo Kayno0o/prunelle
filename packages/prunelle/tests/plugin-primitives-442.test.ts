@@ -125,6 +125,28 @@ describe('head.status', () => {
     }
     expect(seen).toEqual([404])
   })
+
+  it('tells it the status a page set in load() when only a region of it is answered (#552)', async () => {
+    const root = fixture({
+      'src/routes/index.tsx': 'import { Region } from \'prunelle\'\nimport type { RequestContext } from \'prunelle/server\'\nexport function load(ctx: RequestContext) { ctx.status(404); return {} }\nexport default function Home() { return <main><Region name="pane"><p>pane</p></Region></main> }\n',
+    })
+    const seen: number[] = []
+    const app = await testApp({
+      root,
+      dev: false,
+      nodeEnv: 'test',
+      plugins: [definePlugin({ name: 'status-spy', head(head) { seen.push(head.status) } })],
+    })
+    try {
+      const res = await app.get('/', { 'x-pru-region': 'pane' })
+      expect(res.headers.get('x-pru-region')).toBe('pane')
+      expect(await res.text()).not.toContain('<main')
+    }
+    finally {
+      await app.app.dispose?.()
+    }
+    expect(seen).toEqual([404])
+  })
 })
 
 describe('route.lang', () => {
