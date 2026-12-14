@@ -13,9 +13,10 @@ COPY packages ./packages
 COPY llms.txt ./
 COPY docs ./docs
 
-RUN bun install --frozen-lockfile --silent
+# Each release changes packages/, so both installs rerun: the cache keeps them from downloading every package again.
+RUN --mount=type=cache,target=/root/.bun/install/cache bun install --frozen-lockfile --silent
 WORKDIR /repo/docs
-RUN bun install --frozen-lockfile --silent
+RUN --mount=type=cache,target=/root/.bun/install/cache bun install --frozen-lockfile --silent
 
 ARG SITE_URL=https://prunelle.kaynooo.fr
 ENV SITE_URL=${SITE_URL}
