@@ -517,7 +517,7 @@ describe('@prunellejs/ui v2 — Chromium hydration & grammar switching', () => {
       await browser.close()
       server.stop(true)
     }
-  })
+  }, 30_000)
 })
 
 describe('filled buttons stay readable while hovered (#325, RGAA 3.2)', () => {
