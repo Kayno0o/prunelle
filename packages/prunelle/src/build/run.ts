@@ -445,7 +445,7 @@ async function runBuild(run: BuildRun, bundleModPromise: Promise<typeof import('
   copyPublicFiles(run.publicDir, outPublicDir, publicFiles, options.copyPublic !== false)
 
   const host = createPluginHost({
-    plugins, appCtx: run.appCtx, root, routesDir, outDir, clientDir, outPublicDir, assetPrefix, site: run.site, minify: run.minify,
+    plugins, appCtx: run.appCtx, root, routesDir, outDir, clientDir, outPublicDir, publicDir: run.publicDir, assetPrefix, site: run.site, minify: run.minify,
     isStatic, isDev, precompress: run.precompress, precompressed: client.precompressedPaths, routes, statusPages, routeSourceFiles, globalSourceFiles, publicFiles, assets, styleUrls: client.styleUrls, globalStyles,
   })
   await host.runBuild()

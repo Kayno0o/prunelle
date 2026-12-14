@@ -64,6 +64,8 @@ export interface FinalizeBuildContext {
   readonly outDir: string
   /** Base directory that `route.prerendered` relative paths resolve against (equals `stageDir` in `--static`, `outDir` otherwise). */
   readonly prerenderDir?: string | undefined
+  /** The app's own static folder (`publicDir`, `public/` by default), absolute. */
+  readonly publicDir: string
   readonly assetPrefix: string
   readonly site?: string | undefined
   readonly minify: boolean

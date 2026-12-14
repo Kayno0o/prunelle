@@ -70,6 +70,12 @@ describe('redirects, favicon and fonts are core config keys (#438)', () => {
     expect(readFileSync(join(dir, 'dist/_redirects'), 'utf8')).toBe('/old /new 301\n/legacy /new 301\n')
   })
 
+  it('reads the own _redirects from the publicDir the build is given, not only public/ (#552)', async () => {
+    const dir = configApp(`{ redirects: { '/old': '/new' } }`, { 'static-files/_redirects': '/legacy /new 301\n', 'public/_redirects': '/wrong /new 301\n' })
+    await build({ root: dir, static: true, minify: false, publicDir: 'static-files' })
+    expect(readFileSync(join(dir, 'dist/_redirects'), 'utf8')).toBe('/old /new 301\n/legacy /new 301\n')
+  })
+
   it('keeps the config redirects and favicon when testApp() overrides the plugins (#556)', async () => {
     const dir = configApp(`{ redirects: { '/old': '/new' }, favicon: 'src/assets/icon.svg' }`, { 'src/assets/icon.svg': '<svg xmlns="http://www.w3.org/2000/svg"></svg>' })
     const app = await testApp({ root: dir, plugins: [] })

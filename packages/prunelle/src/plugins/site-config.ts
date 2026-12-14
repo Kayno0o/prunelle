@@ -17,7 +17,6 @@ export interface SiteConfigKeys {
   redirects?: Record<string, RedirectTarget> | undefined
   favicon?: string | string[] | undefined
   fonts?: FontEntry[] | undefined
-  publicDir?: string | undefined
 }
 
 /** The plugin for the `redirects`, `favicon` and `fonts` of `config`, or none when it sets none of them. */
@@ -50,7 +49,7 @@ export function siteConfigPlugin(config: SiteConfigKeys): PrunellePlugin | undef
     afterPrerender(ctx) {
       if (!ctx.isStatic || redirects === undefined)
         return
-      const own = join(ctx.root, config.publicDir ?? 'public', '_redirects')
+      const own = join(ctx.publicDir, '_redirects')
       emitRedirectsFile(ctx, redirects, ctx.inject<ActiveI18nConfig>(I18N_CONFIG_SERVICE), existsSync(own) ? readFileSync(own, 'utf8') : undefined)
     },
   }

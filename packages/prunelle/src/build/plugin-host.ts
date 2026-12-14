@@ -72,6 +72,7 @@ export interface PluginHostOptions {
   outDir: string
   clientDir: string
   outPublicDir: string
+  publicDir: string
   assetPrefix: string
   site?: string | undefined
   minify: boolean
@@ -267,6 +268,7 @@ export function createPluginHost(options: PluginHostOptions) {
             ...shared,
             ...emittersFor(plugin),
             ...(prerenderDir !== undefined ? { prerenderDir } : {}),
+            publicDir: options.publicDir,
             publicFiles: options.publicFiles.files,
             assets,
             setData: setDataFor(plugin),
