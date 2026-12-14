@@ -783,7 +783,8 @@ describe('a field error is tied to its field (#337)', () => {
 
 describe('an upload answers as fetch would (#347)', () => {
   class FakeXhr {
-    static last: FakeXhr
+    static last: FakeXhr | undefined
+    sent = false
     status = 200
     statusText = ''
     responseURL = ''
@@ -801,7 +802,13 @@ describe('an upload answers as fetch would (#347)', () => {
     open() {}
     setRequestHeader() {}
     getAllResponseHeaders() { return 'content-type: application/json\r\n' }
-    send() {}
+    send() { this.sent = true }
+  }
+  // The upload module loads on the first File submit, later under load: wait for its request rather than a fixed delay.
+  const sentXhr = async (): Promise<FakeXhr> => {
+    while (!FakeXhr.last?.sent)
+      await new Promise(r => setTimeout(r, 1))
+    return FakeXhr.last
   }
   const real = { xhr: globalThis.XMLHttpRequest, location: (globalThis as { location?: unknown }).location, fetch: globalThis.fetch }
   const withFile = () => {
@@ -810,6 +817,7 @@ describe('an upload answers as fetch would (#347)', () => {
     return fd
   }
   const setup = () => {
+    FakeXhr.last = undefined
     Object.assign(globalThis, { XMLHttpRequest: FakeXhr, location: { href: 'http://app.test/page' } })
   }
   afterAll(() => {
@@ -820,9 +828,9 @@ describe('an upload answers as fetch would (#347)', () => {
     setup()
     const calls: number[] = []
     const sent = actionStub('/a')(withFile(), f => calls.push(f))
-    await new Promise(r => setTimeout(r, 20))
-    FakeXhr.last.status = 304
-    FakeXhr.last.onload!()
+    const xhr = await sentXhr()
+    xhr.status = 304
+    xhr.onload!()
     expect(await sent).toEqual({ ok: false, status: 304, error: 'HTTP 304' })
     expect(calls).toEqual([0])
   })
@@ -830,18 +838,18 @@ describe('an upload answers as fetch would (#347)', () => {
   it('refuses an answer from another URL as the fetch path refuses a redirect', async () => {
     setup()
     const sent = actionStub('/a')(withFile(), () => {})
-    await new Promise(r => setTimeout(r, 20))
-    FakeXhr.last.responseURL = 'http://app.test/login'
-    FakeXhr.last.onload!()
+    const xhr = await sentXhr()
+    xhr.responseURL = 'http://app.test/login'
+    xhr.onload!()
     expect(await sent).toEqual({ ok: false, status: 0, error: 'Unexpected redirect' })
   })
 
   it('reads an answer from its own URL', async () => {
     setup()
     const sent = actionStub('/a')(withFile(), () => {})
-    await new Promise(r => setTimeout(r, 20))
-    FakeXhr.last.responseURL = 'http://app.test/a'
-    FakeXhr.last.onload!()
+    const xhr = await sentXhr()
+    xhr.responseURL = 'http://app.test/a'
+    xhr.onload!()
     expect(await sent).toEqual({ ok: true, data: 1 })
   })
 

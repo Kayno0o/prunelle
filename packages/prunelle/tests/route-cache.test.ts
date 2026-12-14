@@ -182,7 +182,7 @@ describe('#6 end-to-end `export const cache` on fast static and compiled routes'
       'src/counter.ts': 'export let renders = 0\nexport function bump() { return ++renders }\n',
       'src/routes/index.tsx': [
         'import { bump } from \'../counter\'',
-        'export const cache = { maxAge: \'60ms\', staleWhileRevalidate: \'500ms\' }',
+        'export const cache = { maxAge: \'300ms\', staleWhileRevalidate: \'3s\' }',
         'export default function Home() {',
         '  const n = bump()',
         '  return <main><h1>Render {n}</h1><p>{"payload ".repeat(60)}</p></main>',
@@ -196,7 +196,7 @@ describe('#6 end-to-end `export const cache` on fast static and compiled routes'
       // 1. Cold miss: renders #1, sets Cache-Control, no Age on miss
       const r1 = await app.handle(new Request('http://localhost/'))
       expect(r1.status).toBe(200)
-      expect(r1.headers.get('cache-control')).toBe('public, s-maxage=1, stale-while-revalidate=1')
+      expect(r1.headers.get('cache-control')).toBe('public, s-maxage=1, stale-while-revalidate=3')
       expect(r1.headers.get('age')).toBeNull()
       expect(await r1.text()).toContain('Render 1')
 
@@ -213,8 +213,8 @@ describe('#6 end-to-end `export const cache` on fast static and compiled routes'
       expect(rHead.headers.get('age')).toBe('0')
       expect(await rHead.text()).toBe('')
 
-      // 3. Wait past maxAge (60ms) into SWR window: returns stale Render 1 immediately and refreshes in background
-      await Bun.sleep(80)
+      // 3. Wait past maxAge (300ms) into SWR window: returns stale Render 1 immediately and refreshes in background
+      await Bun.sleep(320)
       const [staleA, staleB] = await Promise.all([
         app.handle(new Request('http://localhost/')),
         app.handle(new Request('http://localhost/')),
@@ -222,10 +222,15 @@ describe('#6 end-to-end `export const cache` on fast static and compiled routes'
       expect(await staleA.text()).toContain('Render 1')
       expect(await staleB.text()).toContain('Render 1')
 
-      // 4. After background refresh completes, subsequent hit serves Render 2 (deduped to 1 bg render)
-      await Bun.sleep(40)
-      const rFresh = await app.handle(new Request('http://localhost/'))
-      expect(await rFresh.text()).toContain('Render 2')
+      // 4. Once the background refresh lands, a hit serves Render 2 (stale hits meanwhile start no second render)
+      let rFresh = await app.handle(new Request('http://localhost/'))
+      let freshText = await rFresh.text()
+      while (freshText.includes('Render 1')) {
+        await Bun.sleep(5)
+        rFresh = await app.handle(new Request('http://localhost/'))
+        freshText = await rFresh.text()
+      }
+      expect(freshText).toContain('Render 2')
       expect(rFresh.headers.get('age')).toBe('0')
 
       // 5. Flash cookie and x-pru-region bypass the cache
