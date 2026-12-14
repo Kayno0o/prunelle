@@ -27,6 +27,8 @@ const OFFLINE_COPY = {
 const UNSAFE_PATH_CHARS_RE = /[<>\r\n\0]/
 const SKIPPED_ASSET_EXT_RE = /\.(?:br|gz|map)$/i
 const HTML_EXT_RE = /\.html?$/i
+// Characters a file name can hold that a URL would read as syntax, escaped before the URL parser writes the rest as a request path carries it.
+const URL_DELIMITER_RE = /[%#?\\]/g
 const MAX_PUBLIC_FILE_BYTES = 2 * 1024 * 1024
 
 /** Normalizes a URL pathname to start with `/` and trims trailing slashes (except root `/`). */
@@ -470,7 +472,7 @@ export function collectPrecacheAndHash(params: {
   const publicUrls = [...ctx.publicFiles]
     .filter(rel => !SKIPPED_ASSET_EXT_RE.test(rel) && !HTML_EXT_RE.test(rel) && rel !== swPath?.slice(1))
     .sort()
-    .map(rel => `/${rel.replace(/^\/+/, '')}`)
+    .map(rel => new URL(`/${rel.replace(/^\/+/, '').replace(URL_DELIMITER_RE, encodeURIComponent)}`, 'http://localhost').pathname)
 
   for (const page of pages) {
     const norm = normalizeUrlPath(page, 'pages entry')

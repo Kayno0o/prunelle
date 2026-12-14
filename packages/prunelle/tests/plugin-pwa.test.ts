@@ -383,6 +383,23 @@ export default defineConfig({
     }
   })
 
+  test('lists a public file whose name needs escaping by the path a request carries (#561)', async () => {
+    const dir = makeTempDir('prunelle-pwa-public-escaped-')
+    try {
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      mkdirSync(join(dir, 'public/img'), { recursive: true })
+      writeFileSync(join(dir, 'src/routes/index.tsx'), `export default function Home() { return <p>Hi</p> }`)
+      writeFileSync(join(dir, 'public/my file.png'), 'png')
+      writeFileSync(join(dir, 'public/img/café #1.png'), 'png')
+      await build({ root: dir, plugins: [pwa({ push: false })] })
+      const swCode = readFileSync(join(dir, 'dist/public/sw.js'), 'utf8')
+      const listed = /const PUBLIC_URLS = new Set\((.*)\);/.exec(swCode)?.[1]
+      expect(JSON.parse(listed ?? '[]')).toEqual([`/img/caf%C3%A9%20%231.png`, '/my%20file.png'])    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   test('fails the build on a pages entry no route serves, and accepts one a dynamic route serves (#311)', async () => {
     const dir = makeTempDir('prunelle-pwa-pages-')
     try {
