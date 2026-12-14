@@ -1,4 +1,5 @@
 import { afterAll, expect, spyOn, test } from 'bun:test'
+import type { AuthStore } from '../../plugin-auth/src/index'
 import { AuthBanned } from '../../plugin-auth/src/index'
 import { JSON_HEADERS, securityApp, storeKinds } from './helpers/auth-security'
 import { useTempFixtures } from './helpers/fixtures'
@@ -84,6 +85,33 @@ for (const [label, makeStore] of storeKinds) {
       finally {
         spy.mockRestore()
       }
+    }
+    finally {
+      await close()
+    }
+  })
+
+  test(`#546 ${label}: a ban landing while the account signs in leaves it no valid session`, async () => {
+    const store = makeStore()
+    const reached = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const slow: AuthStore = Object.create(store)
+    slow.createSession = async (session) => {
+      reached.resolve()
+      await release.promise
+      return store.createSession(session)
+    }
+    const { auth, app, alice, admin, signIn, close } = await securityApp(minimalApp(), () => slow)
+    try {
+      const signingIn = signIn('alice@example.com')
+      await reached.promise
+      await auth.banUser(alice.id, { reason: 'spam', by: admin.id })
+      release.resolve()
+      const res = await signingIn
+      const cookie = res.headers.getSetCookie().map(c => c.split(';')[0]!).find(c => c.startsWith('pru_session=') && c !== 'pru_session=')
+      if (cookie !== undefined)
+        expect((await app.fetch('/auth/session', { headers: { ...JSON_HEADERS, cookie } }).then(r => r.json()) as { user: unknown }).user).toBeNull()
+      expect(res.status).toBe(403)
     }
     finally {
       await close()

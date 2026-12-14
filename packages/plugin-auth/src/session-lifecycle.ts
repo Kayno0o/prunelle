@@ -53,6 +53,14 @@ export function createSessionLifecycle<TUser extends AuthUser>(core: SessionCore
       ...(recordedIp !== undefined ? { ip: recordedIp } : {}),
     }
     await observeAsync(store.createSession(session))
+    // A ban set while the session was being stored found nothing to delete, so the ban is read again once the session exists.
+    try {
+      await security?.refuseBanned(userId)
+    }
+    catch (err) {
+      await observeAsync(store.deleteSession(session.id))
+      throw err
+    }
     if (options.impersonatorId !== undefined && (await observeAsync(store.getSession(session.id)))?.impersonatorId !== options.impersonatorId) {
       await observeAsync(store.deleteSession(session.id))
       throw new Error('prunelle: the AuthStore did not keep `impersonatorId` on the session it was given, so an act-as session would pass for an ordinary one: make `createSession` and `getSession` store and return it, or use memoryAuthStore, sqliteAuthStore or postgresAuthStore.')
