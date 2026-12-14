@@ -30,7 +30,7 @@ async function startApp() {
     export const plain = action(schema, input => ({ len: input.msg.length }))
     export const big = action(schema, input => ({ len: input.msg.length }), { maxBodySize: 4096 })
     export const huge = action(schema, input => ({ len: input.msg.length }), { maxBodySize: 100000 })
-    export const small =action(schema, input => ({ len: input.msg.length }), { maxBodySize: 50 })
+    export const small = action(schema, input => ({ len: input.msg.length }), { maxBodySize: 50 })
   `)
   writeFileSync(join(dir, 'src/routes/_middleware.ts'), `
     import type { Middleware } from 'prunelle/server'
@@ -115,5 +115,50 @@ describe('an action sets its own body cap (#480)', () => {
   it('refuses a cap that is not a positive whole number of bytes', () => {
     expect(() => action(() => 1, { maxBodySize: 0 })).toThrow('prunelle: an action\'s maxBodySize')
     expect(() => action(() => 1, { maxBodySize: 1.5 })).toThrow('maxBodySize')
+  })
+})
+
+describe('a request no action receives is held to the global cap whoever raised Bun\'s limit (#549, #550)', () => {
+  async function handleApp(withHuge: boolean) {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-action-cap-handle-'))
+    dirs.push(dir)
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    mkdirSync(join(dir, 'src/actions'), { recursive: true })
+    writeFileSync(join(dir, 'src/actions/caps.ts'), `
+      import { action } from 'prunelle/server'
+      const schema = ${SCHEMA}
+      export const plain = action(schema, input => ({ len: input.msg.length }))
+      ${withHuge ? 'export const huge = action(schema, input => ({ len: input.msg.length }), { maxBodySize: 100000 })' : ''}
+    `)
+    writeFileSync(join(dir, 'src/routes/_middleware.ts'), `
+      import type { Middleware } from 'prunelle/server'
+      const read: Middleware = async (ctx, next) => (ctx.request.method !== 'GET' ? ctx.text('mw read ' + (await ctx.request.text()).length) : next())
+      export default read
+    `)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `
+      import { plain } from '../actions/caps'
+      export default function Home() {
+        return <form action={plain} method="post"><input name="msg" /></form>
+      }
+    `)
+    const manifest = await build({ root: dir })
+    const app = await createServer({ root: dir, maxRequestBodySize: 256 })
+    const origin = 'http://localhost'
+    const send = (method: string, path: string, size: number) => app.handle(new Request(origin + path, {
+      method,
+      headers: { origin, 'content-type': 'text/plain' },
+      body: 'a'.repeat(size),
+    }))
+    const urlOf = (name: string): string => manifest.actions.find(a => a.exportName === name)!.url
+    return { send, urlOf }
+  }
+
+  it('refuses a PUT or DELETE past the global cap on an action URL', async () => {
+    const { send, urlOf } = await handleApp(true)
+    for (const method of ['PUT', 'DELETE']) {
+      expect((await send(method, urlOf('huge'), 5000)).status).toBe(413)
+      expect((await send(method, urlOf('plain'), 5000)).status).toBe(413)
+      expect((await send(method, urlOf('huge'), 100)).status).toBe(405)
+    }
   })
 })

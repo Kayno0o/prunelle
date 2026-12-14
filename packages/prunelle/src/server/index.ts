@@ -138,12 +138,11 @@ function createActionDispatcher(deps: ActionDispatcherDeps) {
     const originCheck = verifyOrigin(request, trustedOrigins, trustProxy, url)
     if (!originCheck.ok)
       return refuseCrossSite(request, originCheck, existing?.cookieStore, requestId)
-    if (actionHandler !== undefined) {
-      const checked = await checkBodyLimit(request, bodyLimited, existing?.cookieStore, requestId, registeredAction.act.maxBodySize)
-      if (checked instanceof Response)
-        return checked
-      req = checked
-    }
+    // Only the action's own POST takes its cap: any other method is held to the global one before a middleware reads it.
+    const checked = await checkBodyLimit(request, bodyLimited, existing?.cookieStore, requestId, actionHandler?.act.maxBodySize)
+    if (checked instanceof Response)
+      return checked
+    req = checked
     const { act, middlewares } = registeredAction
     const { ctx, cookieStore } = existing ?? makeRequestContext(req, {}, { trustProxy, httpsSite, remoteIp, url, consent, requestId })
     ctx.request = req
