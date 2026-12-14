@@ -394,7 +394,8 @@ export default defineConfig({
       await build({ root: dir, plugins: [pwa({ push: false })] })
       const swCode = readFileSync(join(dir, 'dist/public/sw.js'), 'utf8')
       const listed = /const PUBLIC_URLS = new Set\((.*)\);/.exec(swCode)?.[1]
-      expect(JSON.parse(listed ?? '[]')).toEqual([`/img/caf%C3%A9%20%231.png`, '/my%20file.png'])    }
+      expect(JSON.parse(listed ?? '[]')).toEqual([`/img/caf%C3%A9%20%231.png`, '/my%20file.png'])
+    }
     finally {
       rmSync(dir, { recursive: true, force: true })
     }
