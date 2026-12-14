@@ -47,6 +47,16 @@ export function resolveImportPath(fromFile: string, specifier: string): string |
   }
 }
 
+/** Whether a bare import resolves from `root` to the same file as from its importer: false when only the importing package can see it. */
+export function resolvesFromRoot(specifier: string, resolved: string, root: string): boolean {
+  try {
+    return Bun.resolveSync(specifier, root) === resolved
+  }
+  catch {
+    return false
+  }
+}
+
 const PRUNELLE_PKG_ROOT = resolve(PRUNELLE_SRC_ROOT, '..')
 
 const PRUNELLE_SPECIFIER_FILES = new Map<string, string>(

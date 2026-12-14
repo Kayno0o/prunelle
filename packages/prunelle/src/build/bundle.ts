@@ -28,7 +28,7 @@ import { runParallelIslandBuild } from './parallel-island-build'
 import { precompressFiles } from './precompress'
 import { graphUsesRegion } from './reach'
 import { PUBLIC_ENV_FILE, publicEnvDefines, publicEnvModule, writePublicEnvFile } from './public-env'
-import { PRUNELLE_SRC_ROOT, resolvePrunelleSpecifier } from './resolve'
+import { PRUNELLE_SRC_ROOT, resolvePrunelleSpecifier, resolvesFromRoot } from './resolve'
 import { nameModuleState } from './seed-ids'
 
 export interface BundleEnv {
@@ -497,7 +497,8 @@ function resolveServerImports(b: PluginBuilder, isDev: boolean, root: string, ou
     }
     if (externalOutDir)
       return { path: resolved, external: true }
-    return undefined
+    // The output resolves a bare import from the app: a dependency only the importing package can see (an isolated install keeps it under that package) is bundled, so a moved dist still runs (#567).
+    return resolvesFromRoot(args.path, resolved, root) ? undefined : { path: resolved }
   })
 }
 
