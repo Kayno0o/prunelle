@@ -184,6 +184,22 @@ test('#476 registerPasskey() sends the current password with both calls, so a st
   }
 })
 
+test('#544 a factor change keeps the sign-in time of the session it replaces, so it is not fresh again', async () => {
+  const { auth, app, post, stale } = await signedInApp({ stepUp: true })
+  try {
+    await stale(async () => {
+      expect((await post('/auth/me/export')).status).toBe(403)
+      const changed = await post('/auth/change-password', { currentPassword: PASSWORD, newPassword: 'another-strong-password-456' })
+      expect(changed.status).toBe(200)
+      expect((await post('/auth/me/export', {}, sessionCookie(changed))).status).toBe(403)
+    })
+  }
+  finally {
+    await app.dispose()
+    auth.dispose()
+  }
+})
+
 test('#476 registerPasskey() sends a TOTP code with both calls, and the options call does not spend it', async () => {
   const { auth, app, stale, enrolTotp } = await signedInApp({ stepUp: true, totp: true })
   try {

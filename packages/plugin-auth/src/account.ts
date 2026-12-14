@@ -87,8 +87,9 @@ export function refuse(ctx: RequestContext, code: 'account.reauth-required' | 'a
 
 /** After a sign-in factor is added or removed: every other session of the user ends, as one may be the attacker's, and this one carries on under a new cookie. */
 export async function keepOnlyThisSession<TUser extends AuthUser>(ctx: RequestContext, sessions: SessionManager<TUser>, store: AuthStore<TUser>, userId: string): Promise<void> {
+  const current = await sessions.resolve(ctx)
   await sessions.observeAsync(store.deleteUserSessions(userId))
-  await sessions.createSessionForUser(userId, ctx, undefined, { silent: true })
+  await sessions.createSessionForUser(userId, ctx, undefined, { silent: true, signedInAt: current?.user.id === userId ? current.session.createdAt : undefined })
 }
 
 export function registerAccountRoutes<TUser extends AuthUser>({ authRoute, sessions, stepUp, account, clearPendingCookie }: AccountRoutesDeps<TUser>): void {
