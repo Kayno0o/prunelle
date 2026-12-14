@@ -1,6 +1,6 @@
 // The generated entry files of the client build (the island runtime, the region bundle, one per island) and the hydrate strategies its loader keeps.
 
-import type { CallExpression } from 'oxc-parser'
+import type { CallExpression, Node } from 'oxc-parser'
 import type { BundleEnv } from './bundle'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -10,7 +10,7 @@ import { SVG_CHILD_TAGS } from '../compiler/emit'
 import { getExprContext } from '../compiler/expr-context'
 import { literalArrayConsts } from '../compiler/scope'
 import { filterMeaningfulChildren, isComponentTag, jsxTagName, unwrapTsExpr } from '../compiler/shared'
-import { matchJsxMapCall } from '../compiler/slots'
+import { classifyJsxChild, compilesToBranch, matchJsxMapCall } from '../compiler/slots'
 import { isTsFile } from './files'
 
 const LEADING_DOT_SLASH_RE = /^\.\//
@@ -23,6 +23,10 @@ const SVG_CHILD_HINT_RE = /<(?:path|circle|rect|line|polyline|polygon|ellipse|g|
 const DYNAMIC_ISLANDS_RE = /\bpru-island\b|\bdefineIslandElement\b/
 const SIGNAL_EQUALS_FALLBACK_RE = /\bsignal\s*(?:<[^>]*>)?\s*\([^)]*,/
 const SELECTOR_FN_FALLBACK_RE = /\bselector\s*(?:<[^>]*>)?\s*\([^)]*,/
+// A JSX file with no analysis keeps computed support on any conditional, which may compile to branch(); compiled code on a branch() call.
+const CONDITIONAL_FALLBACK_RE = /&&|\|\||\?/
+const BRANCH_CALL_RE = /\bbranch\s*(?:as\s+\w+\s*)?[(,}]/
+const JSX_FILE_RE = /\.[jt]sx$/
 
 export interface ClientRuntimeFeatures {
   hasComputed: boolean
@@ -300,6 +304,15 @@ function recordSoleChildExpr(node: Extract<Parameters<typeof unwrapTsExpr>[0], {
     out.add(unwrapTsExpr(kids[0]!.expression))
 }
 
+// A child the DOM compiler renders through branch(): a conditional `expr` child of an element, or the one conditional child of a component.
+function hasBranchChild(parent: Extract<Node, { type: 'JSXElement' | 'JSXFragment' }>, analysis: ClientAnalysis): boolean {
+  const kids = filterMeaningfulChildren(parent.children)
+  const soleOfComponent = kids.length === 1 && parent.type === 'JSXElement' && isComponentTag(jsxTagName(parent.openingElement.name))
+  return kids.some(kid => kid.type === 'JSXExpressionContainer' && kid.expression.type !== 'JSXEmptyExpression'
+    && (soleOfComponent || classifyJsxChild(kid, analysis.jsxNodes)?.kind === 'expr')
+    && compilesToBranch(kid.expression, analysis.jsxNodes, getExprContext(analysis)))
+}
+
 function scanClientAstFeatures(
   analysis: ClientAnalysis,
   src: string,
@@ -316,14 +329,15 @@ function scanClientAstFeatures(
   const checkLoopIdx = !flags.hasLoopIndex && hasMapCall
   const checkLoopHyd = !flags.hasLoopHydrate && hasMapCall
   const checkLoop = checkMap || checkLoopIdx || checkLoopHyd
-  if (!checkLoop && !checkSvg && !checkSigEq && !checkSelFn)
+  const checkBranch = !flags.hasComputed && analysis.hasJsx
+  if (!checkLoop && !checkSvg && !checkSigEq && !checkSelFn && !checkBranch)
     return
   let soleChildExprs: Set<unknown> | undefined
   let emptyInitSignals: ReadonlySet<string> | undefined
   let staticArrays: ReadonlySet<string> | undefined
   const isDone = (): boolean =>
     (!checkMap || flags.hasLoopMulti) && (!checkLoopIdx || flags.hasLoopIndex) && (!checkLoopHyd || flags.hasLoopHydrate)
-    && (!checkSvg || flags.hasSvg) && (!checkSigEq || flags.hasSignalEquals) && (!checkSelFn || flags.hasSelectorFn)
+    && (!checkSvg || flags.hasSvg) && (!checkSigEq || flags.hasSignalEquals) && (!checkSelFn || flags.hasSelectorFn) && (!checkBranch || flags.hasComputed)
   const inspectMap = (node: Parameters<typeof matchJsxMapCall>[0]): void => {
     const match = matchJsxMapCall(node, analysis.jsxNodes)
     if (match === undefined)
@@ -353,6 +367,8 @@ function scanClientAstFeatures(
       checkCallOptionFeatures(node, signalLocals, selectorLocals, prunelleNamespaces, flags)
     if (checkLoop && (!flags.hasLoopMulti || !flags.hasLoopIndex || !flags.hasLoopHydrate))
       inspectMap(node)
+    if (checkBranch && !flags.hasComputed && (node.type === 'JSXElement' || node.type === 'JSXFragment') && hasBranchChild(node, analysis))
+      flags.hasComputed = true
     return undefined
   })
 }
@@ -372,6 +388,26 @@ function withoutComments(file: string, src: string): string {
 }
 
 /** Static client-bundle feature flags so `Bun.build({ define })` dead-code-eliminates unused reactivity/loader paths. */
+// A client file the module graph did not analyze: each flag its text may need stays on.
+function scanUnanalyzedFeatures(file: string, src: string, flags: ClientRuntimeFeatures): void {
+  if (!flags.hasLoopMulti && src.includes('.map('))
+    flags.hasLoopMulti = true
+  if (!flags.hasLoopIndex && src.includes('.map('))
+    flags.hasLoopIndex = true
+  if (!flags.hasLoopHydrate && (src.includes('.map(') || src.includes('dom-loop')))
+    flags.hasLoopHydrate = true
+  if (!flags.hasUseId && /\buseId\b/.test(src))
+    flags.hasUseId = true
+  if (!flags.hasUserEffect && /\b(?:effect|resource)\s*\(/.test(src))
+    flags.hasUserEffect = true
+  if (!flags.hasSignalEquals && SIGNAL_EQUALS_FALLBACK_RE.test(src))
+    flags.hasSignalEquals = true
+  if (!flags.hasSelectorFn && SELECTOR_FN_FALLBACK_RE.test(src))
+    flags.hasSelectorFn = true
+  if (!flags.hasComputed && (JSX_FILE_RE.test(file) ? CONDITIONAL_FALLBACK_RE : BRANCH_CALL_RE).test(src))
+    flags.hasComputed = true
+}
+
 export function clientRuntimeFeatures(env: BundleEnv, pluginClientEntries: readonly string[], hasScriptProps: boolean): ClientRuntimeFeatures {
   const { files, hasExternalDep } = collectClientFiles(env, pluginClientEntries)
   const fallback = hasExternalDep || env.isDev
@@ -410,20 +446,7 @@ export function clientRuntimeFeatures(env: BundleEnv, pluginClientEntries: reado
     if (!flags.hasDynamicIslands && inCode(DYNAMIC_ISLANDS_RE))
       flags.hasDynamicIslands = true
     if (analysis === undefined) {
-      if (!flags.hasLoopMulti && src.includes('.map('))
-        flags.hasLoopMulti = true
-      if (!flags.hasLoopIndex && src.includes('.map('))
-        flags.hasLoopIndex = true
-      if (!flags.hasLoopHydrate && (src.includes('.map(') || src.includes('dom-loop')))
-        flags.hasLoopHydrate = true
-      if (!flags.hasUseId && /\buseId\b/.test(src))
-        flags.hasUseId = true
-      if (!flags.hasUserEffect && /\b(?:effect|resource)\s*\(/.test(src))
-        flags.hasUserEffect = true
-      if (!flags.hasSignalEquals && SIGNAL_EQUALS_FALLBACK_RE.test(src))
-        flags.hasSignalEquals = true
-      if (!flags.hasSelectorFn && SELECTOR_FN_FALLBACK_RE.test(src))
-        flags.hasSelectorFn = true
+      scanUnanalyzedFeatures(file, src, flags)
       continue
     }
     const { signalLocals, selectorLocals, prunelleNamespaces } = scanClientImportFeatures(analysis, src, flags)

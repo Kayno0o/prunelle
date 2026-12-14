@@ -86,3 +86,40 @@ describe('runtime feature flags follow code an island can run (#536)', () => {
     expect(hasSvgPath(code)).toBe(true)
   })
 })
+
+// With computed support on, an effect checks whether a computed it reads changed; off, the bundler drops that check.
+const hasComputedPath = (code: string): boolean => /checkDeps\d*\(/.test(code)
+
+describe('the computed flag follows the conditional children that compile to branch() (#564)', () => {
+  it('keeps computed support for a conditional child calling a helper, with no computed() in the app', async () => {
+    const code = await clientCode({
+      'src/ui/Plain.tsx': PLAIN,
+      'src/components/Isl.tsx': island('import { Plain } from \'../ui/Plain\'', '{n.value > 0 && field()}', 'const field = () => <input aria-label="Name" />'),
+    })
+    expect(hasComputedPath(code)).toBe(true)
+  })
+
+  it('keeps computed support for the one conditional child of a component', async () => {
+    const code = await clientCode({
+      'src/ui/Plain.tsx': 'export function Plain(props) { return <span>{props.children}</span> }\n',
+      'src/components/Isl.tsx': island('import { Plain } from \'../ui/Plain\'', '<Plain>{n.value > 0 && <b>many</b>}</Plain>'),
+    })
+    expect(hasComputedPath(code)).toBe(true)
+  })
+
+  it('leaves it off for a JSX branch of an element, which show() renders', async () => {
+    const code = await clientCode({
+      'src/ui/Plain.tsx': PLAIN,
+      'src/components/Isl.tsx': island('import { Plain } from \'../ui/Plain\'', '{n.value > 0 && <b>many</b>}'),
+    })
+    expect(hasComputedPath(code)).toBe(false)
+  })
+
+  it('leaves it off for an island whose conditional children render text', async () => {
+    const code = await clientCode({
+      'src/ui/Plain.tsx': PLAIN,
+      'src/components/Isl.tsx': island('import { Plain } from \'../ui/Plain\'', '{n.value > 0 ? \'some\' : \'none\'}'),
+    })
+    expect(hasComputedPath(code)).toBe(false)
+  })
+})
