@@ -29,7 +29,13 @@ async function startApp() {
     const schema = ${SCHEMA}
     export const plain = action(schema, input => ({ len: input.msg.length }))
     export const big = action(schema, input => ({ len: input.msg.length }), { maxBodySize: 4096 })
-    export const small = action(schema, input => ({ len: input.msg.length }), { maxBodySize: 50 })
+    export const huge = action(schema, input => ({ len: input.msg.length }), { maxBodySize: 100000 })
+    export const small =action(schema, input => ({ len: input.msg.length }), { maxBodySize: 50 })
+  `)
+  writeFileSync(join(dir, 'src/routes/_middleware.ts'), `
+    import type { Middleware } from 'prunelle/server'
+    const read: Middleware = async (ctx, next) => (ctx.request.method === 'POST' && ctx.url.pathname.startsWith('/readbody') ? ctx.text('mw read ' + (await ctx.request.text()).length) : next())
+    export default read
   `)
   writeFileSync(join(dir, 'src/routes/index.tsx'), `
     import { big, plain, small } from '../actions/caps'
@@ -76,6 +82,19 @@ describe('an action sets its own body cap (#480)', () => {
       expect((await call(urlOf('plain'), json(1000))).status).toBe(413)
       expect((await call(urlOf('plain'), json(100))).status).toBe(200)
       expect((await call('/api/upload', 'a'.repeat(200), false)).status).toBe(200)
+    }
+    finally {
+      stop()
+    }
+  })
+
+  it('keeps the global cap on a request no action targets, before a middleware reads it (#550)', async () => {
+    const { call, urlOf, stop } = await startApp()
+    try {
+      expect((await call('/readbody', 'a'.repeat(5000), false)).status).toBe(413)
+      expect((await call('/', 'a'.repeat(5000), false)).status).toBe(413)
+      expect((await call('/readbody', 'a'.repeat(100), false)).status).toBe(200)
+      expect((await call(urlOf('huge'), json(5000))).status).toBe(200)
     }
     finally {
       stop()

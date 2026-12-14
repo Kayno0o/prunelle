@@ -357,6 +357,13 @@ export function createRequestHandler(deps: RequestHandlerDeps) {
         if (rewrittenAction !== undefined)
           return await dispatchAction(rewrittenAction, request, url, effectivePath, remoteIp, bodyLimited, requestId, { ctx, cookieStore })
       }
+      // No action targets this request, so a cap an action raised past the global one does not apply: refuse before any middleware reads the body.
+      if (!bodyLimited && request.body !== null) {
+        const checked = await checkBodyLimit(request, false, cookieStore, requestId)
+        if (checked instanceof Response)
+          return checked
+        ctx.request = checked
+      }
       const { scopedPath: effectiveScopedPath, staticPath: effectiveStaticPath } = effective
 
       const method = request.method.toUpperCase()
