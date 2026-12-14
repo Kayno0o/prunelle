@@ -472,6 +472,35 @@ export default function Home({ slug }: { slug: string }) {
     expect(warnings[1]).toContain('did you mean "/pricing"?')
   })
 
+  it('accepts links to plugin api.route paths, :param ones included, when the probe cannot reach the registration', async () => {
+    const oauth = definePlugin({
+      name: 'oauth',
+      server() { throw new Error('DISCORD_ID is not set') },
+    })
+    const root = makeTempApp({
+      'src/auth/oauth.ts': `
+export function server(api: { route: (method: string, path: string, handler: () => Response) => void }) {
+  api.route('GET', '/auth/:provider', () => new Response('ok'))
+  api.route('GET', '/auth/logout', () => new Response('bye'))
+}
+`,
+      'src/routes/index.tsx': `
+export default function Home() {
+  return (
+    <div>
+      <a href="/auth/discord">Discord</a>
+      <a href="/auth/logout">Logout</a>
+      <a href="/nowhere">Nowhere</a>
+    </div>
+  )
+}
+`,
+    })
+    const warnings = await runCheckLinksOn(root, { plugins: [oauth] })
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('"/nowhere"')
+  })
+
   it('checks Markdown links and HTML <a> in content collections while ignoring code fences, inline code, frontmatter, and ignore comments', async () => {
     const root = makeTempApp({
       'src/posts.ts': `

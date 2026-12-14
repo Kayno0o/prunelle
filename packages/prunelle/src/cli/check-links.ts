@@ -14,6 +14,7 @@ import { walk } from '../compiler/ast'
 import { calleeName, formatDiagnostic, formatLoc, offsetToLineCol, unwrapTsExpr } from '../compiler/shared'
 import { createAppContext, I18N_CONFIG_SERVICE, pickRuntimeConfig, runWithAppContext } from '../plugins/index'
 import { BUILTIN_PARAM_MATCHERS, extractMatcherFn } from '../server/param-matchers'
+import { sourcePluginRoutes } from './check-links-routes'
 import { compileDynamicPatterns, type DynamicSegment, normalizePathname, patternMatchesPrefix, patternMatchesTemplate, staticPrefixOfPattern } from './check-links-patterns'
 import { decodeRequestPath } from '../server/request-path'
 import { type PluginRouteClaim, shadowedPages, shadowMessage } from '../server/plugin-route-shadow'
@@ -523,7 +524,7 @@ export async function checkAppLinks(input: LinkCheckInput): Promise<string[]> {
     const knownPathList = isDynamic && analysis.hasPaths ? await evaluateRoutePaths(file, analysis, appCtx) : undefined
     register(pattern, { pattern, fileRel: relPosix(root, file), isDynamic, knownPaths: knownPathList !== undefined ? new Set(knownPathList.map(decodePathname)) : undefined, knownPathList })
   }
-  probe.pluginRoutes.forEach(p => register(p, { pattern: p, isDynamic: p.includes(':') || p.includes('*') }))
+  new Set([...probe.pluginRoutes, ...sourcePluginRoutes(root, analyses)]).forEach(p => register(p, { pattern: p, isDynamic: p.includes(':') || p.includes('*') }))
   if (input.errors !== undefined) {
     const pages = pageFiles.map(file => ({ path: fileToRoutePath(routesDir, file), file: relPosix(root, file) }))
     for (const shadow of shadowedPages(pages, probe.claims))
