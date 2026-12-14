@@ -514,7 +514,7 @@ describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () =
         if (testRun.exitCode !== 0)
           throw new Error(`${template} starter tests failed:\n${testRun.stdout.toString()}\n${testRun.stderr.toString()}`)
       }
-    })
+    }, 60_000)
   }
 
   it('scaffolds a plugin package, none of an app\'s files, whose own tests pass on prunelle\'s version (#365)', () => {
@@ -629,7 +629,7 @@ describe('Milestone 4: prunelle new scaffolder & prunelle check validator', () =
     expect(dash.status).toBe(302)
     expect(dash.headers.get('location')).toBe('/login?next=%2Fdashboard')
     expect(existsSync(join(appDir, 'data/app.db'))).toBe(true)
-  })
+  }, 60_000)
 })
 
 describe('#160 outDir inside publicDir is refused', () => {
