@@ -83,7 +83,7 @@ export function withoutBindings(rewrites: ReadonlyMap<string, string>, patterns:
   return kept
 }
 
-/** True when a JSX prop expression is statically stable (non-rewritten identifier, literal, function, or constant array/object) and needs no reactive getter. */
+/** True when a JSX prop expression is statically stable (non-rewritten identifier, literal, function, pure ops over static bindings, or constant array/object) and needs no reactive getter. */
 export function isStaticPropExpr(rawNode: Node, scopeRewrites: ReadonlyMap<string, string>): boolean {
   const node = unwrapTsExpr(rawNode)
   switch (node.type) {
@@ -94,8 +94,21 @@ export function isStaticPropExpr(rawNode: Node, scopeRewrites: ReadonlyMap<strin
     case 'Identifier':
       return !scopeRewrites.has(node.name)
     case 'UnaryExpression':
-      return (node.operator === '-' || node.operator === '+' || node.operator === '!' || node.operator === '~' || node.operator === 'void')
+      return (node.operator === '-' || node.operator === '+' || node.operator === '!' || node.operator === '~' || node.operator === 'void' || node.operator === 'typeof')
         && isStaticPropExpr(node.argument, scopeRewrites)
+    case 'BinaryExpression':
+      // `in` on a reactive `store()` tracks key existence, so only non-`in` binary ops over static operands stay static.
+      return node.operator !== 'in' && isStaticPropExpr(node.left, scopeRewrites) && isStaticPropExpr(node.right, scopeRewrites)
+    case 'LogicalExpression':
+      return isStaticPropExpr(node.left, scopeRewrites) && isStaticPropExpr(node.right, scopeRewrites)
+    case 'ConditionalExpression':
+      return isStaticPropExpr(node.test, scopeRewrites) && isStaticPropExpr(node.consequent, scopeRewrites) && isStaticPropExpr(node.alternate, scopeRewrites)
+    case 'CallExpression': {
+      const c = node.callee
+      return c.type === 'MemberExpression' && !c.computed && c.object.type === 'Identifier' && c.object.name === 'Math'
+        && c.property.type === 'Identifier' && c.property.name !== 'random' && !scopeRewrites.has('Math')
+        && node.arguments.every(a => a.type !== 'SpreadElement' && isStaticPropExpr(a, scopeRewrites))
+    }
     case 'TemplateLiteral':
       return node.expressions.every(e => isStaticPropExpr(e, scopeRewrites))
     case 'ArrayExpression':
@@ -111,6 +124,14 @@ export function isStaticPropExpr(rawNode: Node, scopeRewrites: ReadonlyMap<strin
     default:
       return false
   }
+}
+
+export function hasLazyJsxDecl(body: Node | null): boolean {
+  return body?.type === 'BlockStatement' && body.body.some(s =>
+    s.type === 'VariableDeclaration' && s.kind === 'const' && s.declarations.length === 1
+    && s.declarations[0]!.id.type === 'Identifier' && s.declarations[0]!.init !== null
+    && isJsxNode(unwrapParens(s.declarations[0]!.init)),
+  )
 }
 
 export interface DestructuredParam {
@@ -164,12 +185,14 @@ function computePropRewrites(
   pVar: string,
   outerRewrites: ReadonlyMap<string, string>,
   body: Node | null,
-): { rewrites: Map<string, string>, prelude: string } {
+): { rewrites: Map<string, string>, paramRewrites: Map<string, string>, prelude: string } {
   const rewrites = new Map(outerRewrites)
+  const paramRewrites = new Map(outerRewrites)
   const hoisted: string[] = []
   const propReads = patternReads(ctx, destructured.pattern, pVar, outerRewrites, hoisted)
   const mutated = collectMutatedNames(body, new Set(propReads.keys()))
   for (const [name, read] of propReads) {
+    paramRewrites.set(name, read)
     if (mutated.has(name)) {
       // A mutated destructured prop becomes a local `let` binding initialized once, avoiding invalid assignment targets like `(a === undefined ? b : a) = c`.
       hoisted.push(`let ${name} = ${read};`)
@@ -179,7 +202,7 @@ function computePropRewrites(
       rewrites.set(name, read)
     }
   }
-  return { rewrites, prelude: hoisted.join(' ') }
+  return { rewrites, paramRewrites, prelude: hoisted.join(' ') }
 }
 
 // Puts the hoisted default statements at the start of a body, giving an expression body a block to hold them.
@@ -199,6 +222,7 @@ function buildCompiledFunction(ctx: PropCompilerContext, fn: ArrowFunctionExpres
   if (fn.type !== 'ArrowFunctionExpression' && fn.id !== null)
     baseRewrites.delete(fn.id.name)
   let propRewrites = baseRewrites
+  let paramRewrites = new Map(baseRewrites)
   let prelude = ''
 
   if (destructured !== undefined) {
@@ -206,23 +230,38 @@ function buildCompiledFunction(ctx: PropCompilerContext, fn: ArrowFunctionExpres
       ? ` = ${compileExpression(destructured.defaultExpr, baseRewrites)}`
       : ''
     fnEditor.replace(destructured.replaceStart - offset, destructured.replaceEnd - offset, `${pVar}${destructured.typeAnn}${defSuffix}`)
-    ;({ rewrites: propRewrites, prelude } = computePropRewrites(ctx, destructured, pVar, baseRewrites, fn.body))
+    ;({ rewrites: propRewrites, paramRewrites, prelude } = computePropRewrites(ctx, destructured, pVar, baseRewrites, fn.body))
   }
 
-  for (let i = 1; i < fn.params.length; i++) {
+  for (let i = destructured !== undefined ? 1 : 0; i < fn.params.length; i++) {
     const extraParam = fn.params[i]!
-    patchParamDefaults(extraParam, propRewrites, fnEditor, offset, compileExpression)
+    patchParamDefaults(extraParam, paramRewrites, fnEditor, offset, compileExpression)
+    paramRewrites = withoutBindings(paramRewrites, [extraParam])
     propRewrites = withoutBindings(propRewrites, [extraParam])
   }
 
-  if (fn.body !== null)
-    fnEditor.replace(fn.body.start - offset, fn.body.end - offset, withPrelude(compileExpression(fn.body, propRewrites), fn.body, prelude))
+  if (fn.body !== null) {
+    if ((propRewrites.size > 0 || hasLazyJsxDecl(fn.body)) && fn.body.type === 'BlockStatement') {
+      if (prelude !== '')
+        fnEditor.replace(fn.body.start + 1 - offset, fn.body.start + 1 - offset, ` ${prelude}`)
+      compileBodyStatements(ctx, fn.body, propRewrites, fnEditor, offset)
+    }
+    else {
+      fnEditor.replace(fn.body.start - offset, fn.body.end - offset, withPrelude(compileExpression(fn.body, propRewrites), fn.body, prelude))
+    }
+  }
   return fnEditor.toString()
 }
 
 // Compiles each statement of a component body with the prop reads active, deferring a JSX-valued `const` that only JSX slots read.
-function compileBodyStatements(ctx: PropCompilerContext, body: Extract<Node, { type: 'BlockStatement' }>, propRewrites: Map<string, string>): void {
-  const { editor, jsxNodes, compileExpression } = ctx
+function compileBodyStatements(
+  ctx: PropCompilerContext,
+  body: Extract<Node, { type: 'BlockStatement' }>,
+  propRewrites: Map<string, string>,
+  targetEditor: SourceEditor,
+  offset: number,
+): void {
+  const { jsxNodes, compileExpression } = ctx
   const shadowed = new Set<string>()
   for (const stmt of body.body) {
     if (stmt.type === 'FunctionDeclaration' && stmt.id !== null)
@@ -247,14 +286,14 @@ function compileBodyStatements(ctx: PropCompilerContext, body: Extract<Node, { t
       const jsxInit = unwrapParens(decl.init!)
       const varName = (decl.id as Extract<Node, { type: 'Identifier' }>).name
       if (isJsxNode(jsxInit) && isSafeLazyJsxRef(varName, stmts.slice(i + 1))) {
-        editor.replace(stmt.start, stmt.end, `const ${varName} = () => ${compileExpression(jsxInit, active)};`)
+        targetEditor.replace(stmt.start - offset, stmt.end - offset, `const ${varName} = () => ${compileExpression(jsxInit, active)};`)
         propRewrites.set(varName, `${varName}()`)
         shadowed.delete(varName)
         continue
       }
     }
     if (active.size > 0 || containsJsx(stmt, jsxNodes))
-      editor.replace(stmt.start, stmt.end, compileExpression(stmt, active))
+      targetEditor.replace(stmt.start - offset, stmt.end - offset, compileExpression(stmt, active))
     if (stmt.type === 'VariableDeclaration') {
       for (const d of stmt.declarations)
         collectPatternNames(d.id, shadowed)
@@ -270,6 +309,7 @@ function processFunction(ctx: PropCompilerContext, fn: ArrowFunctionExpression |
 
   const destructured = extractDestructuredParam(code, fn.params[0])
   let propRewrites = new Map<string, string>()
+  let paramRewrites = new Map<string, string>()
   let prelude = ''
 
   if (destructured !== undefined) {
@@ -278,25 +318,20 @@ function processFunction(ctx: PropCompilerContext, fn: ArrowFunctionExpression |
       ? ` = ${compileExpression(destructured.defaultExpr, new Map())}`
       : ''
     editor.replace(destructured.replaceStart, destructured.replaceEnd, `${pVar}${destructured.typeAnn}${defSuffix}`)
-    ;({ rewrites: propRewrites, prelude } = computePropRewrites(ctx, destructured, pVar, new Map(), fn.body))
+    ;({ rewrites: propRewrites, paramRewrites, prelude } = computePropRewrites(ctx, destructured, pVar, new Map(), fn.body))
   }
 
   for (let i = 1; i < fn.params.length; i++) {
     const extraParam = fn.params[i]!
-    patchParamDefaults(extraParam, propRewrites, editor, 0, compileExpression)
+    patchParamDefaults(extraParam, paramRewrites, editor, 0, compileExpression)
+    paramRewrites = withoutBindings(paramRewrites, [extraParam])
     propRewrites = withoutBindings(propRewrites, [extraParam])
   }
 
-  const hasLazyJsxDecl = fn.body.type === 'BlockStatement' && fn.body.body.some(s =>
-    s.type === 'VariableDeclaration' && s.kind === 'const' && s.declarations.length === 1
-    && s.declarations[0]!.id.type === 'Identifier' && s.declarations[0]!.init !== null
-    && isJsxNode(unwrapParens(s.declarations[0]!.init)),
-  )
-
-  if ((propRewrites.size > 0 || hasLazyJsxDecl) && fn.body.type === 'BlockStatement') {
+  if ((propRewrites.size > 0 || hasLazyJsxDecl(fn.body)) && fn.body.type === 'BlockStatement') {
     if (prelude !== '')
       editor.replace(fn.body.start + 1, fn.body.start + 1, ` ${prelude}`)
-    compileBodyStatements(ctx, fn.body, propRewrites)
+    compileBodyStatements(ctx, fn.body, propRewrites, editor, 0)
   }
   else {
     editor.replace(fn.body.start, fn.body.end, withPrelude(compileExpression(fn.body, propRewrites), fn.body, prelude))

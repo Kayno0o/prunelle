@@ -18,6 +18,13 @@ export const enum F {
   INIT = 512,
   KEPT = 1024,
   PARENT = 2048,
+  ERROR = 4096,
+}
+
+export class CyclicError extends Error {}
+
+export function throwCyclic(): never {
+  throw new CyclicError('prunelle: cyclic computed')
 }
 
 export interface Link {
@@ -173,7 +180,7 @@ export function shouldRun(sub: SubNode): boolean {
           if (!(cf & F.DISPOSED)) {
             if (cf & F.DIRTY) {
               if (cf & F.RUNNING)
-                throw new Error('prunelle: cyclic computed')
+                throwCyclic()
               active = comp
               comp.r()
               active = undefined
@@ -213,7 +220,7 @@ export function shouldRun(sub: SubNode): boolean {
         const child = cur as unknown as ComputedLike
         if (dirty) {
           if (child.f & F.RUNNING)
-            throw new Error('prunelle: cyclic computed')
+            throwCyclic()
           active = child
           child.r()
           active = undefined
@@ -548,6 +555,9 @@ export function disposeRowOwner(owner: Owner): void {
     releaseOwned(owner)
 }
 
+let runCleanup: (fn: () => void) => void = fn => fn()
+export const setCleanupRunner = (fn: (cb: () => void) => void): void => { runCleanup = fn }
+
 // Pops the head each time, so a cleanup that disposes a sibling cannot cut the walk short; every child and cleanup runs even if one throws.
 export function releaseOwned(owner: Owner): void {
   if (!owner.fs && !owner.cl) {
@@ -579,7 +589,7 @@ export function releaseOwned(owner: Owner): void {
       cur.cl = undefined
       for (let i = fns.length - 1; i >= 0; i--) {
         try {
-          fns[i]!()
+          runCleanup(fns[i]!)
         }
         catch (err) {
           ;(errors ??= []).push(err)

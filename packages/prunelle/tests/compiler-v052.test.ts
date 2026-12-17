@@ -521,7 +521,7 @@ describe('#61 compiler & runtime fixes for v0.5.2', () => {
         )
       }
     `).code
-    expect(mathInSvg).toContain('__template("<mrow><mi>x</mi></mrow>");')
+    expect(mathInSvg).toContain('__template("<mrow><mi>x</mi></mrow>", 2);')
   })
 })
 

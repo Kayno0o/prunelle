@@ -126,6 +126,11 @@ export function raw(html: string): Html {
   return { __html: html, [RAW_HTML]: true } as unknown as Html
 }
 
+/** Component dynamic children wrapper: empty string becomes `null` so `{children && <div class="wrap">{children}</div>}` matches DOM falsiness (#575). */
+export function ssrRawChild(html: string): Html | null {
+  return html === '' ? null : raw(html)
+}
+
 /** HTML strips one leading newline after `<textarea>` and `<pre>`; double it so the parsed text keeps it. */
 export function ssrLeadNl(html: string): string {
   return html.startsWith('\n') || html.startsWith('\r') ? `\n${html}` : html
@@ -415,8 +420,8 @@ export function ssrInIsland(render: () => string, chunk?: string, hydrate?: Hydr
 
 
 /** Lazily evaluates non-async component children on first read inside the component's dynamic context, memoizing the result. */
-export function ssrChildProp<P extends Record<string, unknown>>(props: P, fn: () => Html): P {
-  let cached: Html | undefined
+export function ssrChildProp<P extends Record<string, unknown>>(props: P, fn: () => Html | null): P {
+  let cached: Html | null | undefined
   let evaluated = false
   return Object.defineProperty(props, 'children', {
     enumerable: true,
@@ -424,7 +429,8 @@ export function ssrChildProp<P extends Record<string, unknown>>(props: P, fn: ()
     get() {
       if (!evaluated) {
         evaluated = true
-        cached = fn()
+        const res = fn()
+        cached = isRawHtml(res) && res.__html === '' ? null : res
       }
       return cached
     },

@@ -16,17 +16,35 @@ export type ExternalValueDef =
 export type LocalTypeDef = Extract<Node, { type: 'TSInterfaceDeclaration' | 'TSTypeAliasDeclaration' }> | ExternalValueDef
 export type LocalTypeMap = ReadonlyMap<string, readonly LocalTypeDef[]>
 
+export type ScopedBindingKind =
+  | 'primitive'
+  | 'number'
+  | 'string'
+  | 'safe-string'
+  | 'prim-signal'
+  | 'num-signal'
+  | 'str-signal'
+  | 'signal'
+  | 'object'
+  | 'array'
+  | 'fn'
+  | 'unknown'
+
 export interface ScopedParamBinding {
-  kind: 'primitive' | 'number' | 'string' | 'prim-signal' | 'object' | 'unknown' | 'shadow'
+  kind: ScopedBindingKind
   objInfo?: ObjectTypePrimitives | undefined
   arrayElemPrims?: ReadonlySet<string> | undefined
   arrayElemObjInfo?: ObjectTypePrimitives | undefined
   primArrayElemKind?: PrimitiveKind | undefined
+  fnReturn?: 'number' | 'string' | 'safe-string' | 'primitive' | 'unknown' | undefined
+  fnReturnObjInfo?: ObjectTypePrimitives | undefined
+  hasJsx?: boolean | undefined
 }
 
 export interface FnParamScope {
   start: number
   end: number
+  isFn?: boolean | undefined
   bindings: Map<string, ScopedParamBinding>
 }
 
@@ -38,8 +56,17 @@ export function lookupFnScope(scopes: readonly FnParamScope[] | undefined, node:
     if (s.start <= node.start && node.end <= s.end) {
       const binding = s.bindings.get(name)
       if (binding !== undefined)
-        return binding.kind === 'shadow' ? undefined : binding
+        return binding
     }
+  }
+  return undefined
+}
+
+export function findBindingScope(scopes: readonly FnParamScope[], node: Node, name: string): FnParamScope | undefined {
+  for (let i = 0; i < scopes.length; i++) {
+    const s = scopes[i]!
+    if (s.start <= node.start && node.end <= s.end && s.bindings.has(name))
+      return s
   }
   return undefined
 }
@@ -111,10 +138,12 @@ export function inferArrayLiteralElemKind(node: Node): PrimitiveKind | undefined
   return kind
 }
 
-export function findEnclosingScope(scopes: readonly FnParamScope[], node: Node): FnParamScope | undefined {
+export function findEnclosingScope(scopes: readonly FnParamScope[], node: Node, fnOnly = false): FnParamScope | undefined {
   let best: FnParamScope | undefined
   for (let i = scopes.length - 1; i >= 0; i--) {
     const s = scopes[i]!
+    if (fnOnly && !s.isFn)
+      continue
     if (s.start <= node.start && node.end <= s.end && (best === undefined || (s.end - s.start) < (best.end - best.start)))
       best = s
   }
@@ -125,7 +154,38 @@ export function shadowNamesInScope(names: Iterable<string>, scope: FnParamScope 
   if (scope === undefined)
     return
   for (const name of names)
-    scope.bindings.set(name, { kind: scope.bindings.has(name) ? 'unknown' : 'shadow' })
+    scope.bindings.set(name, { kind: 'unknown' })
+}
+
+function isSafeSignalValueParent(node: Node, parent: Node | undefined): boolean {
+  if (parent === undefined)
+    return false
+  if (parent.type === 'MemberExpression')
+    return parent.object === node
+  return parent.type === 'UnaryExpression' || parent.type === 'BinaryExpression' || parent.type === 'LogicalExpression'
+    || parent.type === 'ConditionalExpression' || parent.type === 'SpreadElement'
+}
+
+function isNamedMember(node: Node, objName: string, propName: string): boolean {
+  return node.type === 'MemberExpression' && !node.computed && node.object.type === 'Identifier' && node.object.name === objName
+    && node.property.type === 'Identifier' && node.property.name === propName
+}
+
+function isUnsafeSignalCall(node: CallExpression, parent: Node | undefined, name: string): boolean {
+  if (node.callee.type !== 'MemberExpression')
+    return false
+  if (isNamedMember(node.callee, name, 'peek'))
+    return !isSafeSignalValueParent(node, parent)
+  const obj = unwrapExpr(node.callee.object)
+  const isValObj = isNamedMember(obj, name, 'value')
+    || (obj.type === 'CallExpression' && isNamedMember(obj.callee, name, 'peek'))
+  return isValObj && (node.callee.computed || (node.callee.property.type === 'Identifier' && MUTATING_ARRAY_METHODS.has(node.callee.property.name)))
+}
+
+function isDirectMutation(node: Node, name: string): boolean {
+  return (node.type === 'AssignmentExpression' && rootIdentifierName(node.left) === name)
+    || (node.type === 'UpdateExpression' && rootIdentifierName(node.argument) === name)
+    || (node.type === 'UnaryExpression' && node.operator === 'delete' && rootIdentifierName(node.argument) === name)
 }
 
 export function isEmptySignalSyncSafe(name: string, decl: Node, fnBody: Node): boolean {
@@ -143,21 +203,15 @@ export function isEmptySignalSyncSafe(name: string, decl: Node, fnBody: Node): b
       safe = false
       return
     }
-    if (node.type === 'AssignmentExpression' && node.left.type === 'MemberExpression' && !node.left.computed && node.left.object.type === 'Identifier' && node.left.object.name === name) {
+    if (isDirectMutation(node, name) || (isNamedMember(node, name, 'value') && !isSafeSignalValueParent(node, parent)) || (node.type === 'CallExpression' && isUnsafeSignalCall(node, parent, name))) {
       safe = false
       return
     }
-    if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression' && !node.callee.computed && node.callee.property.type === 'Identifier' && MUTATING_ARRAY_METHODS.has(node.callee.property.name)) {
-      const obj = unwrapExpr(node.callee.object)
-      if (obj.type === 'MemberExpression' && !obj.computed && obj.object.type === 'Identifier' && obj.object.name === name && obj.property.type === 'Identifier' && obj.property.name === 'value') {
-        safe = false
-        return
-      }
-    }
+    const nextParent = TS_WRAPPERS.has(node.type) ? parent : node
     walk(node, (child) => {
       if (child === node)
         return undefined
-      visit(child, node)
+      visit(child, nextParent)
       return false
     })
   }
@@ -430,7 +484,7 @@ export function extractArrayElementPrimitives(typeNode: Node | null | undefined,
 
 export const PRIMITIVE_GLOBALS = new Set(['String', 'Number', 'Boolean', 'parseInt', 'parseFloat', 'encodeURI', 'encodeURIComponent', 'decodeURI', 'decodeURIComponent'])
 export const PRIMITIVE_METHODS = new Set(['toString', 'toFixed', 'toPrecision', 'toExponential', 'toLocaleString', 'toLocaleDateString', 'toLocaleTimeString', 'toISOString', 'toUpperCase', 'toLowerCase', 'toLocaleUpperCase', 'toLocaleLowerCase', 'trim', 'trimStart', 'trimEnd', 'join', 'padStart', 'padEnd', 'repeat', 'replace', 'replaceAll', 'substring', 'substr', 'charAt', 'charCodeAt', 'codePointAt', 'indexOf', 'lastIndexOf', 'includes', 'startsWith', 'endsWith', 'getTime', 'getFullYear', 'getMonth', 'getDate', 'getHours', 'getMinutes', 'getSeconds'])
-export const PRIMITIVE_PROPS = new Set(['length', 'size', 'byteLength'])
+export const PRIMITIVE_PROPS = new Set(['length', 'byteLength'])
 export const PRIMITIVE_IDENTIFIERS = new Set(['undefined', 'NaN', 'Infinity'])
 
 export function isKnownPrimitiveCall(node: CallExpression): boolean {

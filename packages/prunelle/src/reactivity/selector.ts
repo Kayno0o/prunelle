@@ -1,7 +1,7 @@
 // O(1) row selection primitive: zero SignalNode or WeakSet overhead per row.
 
 import type { DepNode, Link } from './index'
-import { domEffect, isObserving, isTracking, notifyDep, trackDep, untrack, writes } from './index'
+import { domEffect, getOwner, isObserving, isTracking, notifyDep, onCleanup, trackDep, untrack, writes } from './index'
 
 declare const PRUNELLE_SELECTOR_FN: boolean | undefined
 declare const PRUNELLE_COMPUTED: boolean | undefined
@@ -46,9 +46,22 @@ export function selector<T, U = T>(source: () => T, fn?: (key: U, value: T) => b
   let latest: T | undefined
   let stale = false
   let pending: Map<U, boolean> | undefined
+  let disposed = false
+  const read = (): T => {
+    const v = source()
+    return ((typeof PRUNELLE_SELECTOR_FN === 'undefined' || PRUNELLE_SELECTOR_FN) && fn !== undefined) || v !== 0 ? v : 0 as T
+  }
+
+  if (getOwner()) {
+    onCleanup(() => {
+      disposed = true
+      subs.clear()
+      pending = undefined
+    })
+  }
 
   domEffect(() => {
-    const next = source()
+    const next = read()
     latest = next
     stale = false
     if (pending !== undefined) {
@@ -94,12 +107,14 @@ export function selector<T, U = T>(source: () => T, fn?: (key: U, value: T) => b
 
   return {
     is(key: U): boolean {
-      const obs = active && isObserving()
-      if (!active || (!obs && isTracking()))
-        return (typeof PRUNELLE_SELECTOR_FN === 'undefined' || PRUNELLE_SELECTOR_FN) && fn !== undefined ? fn(key, source()) : Object.is(key, source())
+      if (key === 0)
+        key = 0 as U
+      const obs = !disposed && active && isObserving()
+      if (disposed || !active || (!obs && isTracking()))
+        return (typeof PRUNELLE_SELECTOR_FN === 'undefined' || PRUNELLE_SELECTOR_FN) && fn !== undefined ? fn(key, read()) : Object.is(key, read())
       const w = writes
       if (checked !== w) {
-        latest = untrack(source)
+        latest = untrack(read)
         checked = w
         stale = w !== lastWrite && !Object.is(current, latest)
       }

@@ -412,19 +412,17 @@ describe('a throwing effect never strands the others (a817fdf, 434708d, b02571e)
       console.error = (err: unknown) => { logged.push(err) }
       try {
         root((dispose) => {
-          specs.forEach((spec, e) => {
-            thrown(() => effect(() => {
-              const sum = spec.deps.reduce((acc, i) => acc + signals[i]!.value, 0)
-              seen[e] = spec.deps.map(i => signals[i]!.value).join(',')
-              runs[e]!++
-              onCleanup(() => {
-                if (spec.cleanupThrowsAt === sum)
-                  throw new Error(`cleanup ${e}`)
-              })
-              if (spec.bodyThrowsAt === sum)
-                throw new Error(`body ${e}`)
-            }))
-          })
+          const alive = specs.map((spec, e) => thrown(() => effect(() => {
+            const sum = spec.deps.reduce((acc, i) => acc + signals[i]!.value, 0)
+            seen[e] = spec.deps.map(i => signals[i]!.value).join(',')
+            runs[e]!++
+            onCleanup(() => {
+              if (spec.cleanupThrowsAt === sum)
+                throw new Error(`cleanup ${e}`)
+            })
+            if (spec.bodyThrowsAt === sum)
+              throw new Error(`body ${e}`)
+          })) === undefined)
 
           for (const o of ops) {
             const sumsBefore = specs.map(s => sumOf(s.deps))
@@ -436,7 +434,7 @@ describe('a throwing effect never strands the others (a817fdf, 434708d, b02571e)
                 touched.add(w.i)
               current[w.i] = w.v
             }
-            const changed = specs.map(s => s.deps.some(i => touched.has(i)))
+            const changed = specs.map((s, e) => alive[e]! && s.deps.some(i => touched.has(i)))
             const expected = specs.flatMap((s, e) => {
               if (!changed[e])
                 return []
@@ -470,7 +468,8 @@ describe('a throwing effect never strands the others (a817fdf, 434708d, b02571e)
                 expect(err).not.toBeInstanceOf(AggregateError)
             }
             specs.forEach((s, e) => {
-              expect(seen[e]).toBe(s.deps.map(i => current[i]).join(','))
+              if (alive[e])
+                expect(seen[e]).toBe(s.deps.map(i => current[i]).join(','))
               expect(runs[e]! - runsBefore[e]!).toBe(changed[e] ? 1 : 0)
             })
           }

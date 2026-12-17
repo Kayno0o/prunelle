@@ -120,62 +120,72 @@ function warnMismatch(node: Node, expectedTag: string, steppedOver: boolean): vo
   console.warn(`prunelle: hydration mismatch in island "${island}": expected <${expectedTag.toLowerCase()}>, found ${found}; ${steppedOver ? `hydrating the next <${expectedTag.toLowerCase()}>` : 'falling back to fresh clone'}.`)
 }
 
-function parseTemplate(html: string, svg?: boolean): Node {
+const TAG_RE = /^<([A-Za-z][^\s/>]*)/
+
+function parseTemplate(html: string, ns?: boolean | number): Node {
   const t = document.createElement('template')
-  if ((typeof PRUNELLE_SVG === 'undefined' || PRUNELLE_SVG) && svg) {
-    t.innerHTML = trustedHtml(`<svg>${html}</svg>`)
+  if ((typeof PRUNELLE_SVG === 'undefined' || PRUNELLE_SVG) && ns) {
+    const wrap = ns === 2 ? 'math' : 'svg'
+    t.innerHTML = trustedHtml(`<${wrap}>${html}</${wrap}>`)
     return t.content.firstChild!.firstChild!
   }
   t.innerHTML = trustedHtml(html)
   return t.content.firstChild!
 }
 
-export function template(html: string, isSvg?: boolean): () => Node {
+export function template(html: string, ns?: boolean | number): () => Node {
   let cached: Node | undefined
   let expectedTag: string | null | undefined
 
   return (): Node => {
     if (!hydrating && cached)
       return cached.cloneNode(true)
-    if (hydrating && hydrateNode) {
-      if (expectedTag === undefined)
-        expectedTag = /^<([A-Za-z][^\s/>]*)/.exec(html)?.[1]?.toLowerCase() ?? null
-      const stale = hydrateNode
-      // Stop at a closing range marker so a mismatch inside a branch never steals or replaces nodes outside it.
-      if (isRangeEnd(stale)) {
-        if (process.env.NODE_ENV !== 'production' && expectedTag)
-          warnMismatch(stale, expectedTag, false)
+    if (hydrating) {
+      if (!hydrateNode) {
         hydrating = false
-        hydrateNode = null
       }
       else {
-        // A node injected before the markup (an extension, a password manager) is stepped over; no matching node at all means the server rendered something else.
-        let node: Node | null = stale
-        while (node && !isRangeEnd(node) && expectedTag && node.nodeName.toLowerCase() !== expectedTag)
-          node = node.nextSibling
-        if (node && isRangeEnd(node))
-          node = null
-        // The text of an array between two elements is the server's own, and no template claims it.
-        if (process.env.NODE_ENV !== 'production' && node !== stale && !(node && stale.nodeType === 3 && stale.nextSibling === node))
-          warnMismatch(stale, expectedTag!, !!node)
-        const parent = stale.parentNode
-        if (!node) {
+        if (expectedTag === undefined) {
+          const raw = TAG_RE.exec(html)?.[1] ?? null
+          expectedTag = (typeof PRUNELLE_SVG === 'undefined' || PRUNELLE_SVG) && (ns === true || ns === 1) ? raw : raw?.toLowerCase() ?? null
+        }
+        const stale = hydrateNode
+        // Stop at a closing range marker so a mismatch inside a branch never steals or replaces nodes outside it.
+        if (isRangeEnd(stale)) {
+          if (process.env.NODE_ENV !== 'production' && expectedTag)
+            warnMismatch(stale, expectedTag, false)
           hydrating = false
-          // Where the server's nodes go on, for the range that claimed them to clear.
-          hydrateNode = stale.nextSibling
-          node = (cached ??= (typeof PRUNELLE_SVG === 'undefined' || PRUNELLE_SVG) ? parseTemplate(html, isSvg) : parseTemplate(html)).cloneNode(true)
-          parent?.replaceChild(node, stale)
+          hydrateNode = null
         }
         else {
-          hydrateNode = node.nextSibling
+          // A node injected before the markup (an extension, a password manager) is stepped over; no matching node at all means the server rendered something else.
+          let node: Node | null = stale
+          while (node && !isRangeEnd(node) && expectedTag && (node.nodeType !== 1 || (node as Element).localName !== expectedTag))
+            node = node.nextSibling
+          if (node && isRangeEnd(node))
+            node = null
+          // The text of an array between two elements is the server's own, and no template claims it.
+          if (process.env.NODE_ENV !== 'production' && node !== stale && !(node && stale.nodeType === 3 && stale.nextSibling === node))
+            warnMismatch(stale, expectedTag!, !!node)
+          const parent = stale.parentNode
+          if (!node) {
+            hydrating = false
+            // Where the server's nodes go on, for the range that claimed them to clear.
+            hydrateNode = stale.nextSibling
+            node = (cached ??= (typeof PRUNELLE_SVG === 'undefined' || PRUNELLE_SVG) ? parseTemplate(html, ns) : parseTemplate(html)).cloneNode(true)
+            parent?.replaceChild(node, stale)
+          }
+          else {
+            hydrateNode = node.nextSibling
+          }
+          if ((typeof PRUNELLE_LOOP_HYDRATE === 'undefined' || PRUNELLE_LOOP_HYDRATE) && node !== stale && parent)
+            mismatchHook?.(parent, stale, node)
+          return node
         }
-        if ((typeof PRUNELLE_LOOP_HYDRATE === 'undefined' || PRUNELLE_LOOP_HYDRATE) && node !== stale && parent)
-          mismatchHook?.(parent, stale, node)
-        return node
       }
     }
 
-    return (cached ??= (typeof PRUNELLE_SVG === 'undefined' || PRUNELLE_SVG) ? parseTemplate(html, isSvg) : parseTemplate(html)).cloneNode(true)
+    return (cached ??= (typeof PRUNELLE_SVG === 'undefined' || PRUNELLE_SVG) ? parseTemplate(html, ns) : parseTemplate(html)).cloneNode(true)
   }
 }
 

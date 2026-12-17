@@ -1,7 +1,9 @@
 // Helper utilities for the SSR compiler: string buffer builder, static attribute folding, component prop serialization, and `<select>`/`<option>` helpers.
 
-import type { JSXAttributeItem, JSXChild, Node, Program } from 'oxc-parser'
+import type { BlockStatement, JSXAttributeItem, JSXChild, JSXElement, JSXFragment, Node, Program, Statement } from 'oxc-parser'
+import type { MapCallMatch } from './shared'
 import { visitorKeys } from 'oxc-parser'
+import { walk } from './ast'
 import { styleText } from '../style'
 import {
   cleanJsxText,
@@ -10,10 +12,12 @@ import {
   filterMeaningfulChildren,
   isBlockedAttr,
   isComponentTag,
+  isJsxNode,
   isStringBoolAttr,
   isUnsafeUrlAttr,
   jsxTagName,
   staticLiteral,
+  unwrapParens,
   unwrapTsExpr,
 } from './shared'
 
@@ -318,6 +322,127 @@ export function staticOptionText(children: readonly JSXChild[]): string | undefi
       return undefined
   }
   return out
+}
+
+export interface SpreadEntry {
+  code: string
+  isSpread?: boolean | undefined
+  aliasPair?: readonly [canon: string, alias: string] | undefined
+}
+
+/** Builds a merged spread object literal, stripping conflicting `class`/`className` or `for`/`htmlFor` aliases while preserving attribute order. */
+export function buildSpreadObjectExpr(entries: readonly SpreadEntry[], tmpVar: string): string {
+  let firstSpread = -1
+  let lastSpread = -1
+  const aliasLast = new Map<string, { idx: number, pair: readonly [string, string] }>()
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i]!
+    if (e.isSpread) {
+      if (firstSpread === -1) firstSpread = i
+      lastSpread = i
+    }
+    else if (e.aliasPair !== undefined) {
+      aliasLast.set(e.aliasPair[0], { idx: i, pair: e.aliasPair })
+    }
+  }
+  const allCodes = entries.map(e => e.code).join(', ')
+  if (aliasLast.size === 0 || firstSpread === -1)
+    return `{ ${allCodes} }`
+
+  const between = [...aliasLast.values()].some(({ idx }) => idx > firstSpread && idx < lastSpread)
+  if (!between) {
+    const cleanups: string[] = []
+    for (const { idx, pair: [canon, alias] } of aliasLast.values()) {
+      if (idx > lastSpread)
+        cleanups.push(`delete ${tmpVar}.${alias};`)
+      else
+        cleanups.push(`if (Object.hasOwn(${tmpVar}, ${JSON.stringify(alias)})) delete ${tmpVar}.${canon};`)
+    }
+    return `((${tmpVar}) => { ${cleanups.join(' ')} return ${tmpVar}; })({ ${allCodes} })`
+  }
+
+  const stmts = [`const ${tmpVar} = {};`]
+  let chunk: string[] = []
+  const flush = (): void => {
+    if (chunk.length > 0) {
+      stmts.push(`Object.assign(${tmpVar}, { ${chunk.join(', ')} });`)
+      chunk = []
+    }
+  }
+  for (const e of entries) {
+    if (e.isSpread) {
+      flush()
+      const sVar = `${tmpVar}_`
+      stmts.push(`{ const ${sVar} = ${e.code.slice(3)}; if (${sVar} && typeof ${sVar} === "object") { for (const [a, b] of [["class", "className"], ["for", "htmlFor"]]) { if (Object.hasOwn(${sVar}, b) && !Object.hasOwn(${sVar}, a)) delete ${tmpVar}[a]; else if (Object.hasOwn(${sVar}, a) && !Object.hasOwn(${sVar}, b)) delete ${tmpVar}[b]; } Object.assign(${tmpVar}, ${sVar}); } }`)
+    }
+    else if (e.aliasPair !== undefined) {
+      chunk.push(e.code)
+      flush()
+      stmts.push(`delete ${tmpVar}.${e.aliasPair[1]};`)
+    }
+    else {
+      chunk.push(e.code)
+    }
+  }
+  flush()
+  stmts.push(`return ${tmpVar};`)
+  return `(() => { ${stmts.join(' ')} })()`
+}
+
+/** A `.map()` callback block is inlineable into a `for` loop when it ends in `return <jsx>` and has no early returns, `var` hoisting, or `FunctionExpression` `this`/`arguments`. */
+export function inlineableBlockBody(
+  cb: MapCallMatch['cb'],
+  body: BlockStatement,
+): { prefix: readonly Statement[], jsx: JSXElement | JSXFragment } | undefined {
+  if (body.body.length === 0)
+    return undefined
+  const last = body.body[body.body.length - 1]!
+  if (last.type !== 'ReturnStatement' || last.argument === null)
+    return undefined
+  const retNode = unwrapParens(last.argument)
+  if (!isJsxNode(retNode))
+    return undefined
+  const rejectThisArgs = cb.type === 'FunctionExpression'
+  const prefix = body.body.slice(0, -1)
+  let unsafe = false
+  const check = (root: Node, allowReturn: boolean): void => {
+    walk(root, (child) => {
+      if (unsafe)
+        return false
+      if (child !== root && isFunctionNode(child.type))
+        return false
+      if (!allowReturn && (child.type === 'ReturnStatement' || child.type === 'FunctionDeclaration' || (child.type === 'VariableDeclaration' && child.kind === 'var'))) {
+        unsafe = true
+        return false
+      }
+      if (rejectThisArgs && (child.type === 'ThisExpression' || (child.type === 'Identifier' && child.name === 'arguments'))) {
+        unsafe = true
+        return false
+      }
+      return undefined
+    })
+  }
+  for (let i = 0; i < prefix.length && !unsafe; i++)
+    check(prefix[i]!, false)
+  if (!unsafe && rejectThisArgs)
+    check(retNode, true)
+  return unsafe ? undefined : { prefix, jsx: retNode }
+}
+
+export function findDynamicFormAction(node: JSXElement): Node | undefined {
+  for (const attr of node.openingElement.attributes) {
+    if (attr.type !== 'JSXAttribute' || jsxTagName(attr.name) !== 'action')
+      continue
+    if (attr.value?.type !== 'JSXExpressionContainer' || attr.value.expression.type === 'JSXEmptyExpression')
+      return undefined
+    const expr = attr.value.expression
+    if (staticLiteralOrTemplate(expr).ok)
+      return undefined
+    if (expr.type === 'ConditionalExpression' && staticLiteralOrTemplate(expr.consequent).ok && staticLiteralOrTemplate(expr.alternate).ok)
+      return undefined
+    return expr
+  }
+  return undefined
 }
 
 export function formatOptionSelectedExpr(

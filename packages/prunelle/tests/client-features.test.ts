@@ -6,10 +6,8 @@ import { useTempFixtures } from './helpers/fixtures'
 
 const { makeApp, makeTemp } = useTempFixtures()
 
-// With the SVG path on, the DOM runtime wraps an SVG template in an `<svg>` to parse it; off, the bundler drops that branch.
-const SVG_MARKER = '<svg>${'
-
-const hasSvgPath = (code: string): boolean => code.includes(SVG_MARKER)
+// With the SVG path on, the DOM runtime wraps an SVG/MathML template in `<svg>` or `<math>` to parse it; off, the bundler drops that branch.
+const hasSvgPath = (code: string): boolean => /<\$\{\w+\}>\$\{/.test(code)
 
 const PAGE = 'import Isl from \'../components/Isl\'\nexport default function Home() { return <main><Isl /></main> }\n'
 const ICON = 'export function Icon() { return <svg viewBox="0 0 1 1"><path d="M0 0" /></svg> }\n'

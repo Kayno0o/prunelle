@@ -37,11 +37,11 @@ describe('claimInsert hydration ranges', () => {
     expect(res.nodes).toBeUndefined()
   })
 
-  test('a trailing insert (no marker) claims from the last child and returns what the render consumed', async () => {
-    const { res, parent } = await claim('<p><b>A</b><i>B</i></p>', () => ({ marker: null }), () => template('<i></i>')())
+  test('a sole insert (no marker) claims from the first child and returns what the render consumed', async () => {
+    const { res, parent } = await claim('<p><b>A</b><i>B</i></p>', () => ({ marker: null }), () => template('<b></b>')())
     expect(res.marker).toBeNull()
-    expect(res.claimed).toBe(parent.lastChild!)
-    expect(res.nodes).toEqual([parent.lastChild!])
+    expect(res.claimed).toBe(parent.firstChild!)
+    expect(res.nodes).toEqual([parent.firstChild!])
   })
 
   test('a trailing insert that consumes nothing reports no nodes', async () => {

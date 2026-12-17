@@ -1,5 +1,5 @@
 import { GlobalRegistrator } from '@happy-dom/global-registrator'
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import { useAction } from '../src/dom/action'
 import {
   batch,
@@ -7,6 +7,7 @@ import {
   effect,
   getOwner,
   onCleanup,
+  persisted,
   reconcile,
   resource,
   root,
@@ -18,7 +19,7 @@ import {
 } from '../src/index'
 import type { ReadonlySignal } from '../src/index'
 import { hooks as hmrHooks } from '../src/reactivity/hmr'
-import { createOwner, disposeOwner, recordWrites, renderOnServer } from '../src/reactivity/index'
+import { createOwner, disposeOwner, onEffectError, recordWrites, renderOnServer } from '../src/reactivity/index'
 import { reseed, seedSignal, seedStore } from '../src/reactivity/seed'
 import { _storeVerCached } from '../src/reactivity/store'
 
@@ -785,6 +786,499 @@ describe('7. seed.ts registry, single initial parse, and reseed(root?)', () => {
       else
         g.PRUNELLE_BROWSER = prevBrowser
       delete g[reseedKey]
+      await GlobalRegistrator.unregister()
+    }
+  })
+})
+
+describe('8. reactivity kernel hardening (#600)', () => {
+  const subscribed = (source: object): boolean => (source as { s?: unknown }).s !== undefined
+
+  test('catches a computed error inside an effect try/catch on first run, stays subscribed, and recovers when upstream changes', () => {
+    const s = signal(0)
+    const c = computed(() => {
+      if (s.value === 0)
+        throw new Error('zero')
+      return s.value * 10
+    })
+    const seen: string[] = []
+    const stop = effect(() => {
+      try {
+        seen.push(`ok:${c.value}`)
+      }
+      catch (err) {
+        seen.push(`err:${(err as Error).message}`)
+      }
+    })
+
+    expect(seen).toEqual(['err:zero'])
+    expect(subscribed(s)).toBe(true)
+
+    s.value = 2
+    expect(seen).toEqual(['err:zero', 'ok:20'])
+
+    stop()
+    expect(subscribed(s)).toBe(false)
+  })
+
+  test('catches a computed error inside an effect try/catch on re-run and recovers back to the same previous value', () => {
+    const s = signal(1)
+    const c = computed(() => {
+      if (s.value === 0)
+        throw new Error('bad')
+      return s.value * 10
+    })
+    const seen: string[] = []
+    const stop = effect(() => {
+      try {
+        seen.push(`ok:${c.value}`)
+      }
+      catch (err) {
+        seen.push(`err:${(err as Error).message}`)
+      }
+    })
+
+    expect(seen).toEqual(['ok:10'])
+    s.value = 0
+    expect(seen).toEqual(['ok:10', 'err:bad'])
+    // Recovering to the exact same pre-error value (10) must still notify the effect
+    s.value = 1
+    expect(seen).toEqual(['ok:10', 'err:bad', 'ok:10'])
+    stop()
+  })
+
+  test('outer computed catches an inner computed error on first run and re-run and recovers cleanly', () => {
+    const s = signal(0)
+    const inner = computed(() => {
+      if (s.value <= 0)
+        throw new Error(`neg:${s.value}`)
+      return s.value * 2
+    })
+    const safe = computed(() => {
+      try {
+        return inner.value
+      }
+      catch (err) {
+        return (err as Error).message
+      }
+    })
+    const seen: (number | string)[] = []
+    const stop = effect(() => {
+      seen.push(safe.value)
+    })
+
+    expect(seen).toEqual(['neg:0'])
+    s.value = 3
+    expect(seen).toEqual(['neg:0', 6])
+    s.value = -1
+    expect(seen).toEqual(['neg:0', 6, 'neg:-1'])
+    s.value = 3
+    expect(seen).toEqual(['neg:0', 6, 'neg:-1', 6])
+    stop()
+  })
+
+  test('cyclic computed throws immediately without getting stuck in error state and recovers when cycle breaks', () => {
+    const cycle = signal(true)
+    const self: ReadonlySignal<number> = computed(() => (cycle.value ? self.value + 1 : 42))
+
+    expect(() => self.value).toThrow('prunelle: cyclic computed')
+    // A second read still throws cyclic computed rather than caching a broken state
+    expect(() => self.value).toThrow('prunelle: cyclic computed')
+    // Breaking the cycle recovers cleanly
+    cycle.value = false
+    expect(self.value).toBe(42)
+
+    // Observed computed turning cyclic on re-run throws immediately and recovers when cycle breaks
+    const seen: number[] = []
+    const stop = effect(() => {
+      seen.push(self.value)
+    })
+    expect(seen).toEqual([42])
+    expect(() => { cycle.value = true }).toThrow('prunelle: cyclic computed')
+    cycle.value = false
+    expect(self.value).toBe(42)
+    stop()
+  })
+
+  test('unhandled computed error outside try/catch still propagates on signal write', () => {
+    const s = signal(1)
+    const c = computed(() => {
+      if (s.value === 0)
+        throw new Error('uncaught')
+      return s.value
+    })
+    const stop = effect(() => {
+      void c.value
+    })
+    expect(() => { s.value = 0 }).toThrow('uncaught')
+    stop()
+  })
+
+  test('disposes subscriptions, cleanups, child effects, and parent adoption when effect() throws on initial run', () => {
+    const s = signal(0)
+    const childSig = signal(0)
+    let runs = 0
+    let cleaned = 0
+    let childRuns = 0
+
+    const disposeRoot = root((dispose) => {
+      expect(() => {
+        effect(() => {
+          runs++
+          void s.value
+          onCleanup(() => { cleaned++ })
+          effect(() => {
+            void childSig.value
+            childRuns++
+          })
+          throw new Error('first run boom')
+        })
+      }).toThrow('first run boom')
+      return dispose
+    })
+
+    expect(runs).toBe(1)
+    expect(cleaned).toBe(1)
+    expect(childRuns).toBe(1)
+    expect(subscribed(s)).toBe(false)
+    expect(subscribed(childSig)).toBe(false)
+
+    // Subsequent signal writes must NOT trigger the failed effect or its child
+    s.value = 1
+    childSig.value = 1
+    expect(runs).toBe(1)
+    expect(childRuns).toBe(1)
+
+    // Disposing the parent root must not re-run the already-cleaned-up effect
+    disposeRoot()
+    expect(cleaned).toBe(1)
+  })
+
+  test('does not re-run a throwing initial effect during flush when it wrote to a tracked signal before throwing', () => {
+    const s = signal(0)
+    let runs = 0
+    const errSpy = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      expect(() => {
+        effect(() => {
+          runs++
+          const v = s.value
+          if (v === 0)
+            s.value = 1
+          throw new Error('init throw after write')
+        })
+      }).toThrow('init throw after write')
+      expect(runs).toBe(1)
+      expect(subscribed(s)).toBe(false)
+      expect(errSpy).not.toHaveBeenCalled()
+    }
+    finally {
+      errSpy.mockRestore()
+    }
+  })
+
+  test('cleanup functions run with currentSub and currentOwner cleared so reads and onCleanup do not leak into outer effects', () => {
+    const trigger = signal(0)
+    const secret = signal(0)
+    let outerRuns = 0
+    let leakedCleanupRuns = 0
+    let leakedEffectRuns = 0
+    const warnSpy = spyOn(console, 'warn').mockImplementation(() => {})
+
+    try {
+      const innerDispose = root((dispose) => {
+        onCleanup(() => {
+          // Reading a signal inside cleanup must NOT subscribe the currently running outer effect
+          void secret.value
+          // Registering onCleanup inside cleanup must NOT attach to the currently running outer effect
+          onCleanup(() => { leakedCleanupRuns++ })
+          // Creating an effect inside cleanup must NOT be adopted by the outer effect
+          const stopLeaked = effect(() => { leakedEffectRuns++ })
+          stopLeaked()
+        })
+        return dispose
+      })
+
+      const stopOuter = effect(() => {
+        outerRuns++
+        if (trigger.value === 1)
+          innerDispose()
+      })
+
+      expect(outerRuns).toBe(1)
+      trigger.value = 1
+      expect(outerRuns).toBe(2)
+      expect(leakedEffectRuns).toBe(1)
+      expect(subscribed(secret)).toBe(false)
+
+      // Mutating secret must NOT re-run outer effect
+      secret.value = 99
+      expect(outerRuns).toBe(2)
+
+      // Disposing outer effect must NOT run leakedCleanup
+      stopOuter()
+      expect(leakedCleanupRuns).toBe(0)
+    }
+    finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  test('onEffectError handler runs with currentSub and currentOwner cleared', () => {
+    const innerTrigger = signal(0)
+    const secret = signal(0)
+    let compRuns = 0
+    let caughtCount = 0
+    let leakedCleanupRuns = 0
+    const warnSpy = spyOn(console, 'warn').mockImplementation(() => {})
+
+    const stopInner = effect(() => {
+      if (innerTrigger.value > 0)
+        throw new Error('inner fail')
+    })
+
+    onEffectError(() => {
+      caughtCount++
+      void secret.value
+      onCleanup(() => { leakedCleanupRuns++ })
+      return true
+    })
+
+    try {
+      // Trigger flush synchronously while an owner is active (like a component render / onMount)
+      const owner = createOwner(undefined)
+      runWithOwner(owner, () => {
+        innerTrigger.value = 1
+      })
+      expect(caughtCount).toBe(1)
+      disposeOwner(owner)
+      expect(leakedCleanupRuns).toBe(0)
+
+      // Trigger flush synchronously while a computed is tracking (currentSub is active)
+      const c = computed(() => {
+        compRuns++
+        if (compRuns === 1)
+          innerTrigger.value = 2
+        return compRuns
+      })
+      const stopComp = effect(() => { void c.value })
+      expect(caughtCount).toBe(2)
+      expect(subscribed(secret)).toBe(false)
+      secret.value = 42
+      expect(compRuns).toBe(1)
+      stopComp()
+    }
+    finally {
+      onEffectError(() => false)
+      stopInner()
+      warnSpy.mockRestore()
+    }
+  })
+
+  test('reconcile deletes own keys colliding with Object.prototype and skips non-writable or getter-only properties', () => {
+    const protoTarget = store<Record<string, unknown>>({ toString: 'custom', constructor: 123, keep: 1 })
+    reconcile(protoTarget, { keep: 1 })
+    expect(Object.hasOwn(snapshot(protoTarget), 'toString')).toBe(false)
+    expect(Object.hasOwn(snapshot(protoTarget), 'constructor')).toBe(false)
+    expect(snapshot(protoTarget)).toEqual({ keep: 1 })
+
+    const raw: Record<string, unknown> = { mutable: 1 }
+    Object.defineProperty(raw, 'fixed', { value: 'stay', writable: false, enumerable: true, configurable: true })
+    Object.defineProperty(raw, 'computedProp', { get: () => 'ro', enumerable: true, configurable: true })
+    const s = store(raw)
+    expect(() => reconcile(s, { mutable: 2, fixed: 'change', computedProp: 'change' })).not.toThrow()
+    expect(s.mutable).toBe(2)
+    expect(s.fixed).toBe('stay')
+    expect(s.computedProp).toBe('ro')
+  })
+
+  test('recordWrites undo on a store array handles symbol and empty-string keys without TypeError or splicing element 0', () => {
+    const sym = Symbol('tag')
+    const arr = store<unknown[]>([]) as unknown[] & Record<PropertyKey, unknown>
+    const undos: (() => void)[] = []
+
+    recordWrites(() => {
+      arr[sym] = 'meta'
+      arr[''] = 'blank'
+    }, undos)
+
+    expect(arr[sym]).toBe('meta')
+    expect(arr['']).toBe('blank')
+
+    // Push a real item after the recorded writes to confirm empty-string undo does NOT splice index 0
+    arr.push('real')
+
+    expect(() => {
+      for (let i = undos.length - 1; i >= 0; i--)
+        undos[i]!()
+    }).not.toThrow()
+
+    expect(Object.hasOwn(snapshot(arr), sym)).toBe(false)
+    expect(Object.hasOwn(snapshot(arr), '')).toBe(false)
+    expect([...arr]).toEqual(['real'])
+  })
+
+  test('recordWrites undo of a store delete does not clobber a newer confirmed write to the same key', () => {
+    const s = store<{ a?: string }>({ a: 'initial' })
+    const undos: (() => void)[] = []
+
+    recordWrites(() => {
+      delete s.a
+    }, undos)
+    expect('a' in s).toBe(false)
+
+    // Confirmed write re-creates the key before optimistic rollback runs
+    s.a = 'confirmed'
+    for (let i = undos.length - 1; i >= 0; i--)
+      undos[i]!()
+    expect(s.a).toBe('confirmed')
+
+    // When no newer write occurred, delete rollback still restores the deleted value
+    const undos2: (() => void)[] = []
+    recordWrites(() => {
+      delete s.a
+    }, undos2)
+    expect('a' in s).toBe(false)
+    for (let i = undos2.length - 1; i >= 0; i--)
+      undos2[i]!()
+    expect(s.a).toBe('confirmed')
+  })
+
+  test('store() warns once per type in dev when passed a Map, Set, or Date, naming signal()', () => {
+    const warnings: string[] = []
+    const warnSpy = spyOn(console, 'warn').mockImplementation((msg: string) => { warnings.push(msg) })
+    try {
+      const m = new Map([['a', 1]])
+      const set = new Set([1])
+      const d = new Date(0)
+
+      expect(store(m)).toBe(m)
+      expect(store(new Map())).toBeInstanceOf(Map)
+      expect(store(set)).toBe(set)
+      expect(store(new Set())).toBeInstanceOf(Set)
+      expect(store(d)).toBe(d)
+      expect(store(new Date(1))).toBeInstanceOf(Date)
+
+      expect(warnings).toHaveLength(3)
+      expect(warnings[0]).toContain('Map')
+      expect(warnings[0]).toContain('signal()')
+      expect(warnings[1]).toContain('Set')
+      expect(warnings[1]).toContain('signal()')
+      expect(warnings[2]).toContain('Date')
+      expect(warnings[2]).toContain('signal()')
+    }
+    finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  test('resource resets loading to false when source() throws on a re-run after an aborted fetch, and refetch() is a no-op after disposal', () => {
+    const id = signal(1)
+    let fetchCalls = 0
+    let aborted = false
+    const pending: PromiseWithResolvers<string>[] = []
+
+    let res!: ReturnType<typeof resource<string>>
+    const dispose = root((stop) => {
+      res = resource(() => {
+        if (id.value < 0)
+          throw new Error('bad id')
+        return id.value
+      }, (_val, { signal: abort }) => {
+        fetchCalls++
+        abort.addEventListener('abort', () => { aborted = true })
+        const d = Promise.withResolvers<string>()
+        pending.push(d)
+        return d.promise
+      })
+      return stop
+    })
+
+    expect(res.loading.value).toBe(true)
+    expect(fetchCalls).toBe(1)
+
+    // Source throws on re-run while fetch #1 is still pending -> fetch #1 aborts and loading resets to false
+    expect(() => { id.value = -1 }).toThrow('bad id')
+    expect(aborted).toBe(true)
+    expect(res.loading.value).toBe(false)
+
+    // Recovering source starts fetch #2, then disposing the owning root makes refetch() a no-op
+    id.value = 2
+    expect(res.loading.value).toBe(true)
+    expect(fetchCalls).toBe(2)
+
+    dispose()
+    res.refetch()
+    expect(fetchCalls).toBe(2)
+  })
+
+  test('selector does not leak SelectorKeys after owner disposal and normalizes -0 and +0 consistently', () => {
+    const selected = signal<unknown>(0)
+    let sel!: ReturnType<typeof selector<unknown>>
+    const dispose = root((stop) => {
+      sel = selector(() => selected.value)
+      return stop
+    })
+
+    // -0 and +0 must agree with Map (SameValueZero) without mismatch or double notification
+    const zeroSeen: boolean[] = []
+    const negZeroSeen: boolean[] = []
+    const stopZero = effect(() => { zeroSeen.push(sel.is(0)) })
+    const stopNegZero = effect(() => { negZeroSeen.push(sel.is(-0)) })
+
+    expect(zeroSeen).toEqual([true])
+    expect(negZeroSeen).toEqual([true])
+
+    selected.value = -0
+    expect(zeroSeen).toEqual([true])
+    expect(negZeroSeen).toEqual([true])
+
+    selected.value = 1
+    expect(zeroSeen).toEqual([true, false])
+    expect(negZeroSeen).toEqual([true, false])
+
+    selected.value = -0
+    expect(zeroSeen).toEqual([true, false, true])
+    expect(negZeroSeen).toEqual([true, false, true])
+
+    stopZero()
+    stopNegZero()
+
+    // After owning root is disposed, calling is(key) inside an active effect must NOT retain keys in subs
+    dispose()
+    const refs: WeakRef<object>[] = []
+    const outerStop = effect(() => {
+      for (let i = 0; i < 50; i++) {
+        const key = { id: i }
+        refs.push(new WeakRef(key))
+        void sel.is(key)
+      }
+    })
+    Bun.gc(true)
+    expect(refs.some(r => r.deref() === undefined)).toBe(true)
+    outerStop()
+  })
+
+  test('persisted removes the storage key when set to undefined instead of storing literal "undefined"', async () => {
+    GlobalRegistrator.register()
+    try {
+      let draft!: ReturnType<typeof persisted.local<string | undefined>>
+      const dispose = root((stop) => {
+        draft = persisted.local<string | undefined>('draft-key', 'init')
+        return stop
+      })
+      // Flush onMount microtask
+      await Promise.resolve()
+
+      draft.value = 'saved'
+      expect(localStorage.getItem('draft-key')).toBe('"saved"')
+
+      draft.value = undefined
+      expect(localStorage.getItem('draft-key')).toBeNull()
+
+      dispose()
+    }
+    finally {
       await GlobalRegistrator.unregister()
     }
   })

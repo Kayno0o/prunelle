@@ -193,6 +193,9 @@ function notifySet(obj: object, handler: StoreHandler | undefined, key: Property
   }
 }
 
+const isAppendIndex = (key: PropertyKey, prevLength: number): boolean =>
+  typeof key === 'string' && key !== '' && String(Number(key) >>> 0) === key && Number(key) === prevLength
+
 function setRaw(obj: object, key: PropertyKey, value: unknown, receiver: object, isArr: boolean, handler: StoreHandler | undefined): boolean {
   const rawValue = unwrap(value)
   const had = Object.hasOwn(obj, key)
@@ -247,7 +250,7 @@ function setRaw(obj: object, key: PropertyKey, value: unknown, receiver: object,
     recorder(() => {
       if (!Object.is(Reflect.get(obj, key, obj), written))
         return
-      if (isArr && !had && +(key as string) === prevLength)
+      if (isArr && !had && isAppendIndex(key, prevLength))
         (wrap(obj) as unknown[]).splice(prevLength, 1)
       else
         restore!(lenChanged)
@@ -291,7 +294,10 @@ function deleteRaw(obj: object, key: PropertyKey, handler: StoreHandler | undefi
     const recorder = (typeof PRUNELLE_RECORD_WRITES === 'undefined' || PRUNELLE_RECORD_WRITES) ? writeRecorder() : undefined
     if (recorder) {
       const self = wrap(obj) as Record<PropertyKey, unknown>
-      recorder(() => self[key] = prev)
+      recorder(() => {
+        if (!Object.hasOwn(obj, key))
+          self[key] = prev
+      })
     }
     if (isBatching()) {
       deleteDep(handler, key)
@@ -395,9 +401,22 @@ function wrap<T extends object>(target: T): T {
   return (metaCache.get(target) ?? createMeta(target)).proxy as T
 }
 
+let warnedStoreTypes: Set<string> | undefined
+
+function warnNonPlain(value: unknown): void {
+  const kind = value instanceof Map ? 'Map' : value instanceof Set ? 'Set' : value instanceof Date ? 'Date' : undefined
+  if (kind !== undefined && !warnedStoreTypes?.has(kind)) {
+    ;(warnedStoreTypes ??= new Set()).add(kind)
+    console.warn(`prunelle: store() only tracks plain objects and arrays, not ${kind} instances (returned unwrapped). Hold a ${kind} in signal() and replace its value on change.`)
+  }
+}
+
 export function store<T extends object>(initial: T): T {
-  if (!isPlain(initial))
+  if (!isPlain(initial)) {
+    if (process.env.NODE_ENV !== 'production')
+      warnNonPlain(initial)
     return initial
+  }
   if (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER)
     shareOutsideRender(initial)
   const proxy = wrap(initial)
@@ -478,13 +497,12 @@ function reconcileObject(targetRaw: Record<PropertyKey, unknown>, nextRaw: Recor
     return
   const serverShared = checkServer && (typeof PRUNELLE_BROWSER === 'undefined' || !PRUNELLE_BROWSER) && isSharedWrite(targetRaw)
   const directWrite = !serverShared && !hasRecorder
-  const extensible = directWrite && Object.isExtensible(targetRaw)
   let handler: StoreHandler | undefined
   let handlerLoaded = false
   let pushed = false
 
   for (const key in targetRaw) {
-    if (!(key in nextRaw)) {
+    if (!Object.hasOwn(nextRaw, key)) {
       if (!handlerLoaded) { handler = metaCache.get(targetRaw); handlerLoaded = true }
       deleteRaw(targetRaw, key, handler)
     }
@@ -511,8 +529,7 @@ function reconcileObject(targetRaw: Record<PropertyKey, unknown>, nextRaw: Recor
         continue
       }
       if (directWrite) {
-        if (extensible) targetRaw[key] = nv
-        else if (!Reflect.set(targetRaw, key, nv, targetRaw)) continue
+        if (!Reflect.set(targetRaw, key, nv, targetRaw)) continue
         if (!handlerLoaded) { handler = metaCache.get(targetRaw); handlerLoaded = true }
         if (handler !== undefined) {
           const dep = handler.deps?.get(key)

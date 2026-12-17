@@ -1,12 +1,10 @@
 // SSR emitters: each turns one kind of JSX node into string parts or buffer statements, sharing the state of one `compileSsr` call through `SsrEnv`.
 
 import type {
-  BlockStatement,
   JSXChild,
   JSXElement,
   JSXFragment,
   Node,
-  Statement,
 } from 'oxc-parser'
 import type { ModuleAnalysis } from './analyze'
 import type { createDevSourceAttr } from './dev-source'
@@ -14,9 +12,9 @@ import type { ChildSlotKind, ExprContext, MapCallMatch } from './shared'
 import type { IslandBinding } from './ssr'
 import type { SelectValueBinding } from './ssr-helpers'
 import type { PrunelleTagEmitter } from './ssr-prunelle-tags'
-import { walk } from './ast'
 import { exprSsrKind, isDefinitelyArray } from './expr-context'
 import { hydrateMistake } from './mistakes'
+import { hasConditionalMapBranch } from './slots'
 import {
   decodeHtmlEntities,
   escapeRawText,
@@ -33,6 +31,8 @@ import {
   VOID_ELEMENTS,
 } from './shared'
 import {
+  findDynamicFormAction,
+  inlineableBlockBody,
   serializeComponentProps,
   staticLiteralOrTemplate,
   StringParts,
@@ -73,22 +73,6 @@ const FORM_ATTR_BITS: Record<string, number> = {
   max: 32,
   step: 64,
   pattern: 128,
-}
-
-function findDynamicFormAction(node: JSXElement): Node | undefined {
-  for (const attr of node.openingElement.attributes) {
-    if (attr.type !== 'JSXAttribute' || jsxTagName(attr.name) !== 'action')
-      continue
-    if (attr.value?.type !== 'JSXExpressionContainer' || attr.value.expression.type === 'JSXEmptyExpression')
-      return undefined
-    const expr = attr.value.expression
-    if (staticLiteralOrTemplate(expr).ok)
-      return undefined
-    if (expr.type === 'ConditionalExpression' && staticLiteralOrTemplate(expr.consequent).ok && staticLiteralOrTemplate(expr.alternate).ok)
-      return undefined
-    return expr
-  }
-  return undefined
 }
 
 function emitFormControlAttrs(
@@ -174,50 +158,6 @@ function flushIntoString(strVar: string, parts: StringParts, stmts: string[]): v
   }
 }
 
-function isNestedFunction(type: string): boolean {
-  return type === 'FunctionDeclaration' || type === 'FunctionExpression' || type === 'ArrowFunctionExpression'
-}
-
-// A `.map()` callback block is inlineable into a `for` loop when it ends in `return <jsx>` and has no early returns, `var` hoisting, or `FunctionExpression` `this`/`arguments`.
-function inlineableBlockBody(
-  cb: MapCallMatch['cb'],
-  body: BlockStatement,
-): { prefix: readonly Statement[], jsx: JSXElement | JSXFragment } | undefined {
-  if (body.body.length === 0)
-    return undefined
-  const last = body.body[body.body.length - 1]!
-  if (last.type !== 'ReturnStatement' || last.argument === null)
-    return undefined
-  const retNode = unwrapParens(last.argument)
-  if (!isJsxNode(retNode))
-    return undefined
-  const rejectThisArgs = cb.type === 'FunctionExpression'
-  const prefix = body.body.slice(0, -1)
-  let unsafe = false
-  const check = (root: Node, allowReturn: boolean): void => {
-    walk(root, (child) => {
-      if (unsafe)
-        return false
-      if (child !== root && isNestedFunction(child.type))
-        return false
-      if (!allowReturn && (child.type === 'ReturnStatement' || child.type === 'FunctionDeclaration' || (child.type === 'VariableDeclaration' && child.kind === 'var'))) {
-        unsafe = true
-        return false
-      }
-      if (rejectThisArgs && (child.type === 'ThisExpression' || (child.type === 'Identifier' && child.name === 'arguments'))) {
-        unsafe = true
-        return false
-      }
-      return undefined
-    })
-  }
-  for (let i = 0; i < prefix.length && !unsafe; i++)
-    check(prefix[i]!, false)
-  if (!unsafe && rejectThisArgs)
-    check(retNode, true)
-  return unsafe ? undefined : { prefix, jsx: retNode }
-}
-
 function bufferBody(bufVar: string, stmts: readonly string[]): string {
   return `const ${bufVar} = []; ${stmts.join(' ')} return ${bufVar}.join("");`
 }
@@ -229,25 +169,53 @@ function isSingleLoopChild(meaningful: readonly JSXChild[], jsxNodes: WeakSet<No
     && matchJsxMapCall(meaningful[0]!.expression, jsxNodes) !== undefined
 }
 
+function compileLoopBranchToStringExpr(env: SsrEnv, match: MapCallMatch, emitMarkers: boolean): string {
+  const bufVar = `_o${env.nextId()}`
+  const stmts: string[] = []
+  const parts = new StringParts()
+  const flush = () => flushStringParts(bufVar, parts, stmts)
+  if (emitMarkers)
+    parts.pushStatic('<!--k[-->')
+  emitLoopSlot(env, { kind: 'loop', match }, [bufVar, parts, flush, s => stmts.push(s), false])
+  if (emitMarkers)
+    parts.pushStatic('<!--k]-->')
+  if (stmts.length === 0)
+    return parts.toExpr()
+  flush()
+  return bufferExpr(bufVar, stmts, env.directAwaitNodes.has(match.call))
+}
+
 function compileSsrExprAsString(
+  env: SsrEnv,
   expr: Node,
-  exprContext: ExprContext,
-  use: (name: string) => string,
-  compileSubExpression: (node: Node) => string,
-  compileJsxToStringExpr: (node: JSXElement | JSXFragment) => string,
+  emitMarkers: boolean,
 ): string {
-  if (isJsxNode(expr))
-    return compileJsxToStringExpr(expr)
-  if (expr.type === 'LogicalExpression' && expr.operator === '&&') {
-    const right = unwrapParens(expr.right)
-    if (isJsxNode(right))
-      return `((${compileSubExpression(expr.left)}) ? (${compileJsxToStringExpr(right)}) : "")`
+  const { exprContext, use, compileSubExpression } = env
+  const node = unwrapParens(expr)
+  if (isJsxNode(node))
+    return compileJsxToStringExpr(env, node)
+  const mapMatch = matchJsxMapCall(node, env.jsxNodes)
+  if (mapMatch !== undefined)
+    return compileLoopBranchToStringExpr(env, mapMatch, emitMarkers)
+  if (node.type === 'LogicalExpression') {
+    const right = unwrapParens(node.right)
+    if (node.operator === '&&' && (isJsxNode(right) || hasConditionalMapBranch(right, env.jsxNodes))) {
+      const rightStr = compileSsrExprAsString(env, right, emitMarkers)
+      return isJsxNode(right) || matchJsxMapCall(right, env.jsxNodes) !== undefined
+        ? `((${compileSubExpression(node.left)}) ? (${rightStr}) : "")`
+        : `(() => { const _v = (${compileSubExpression(node.left)}); return _v ? (${rightStr}) : ${use('esc')}(_v); })()`
+    }
+    if ((node.operator === '||' || node.operator === '??') && hasConditionalMapBranch(right, env.jsxNodes)) {
+      const rightStr = compileSsrExprAsString(env, right, emitMarkers)
+      const cond = node.operator === '??' ? '_v != null' : '_v'
+      return `(() => { const _v = (${compileSubExpression(node.left)}); return ${cond} ? ${use('esc')}(_v) : (${rightStr}); })()`
+    }
   }
-  if (expr.type === 'ConditionalExpression') {
-    const consNode = unwrapParens(expr.consequent)
-    const altNode = unwrapParens(expr.alternate)
-    if (isJsxNode(consNode) || isJsxNode(altNode))
-      return `((${compileSubExpression(expr.test)}) ? (${compileSsrExprAsString(consNode, exprContext, use, compileSubExpression, compileJsxToStringExpr)}) : (${compileSsrExprAsString(altNode, exprContext, use, compileSubExpression, compileJsxToStringExpr)}))`
+  if (node.type === 'ConditionalExpression') {
+    const consNode = unwrapParens(node.consequent)
+    const altNode = unwrapParens(node.alternate)
+    if (isJsxNode(consNode) || isJsxNode(altNode) || hasConditionalMapBranch(consNode, env.jsxNodes) || hasConditionalMapBranch(altNode, env.jsxNodes))
+      return `((${compileSubExpression(node.test)}) ? (${compileSsrExprAsString(env, consNode, emitMarkers)}) : (${compileSsrExprAsString(env, altNode, emitMarkers)}))`
   }
   const code = compileSubExpression(expr)
   const kind = exprSsrKind(expr, exprContext)
@@ -275,12 +243,13 @@ export function compileChildrenListToStringExpr(
   slotMarkers = env.markersAt(children[0]?.start ?? 0),
   inFragment = false,
   rawTextTag?: 'style' | 'script',
+  singleComponentChild = false,
 ): string {
   const bufVar = `_o${env.nextId()}`
   const stmts: string[] = []
   const parts = new StringParts()
   const flush = () => flushStringParts(bufVar, parts, stmts)
-  emitChildrenIntoBuffer(env, children, bufVar, parts, flush, s => stmts.push(s), rawTextTag, slotMarkers, inFragment)
+  emitChildrenIntoBuffer(env, children, bufVar, parts, flush, s => stmts.push(s), rawTextTag, slotMarkers, inFragment, false, singleComponentChild)
   if (stmts.length === 0)
     return parts.toExpr()
   flush()
@@ -308,8 +277,8 @@ export function compileRootJsx(env: SsrEnv, node: JSXElement | JSXFragment): str
   return `${env.use('raw')}(${compileJsxToStringExpr(env, node)})`
 }
 
-function compileExpressionAsString(env: SsrEnv, expr: Node): string {
-  return compileSsrExprAsString(expr, env.exprContext, env.use, env.compileSubExpression, n => compileJsxToStringExpr(env, n))
+function compileExpressionAsString(env: SsrEnv, expr: Node, emitMarkers: boolean): string {
+  return compileSsrExprAsString(env, expr, emitMarkers)
 }
 
 function compileComponentRaw(env: SsrEnv, node: JSXElement, tag: string): string {
@@ -333,17 +302,29 @@ function emitElementBody(
   const needsLeadNl = isTextarea || tag === 'pre'
   if (innerHtmlExpr !== undefined)
     parts.pushExpr(needsLeadNl ? `${use('ssrLeadNl')}(${innerHtmlExpr})` : innerHtmlExpr)
-  else if (isTextarea && textareaValue !== undefined && filterMeaningfulChildren(node.children).length === 0)
-    textareaValue.staticText !== undefined ? pushLeadNlStatic(parts, escapeStaticText(textareaValue.staticText)) : textareaValue.expr !== undefined && parts.pushExpr(`${use('ssrLeadNl')}(${use('esc')}(${textareaValue.expr}))`)
+  else if (isTextarea && textareaValue !== undefined) {
+    if (textareaValue.spreadVar !== undefined && filterMeaningfulChildren(node.children).length > 0) {
+      const fallbackExpr = compileChildrenListToStringExpr(env, node.children, false, false)
+      parts.pushExpr(`(${textareaValue.spreadVar} != null && "value" in ${textareaValue.spreadVar} ? ${use('ssrLeadNl')}(${use('esc')}(${textareaValue.expr})) : ${use('ssrLeadNl')}(${fallbackExpr}))`)
+    }
+    else if (textareaValue.staticText !== undefined) {
+      pushLeadNlStatic(parts, escapeStaticText(textareaValue.staticText))
+    }
+    else if (textareaValue.expr !== undefined) {
+      parts.pushExpr(`${use('ssrLeadNl')}(${use('esc')}(${textareaValue.expr}))`)
+    }
+  }
   else if (spreadChildren !== undefined)
     parts.pushExpr(needsLeadNl ? `${use('ssrLeadNl')}(${use('esc')}(${spreadChildren}))` : `${use('esc')}(${spreadChildren})`)
   else if (tag === 'style' || needsLeadNl) {
-    const bodyExpr = tag === 'style' ? compileChildrenListToStringExpr(env, node.children, false, false, 'style') : compileChildrenListToStringExpr(env, node.children)
+    const bodyExpr = tag === 'style'
+      ? compileChildrenListToStringExpr(env, node.children, false, false, 'style')
+      : compileChildrenListToStringExpr(env, node.children, isTextarea ? false : undefined)
     if (bodyExpr !== '""')
       parts.pushExpr(`${use(tag === 'style' ? 'ssrStyleBlock' : 'ssrLeadNl')}(${bodyExpr})`)
   }
   else
-    emitChildrenIntoBuffer(env, node.children, bufVar, parts, flushParts, pushStmt, RAW_TEXT_ELEMENTS.has(tag) ? tag as 'style' | 'script' : undefined, undefined, false, emit[4])
+    emitChildrenIntoBuffer(env, node.children, bufVar, parts, flushParts, pushStmt, RAW_TEXT_ELEMENTS.has(tag) ? tag as 'style' | 'script' : undefined, tag === 'title' ? false : undefined, false, emit[4])
 }
 
 // Emits JSX directly into a string accumulator variable `_out` (zero closures on nested `.map()` loops!)
@@ -482,7 +463,7 @@ function emitRawTextChild(env: SsrEnv, child: JSXChild, rawTextTag: 'style' | 's
 }
 
 // A dynamic slot that is neither an element nor a static text: components, fragments, loops, `&&` and ternary shows, plain expressions.
-function emitDynamicSlot(env: SsrEnv, slot: Exclude<ChildSlotKind, { kind: 'static-text' | 'element' }>, emit: Sink): void {
+function emitDynamicSlot(env: SsrEnv, slot: Exclude<ChildSlotKind, { kind: 'static-text' | 'element' }>, emit: Sink, slotMarkers: boolean): void {
   const { use, compileSubExpression } = env
   const [bufVar, parts, flushParts, pushStmt, inLoop] = emit
   if (slot.kind === 'component' || slot.kind === 'fragment') {
@@ -493,14 +474,19 @@ function emitDynamicSlot(env: SsrEnv, slot: Exclude<ChildSlotKind, { kind: 'stat
   }
   else if (slot.kind === 'and-show') {
     const left = compileSubExpression(slot.expr.left)
-    const right = compileJsxToStringExpr(env, slot.right)
+    const right = slot.rightMap !== undefined
+      ? compileLoopBranchToStringExpr(env, slot.rightMap, slotMarkers)
+      : compileJsxToStringExpr(env, slot.right as JSXElement | JSXFragment)
     parts.pushExpr(`((${left}) ? (${right}) : "")`)
   }
   else if (slot.kind === 'ternary-show') {
     const test = compileSubExpression(slot.expr.test)
-    const cons = compileExpressionAsString(env, slot.cons)
-    const alt = compileExpressionAsString(env, slot.alt)
+    const cons = slot.consMap !== undefined ? compileLoopBranchToStringExpr(env, slot.consMap, slotMarkers) : compileExpressionAsString(env, slot.cons, slotMarkers)
+    const alt = slot.altMap !== undefined ? compileLoopBranchToStringExpr(env, slot.altMap, slotMarkers) : compileExpressionAsString(env, slot.alt, slotMarkers)
     parts.pushExpr(`((${test}) ? (${cons}) : (${alt}))`)
+  }
+  else if (hasConditionalMapBranch(slot.expr, env.jsxNodes)) {
+    parts.pushExpr(compileExpressionAsString(env, slot.expr, slotMarkers))
   }
   else {
     const code = compileSubExpression(slot.expr)
@@ -525,8 +511,9 @@ function emitChildrenIntoBuffer(
   slotMarkers = env.markersAt(children[0]?.start ?? 0),
   inFragment = false,
   inLoop = false,
+  singleComponentChild = false,
 ): void {
-  const planned = planChildSlots(children, { jsxNodes: env.jsxNodes, exprContext: env.exprContext, emitMarkers: slotMarkers, inFragment })
+  const planned = planChildSlots(children, { jsxNodes: env.jsxNodes, exprContext: env.exprContext, emitMarkers: slotMarkers, inFragment, singleComponentChild })
 
   for (const { child, slot, open, close } of planned) {
     if (slot.kind === 'static-text') {
@@ -547,7 +534,7 @@ function emitChildrenIntoBuffer(
 
     if (open !== '')
       parts.pushStatic(open)
-    emitDynamicSlot(env, slot, [bufVar, parts, flushParts, pushStmt, inLoop])
+    emitDynamicSlot(env, slot, [bufVar, parts, flushParts, pushStmt, inLoop], slotMarkers)
     if (close !== '')
       parts.pushStatic(close)
   }
@@ -585,9 +572,11 @@ export function emitComponent(env: SsrEnv, node: JSXElement, tag: string, parts:
   const childrenHaveAwait = hasChildren && childNodes.some(c => directAwaitNodes.has(c))
   const childMarkers = islandInfo === undefined && markersAt(node.start)
   const onlyComp = onRaw !== undefined && islandInfo === undefined && meaningfulChildren.length === 1 && meaningfulChildren[0]!.type === 'JSXElement' && isComponentTag(jsxTagName(meaningfulChildren[0]!.openingElement.name)) ? meaningfulChildren[0]! : undefined
+  const childInFrag = childMarkers && (meaningfulChildren.length > 1 || isSingleLoopChild(meaningfulChildren, jsxNodes) || tag === 'Fragment')
+  const singleCompChild = childMarkers && meaningfulChildren.length === 1 && !childInFrag && tag !== 'Fragment'
   const childExpr = onlyComp !== undefined
     ? compileComponentRaw(env, onlyComp, jsxTagName(onlyComp.openingElement.name))
-    : hasChildren ? compileChildrenListToStringExpr(env, childNodes, childMarkers, childMarkers && (meaningfulChildren.length > 1 || isSingleLoopChild(meaningfulChildren, jsxNodes))) : '""'
+    : hasChildren ? compileChildrenListToStringExpr(env, childNodes, childMarkers, childInFrag, undefined, singleCompChild) : '""'
 
   if (islandInfo !== undefined) {
     const target = onRaw !== undefined ? new StringParts() : parts
@@ -603,8 +592,12 @@ export function emitComponent(env: SsrEnv, node: JSXElement, tag: string, parts:
     else
       parts.pushExpr(`${use('ssrChild')}(${expr})`)
   }
-  const wrappedChild = onlyComp !== undefined ? childExpr : `${use('raw')}(${childExpr})`
   const childrenHaveDynamic = hasChildren && childNodes.some(c => env.dynamicChildNodes.has(c))
+  const wrappedChild = onlyComp !== undefined
+    ? childExpr
+    : childrenHaveDynamic
+      ? `${use('ssrRawChild')}(${childExpr})`
+      : childExpr === '""' ? 'null' : `${use('raw')}(${childExpr})`
 
   // Lazy memoized getter for non-async dynamic/component children so Providers & context components run before their children!
   if (childrenHaveDynamic && !childrenHaveAwait) {

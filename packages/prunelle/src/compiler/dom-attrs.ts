@@ -6,8 +6,9 @@ import type { ExprContext } from './expr-context'
 import { URL_ATTRS } from '../attrs'
 import { DELEGATED_EVENTS, SVG_CHILD_TAGS, tryHoistLoopEventHandler } from './emit'
 import { isStaticPropExpr } from './props'
-import { cleanJsxText, DOM_PROPS, escapeRawText, escapeStaticAttr, EVENT_ATTR, filterMeaningfulChildren, isBlockedAttr, isStringBoolAttr, isUnsafeUrlAttr, jsxTagName, showsSpreadChildren, unwrapTsExpr } from './shared'
-import { formatStaticAttrValue, formatStaticStyleExpr, staticLiteralOrTemplate } from './ssr-helpers'
+import { cleanJsxText, decodeHtmlEntities, DOM_PROPS, escapeRawText, escapeStaticAttr, escapeStaticText, EVENT_ATTR, filterMeaningfulChildren, isBlockedAttr, isStringBoolAttr, isUnsafeUrlAttr, jsxTagName, showsSpreadChildren, unwrapTsExpr } from './shared'
+import { buildSpreadObjectExpr, formatStaticAttrValue, formatStaticStyleExpr, staticLiteralOrTemplate } from './ssr-helpers'
+import type { SpreadEntry } from './ssr-helpers'
 
 export { collectStaticStyleNames } from './emit'
 
@@ -246,6 +247,7 @@ export function resolveComponentCallee(tag: string, scopeRewrites: ReadonlyMap<s
 export interface ElementAttrCompileContext {
   el: JSXElement
   tag: string
+  inSvg?: boolean | undefined
   elVar: string
   scopeRewrites: ReadonlyMap<string, string>
   staticStyleNames?: ReadonlySet<string> | undefined
@@ -267,7 +269,7 @@ function emitDomExprAttr(
   expr: Node,
   isSelect: boolean,
 ): string {
-  const { tag, elVar, scopeRewrites, staticStyleNames, ops, depKeys, postChildOps, use, compileExpression } = ctx
+  const { tag, inSvg, elVar, scopeRewrites, staticStyleNames, ops, depKeys, postChildOps, use, compileExpression } = ctx
 
   if (name === 'style') {
     const staticStyle = formatStaticStyleExpr(expr)
@@ -278,7 +280,8 @@ function emitDomExprAttr(
     return ''
   }
 
-  if (!DOM_PROPS.has(name)) {
+  const canFoldStaticAttr = name !== 'indeterminate' && !(name === 'value' && (tag === 'textarea' || tag === 'select'))
+  if (canFoldStaticAttr) {
     const unwrapped = unwrapTsExpr(expr)
     const lit = staticLiteralOrTemplate(unwrapped)
     if (lit.ok)
@@ -289,7 +292,7 @@ function emitDomExprAttr(
 
   const exprCode = compileExpression(expr, scopeRewrites)
   if (name === 'class') {
-    const classHelper = tag === 'svg' || SVG_CHILD_TAGS.has(tag) ? 'setClass' : 'setHtmlClass'
+    const classHelper = inSvg || tag === 'svg' || SVG_CHILD_TAGS.has(tag) ? 'setClass' : 'setHtmlClass'
     pushLeafDomOp(ops, depKeys, `${use(classHelper)}(${elVar}, ${exprCode})`, expr, scopeRewrites, use)
   }
   else if (DOM_PROPS.has(name)) {
@@ -352,10 +355,36 @@ function scanSpreadSpecialIndices(attrs: readonly JSXElement['openingElement']['
   return { lastSpreadIdx, lastInnerHtmlIdx, lastRefIdx }
 }
 
+function collectSpreadRef(
+  ctx: ElementAttrCompileContext,
+  attr: Extract<Node, { type: 'JSXAttribute' }>,
+  afterSpread: boolean,
+  entries: SpreadEntry[],
+  preSpreadOps: string[],
+): Node | undefined {
+  if (attr.value?.type !== 'JSXExpressionContainer' || attr.value.expression.type === 'JSXEmptyExpression')
+    return undefined
+  const expr = attr.value.expression
+  const unwrapped = unwrapTsExpr(expr)
+  const isInlineFn = unwrapped.type === 'ArrowFunctionExpression' || unwrapped.type === 'FunctionExpression'
+  if (afterSpread && (isInlineFn || isStaticPropExpr(expr, ctx.scopeRewrites))) {
+    entries.push({ code: 'ref: undefined' })
+    return expr
+  }
+  if (isInlineFn) {
+    const refVar = ctx.freshVar('_r')
+    preSpreadOps.push(`const ${refVar} = ${ctx.compileExpression(expr, ctx.scopeRewrites)};`)
+    entries.push({ code: `ref: ${refVar}` })
+    return undefined
+  }
+  entries.push({ code: `ref: ${ctx.compileExpression(expr, ctx.scopeRewrites)}` })
+  return undefined
+}
+
 function compileSpreadAttributes(ctx: ElementAttrCompileContext, isSelect: boolean): string {
   const { el, elVar, scopeRewrites, ops, postChildOps, use, freshVar, compileExpression } = ctx
   const attrs = el.openingElement.attributes
-  const entries: string[] = []
+  const entries: SpreadEntry[] = []
   const preSpreadOps: string[] = []
   let soleSpreadExpr: string | undefined
   const { lastSpreadIdx, lastInnerHtmlIdx, lastRefIdx } = scanSpreadSpecialIndices(attrs)
@@ -370,7 +399,7 @@ function compileSpreadAttributes(ctx: ElementAttrCompileContext, isSelect: boole
       const argCode = compileExpression(attr.argument, scopeRewrites)
       if (attrs.length === 1)
         soleSpreadExpr = argCode
-      entries.push(`...(${argCode})`)
+      entries.push({ code: `...(${argCode})`, isSpread: true })
       continue
     }
     const rawName = jsxTagName(attr.name)
@@ -386,25 +415,8 @@ function compileSpreadAttributes(ctx: ElementAttrCompileContext, isSelect: boole
     }
 
     if (rawName === 'ref') {
-      if (i !== lastRefIdx && lastRefIdx > lastSpreadIdx)
-        continue
-      if (attr.value?.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression') {
-        const expr = attr.value.expression
-        const unwrapped = unwrapTsExpr(expr)
-        const isInlineFn = unwrapped.type === 'ArrowFunctionExpression' || unwrapped.type === 'FunctionExpression'
-        if (i > lastSpreadIdx && (isInlineFn || isStaticPropExpr(expr, scopeRewrites))) {
-          entries.push('ref: undefined')
-          postSpreadRef = expr
-        }
-        else if (isInlineFn) {
-          const refVar = freshVar('_r')
-          preSpreadOps.push(`const ${refVar} = ${compileExpression(expr, scopeRewrites)};`)
-          entries.push(`ref: ${refVar}`)
-        }
-        else {
-          entries.push(`ref: ${compileExpression(expr, scopeRewrites)}`)
-        }
-      }
+      if (i === lastRefIdx || lastRefIdx <= lastSpreadIdx)
+        postSpreadRef = collectSpreadRef(ctx, attr, i > lastSpreadIdx, entries, preSpreadOps) ?? postSpreadRef
       continue
     }
 
@@ -415,12 +427,13 @@ function compileSpreadAttributes(ctx: ElementAttrCompileContext, isSelect: boole
 
     const propName = isEvent ? rawName : name
     const propKey = /^[A-Za-z_$][\w$]*$/.test(propName) ? propName : JSON.stringify(propName)
+    const aliasPair: readonly [string, string] | undefined = !isEvent && name === 'class' ? ['class', 'className'] : !isEvent && name === 'for' ? ['for', 'htmlFor'] : undefined
     if (attr.value === null)
-      entries.push(`${propKey}: true`)
+      entries.push({ code: `${propKey}: true`, aliasPair })
     else if (attr.value.type === 'Literal')
-      entries.push(`${propKey}: ${JSON.stringify(attr.value.value)}`)
+      entries.push({ code: `${propKey}: ${JSON.stringify(attr.value.value)}`, aliasPair })
     else if (attr.value.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression')
-      entries.push(`${propKey}: ${compileExpression(attr.value.expression, scopeRewrites)}`)
+      entries.push({ code: `${propKey}: ${compileExpression(attr.value.expression, scopeRewrites)}`, aliasPair })
   }
 
   const targetOps = isSelect ? postChildOps : ops
@@ -432,7 +445,7 @@ function compileSpreadAttributes(ctx: ElementAttrCompileContext, isSelect: boole
   if (soleSpreadExpr !== undefined)
     targetOps.push(`${spreader}(${elVar}, () => (${soleSpreadExpr}));`)
   else if (entries.length > 0)
-    targetOps.push(`${spreader}(${elVar}, () => ({ ${entries.join(', ')} }));`)
+    targetOps.push(`${spreader}(${elVar}, () => (${buildSpreadObjectExpr(entries, freshVar('_s'))}));`)
   if (innerHtmlAttr !== undefined && innerHtmlAfterSpread)
     emitInnerHtmlOp(ctx, innerHtmlAttr, targetOps)
   if (postSpreadRef !== undefined)
@@ -533,23 +546,29 @@ export function compileElementAttributes(ctx: ElementAttrCompileContext): string
 }
 
 /**
- * Compiles `<style>` / `<script>` children without comment markers (HTML parsers treat `<!---->` inside raw text as literal text).
- * Static raw text folds directly into the template; dynamic interpolation updates `el.textContent` directly inside an effect.
+ * Compiles raw-text (`<style>`, `<script>`) and RCDATA (`<textarea>`, `<title>`) children without comment markers
+ * (HTML parsers treat `<!---->` inside raw-text/RCDATA as literal text).
+ * Static text folds directly into the template; dynamic interpolation updates `el.value` / `el.textContent` directly.
  */
 export function compileRawTextChildren(
   el: JSXElement,
-  rawTextTag: 'style' | 'script',
+  rawTextTag: 'style' | 'script' | 'textarea' | 'title',
   elVar: string,
   scopeRewrites: ReadonlyMap<string, string>,
   ops: string[],
   use: (name: string) => string,
   compileExpression: (node: Node, rewrites: ReadonlyMap<string, string>) => string,
 ): string {
+  const isRcdata = rawTextTag === 'textarea' || rawTextTag === 'title'
+  // `<textarea value="...">fallback</textarea>`: explicit `value` prop takes precedence over children (matching SSR).
+  if (rawTextTag === 'textarea' && el.openingElement.attributes.some(a => a.type === 'JSXAttribute' && jsxTagName(a.name) === 'value'))
+    return ''
+
   const meaningful = filterMeaningfulChildren(el.children)
   if (meaningful.length === 0)
     return ''
 
-  const chunks: ({ static: true, text: string } | { static: false, expr: string })[] = []
+  const chunks: ({ static: true, text: string, fromLiteral?: boolean } | { static: false, expr: string })[] = []
   let hasDynamic = false
   let allStaticExprs = true
 
@@ -557,21 +576,21 @@ export function compileRawTextChildren(
     if (child.type === 'JSXText') {
       const text = cleanJsxText(child.value)
       if (text !== '')
-        chunks.push({ static: true, text })
+        chunks.push({ static: true, text, fromLiteral: false })
       continue
     }
     if (child.type === 'JSXExpressionContainer' && child.expression.type !== 'JSXEmptyExpression') {
       const expr = child.expression
       if (expr.type === 'Literal' && typeof expr.value === 'string') {
         if (expr.value !== '')
-          chunks.push({ static: true, text: expr.value })
+          chunks.push({ static: true, text: expr.value, fromLiteral: true })
         continue
       }
       if (expr.type === 'TemplateLiteral' && expr.expressions.length === 0 && expr.quasis.length === 1) {
         const cooked = expr.quasis[0]?.value.cooked
         if (typeof cooked === 'string') {
           if (cooked !== '')
-            chunks.push({ static: true, text: cooked })
+            chunks.push({ static: true, text: cooked, fromLiteral: true })
           continue
         }
       }
@@ -585,19 +604,23 @@ export function compileRawTextChildren(
   if (!hasDynamic) {
     let staticHtml = ''
     for (const c of chunks) {
-      if (c.static)
-        staticHtml += escapeRawText(c.text, rawTextTag)
+      if (c.static) {
+        staticHtml += isRcdata
+          ? escapeStaticText(c.fromLiteral ? c.text : decodeHtmlEntities(c.text))
+          : escapeRawText(c.text, rawTextTag)
+      }
     }
     return staticHtml
   }
 
   const parts = chunks.map((c) => {
     if (c.static)
-      return JSON.stringify(c.text)
+      return JSON.stringify(isRcdata && !c.fromLiteral ? decodeHtmlEntities(c.text) : c.text)
     return `((_v) => _v == null || typeof _v === "boolean" ? "" : String(_v))(${c.expr})`
   })
   const combined = parts.length === 1 ? parts[0]! : parts.join(' + ')
-  const updateBody = `{ const _s = ${combined}; if (${elVar}.textContent !== _s) ${elVar}.textContent = _s; }`
+  const prop = rawTextTag === 'textarea' ? 'value' : 'textContent'
+  const updateBody = `{ const _s = ${combined}; if (${elVar}.${prop} !== _s) ${elVar}.${prop} = _s; }`
   ops.push(allStaticExprs ? updateBody : `${use('effect')}(() => ${updateBody});`)
   return ''
 }

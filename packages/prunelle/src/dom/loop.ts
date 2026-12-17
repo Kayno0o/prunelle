@@ -4,6 +4,7 @@
 import type { Owned, Owner, Signal } from '../reactivity/index'
 import type { LoopHydrateState } from './loop-hydrate'
 import { beginBatch, disposeRowOwner, domEffect, endBatch, getOwner, onCleanup, pauseTracking, resumeTracking, setOwner, SignalNode, throwErrors } from '../reactivity/index'
+import { withoutHydrating } from './claim'
 import { createRowsHydrated, resolveLoopRange } from './loop-hydrate'
 
 declare const PRUNELLE_LOOP_MULTI: boolean | undefined
@@ -32,6 +33,7 @@ class Row<T> extends SignalNode<T> implements Owner {
 
 const EMPTY: readonly never[] = []
 const EMPTY_NUMS: number[] = []
+const SELECT_SYNC = /* @__PURE__ */ Symbol.for('pru.sv')
 
 function nextAnchor<T>(rows: Row<T>[], from: number, fallback?: Node | null): Node | null {
   for (let i = from; i < rows.length; i++) {
@@ -134,18 +136,11 @@ function matchMiddle<T>(
   newKeys: unknown[],
   matchedOldIdx: Int32Array,
 ): number {
-  const seen = process.env.NODE_ENV !== 'production' ? new Set<unknown>() : undefined
   let reused = 0
   for (let i = 0; i < midLen; i++) {
     const idx = start + i
     const k = keyFn(next[idx]!, idx)
     newKeys[i] = k
-    if (seen !== undefined) {
-      if (seen.has(k))
-        warnDuplicateKey(k)
-      else
-        seen.add(k)
-    }
     const oldIdx = oldMap.get(k)
     if (oldIdx !== undefined && used[oldIdx - start] === 0) {
       used[oldIdx - start] = 1
@@ -183,8 +178,6 @@ function createRowsClient<T>(
     else
       parent.appendChild(frag)
   }
-  if (process.env.NODE_ENV !== 'production')
-    checkDuplicateKeys(created)
   return created
 }
 
@@ -274,6 +267,8 @@ function reconcileMiddle<T>(
         frag.appendChild(row.node)
     }
     parent.appendChild(frag)
+    if (process.env.NODE_ENV !== 'production')
+      checkDuplicateKeys(result)
     return result
   }
 
@@ -314,6 +309,8 @@ function reconcileMiddle<T>(
     if (row.node) anchor = row.node
   }
 
+  if (process.env.NODE_ENV !== 'production')
+    checkDuplicateKeys(result)
   return result
 }
 
@@ -341,9 +338,12 @@ function reconcileRows<T>(
 
   // Fast path 2: Initial creation from empty
   if (prevLen === 0) {
-    return (typeof PRUNELLE_LOOP_HYDRATE === 'undefined' || PRUNELLE_LOOP_HYDRATE) && hyd
+    const created = (typeof PRUNELLE_LOOP_HYDRATE === 'undefined' || PRUNELLE_LOOP_HYDRATE) && hyd
       ? createRowsHydrated(parent, next, keyFn, makeRow, createRowsClient, insertRow, hyd)
       : createRowsClient(parent, next, keyFn, makeRow)
+    if (process.env.NODE_ENV !== 'production')
+      checkDuplicateKeys(created)
+    return created
   }
 
   // Common prefix, common suffix, and cross-end swap fast paths
@@ -456,15 +456,21 @@ function runLoop<T>(
       row.index = new SignalNode(idx)
     setOwner(row)
     let raw: ReturnType<RenderRow<T>>
+    let ok = false
     try {
       raw = (typeof PRUNELLE_LOOP_INDEX === 'undefined' || PRUNELLE_LOOP_INDEX) ? renderRow(row, row.index) : renderRow(row)
+      ok = true
     }
     catch (err) {
-      setOwner(undefined)
       if (!failed) {
         failed = true
         ;(dropErrors ??= []).push(err)
       }
+    }
+    finally {
+      setOwner(undefined)
+    }
+    if (!ok) {
       dropRow(row)
       row.key = Symbol()
       return row
@@ -479,7 +485,9 @@ function runLoop<T>(
     if ((typeof PRUNELLE_LOOP_HYDRATE === 'undefined' || PRUNELLE_LOOP_HYDRATE) && hyd?.r)
       resolveLoopRange(hyd)
 
-    const list = each()
+    const list = (typeof PRUNELLE_LOOP_HYDRATE === 'undefined' || PRUNELLE_LOOP_HYDRATE) && hyd
+      ? withoutHydrating(each)
+      : each()
     // An iterator or a Set has no `.length`: read it into an array so `set.values().map(...)` renders its rows.
     const next: readonly T[] = list === false || list == null ? EMPTY : Array.isArray(list) ? list : Array.from(list)
     // Read `.length` while still tracking so reactive store arrays subscribe to push/splice/index writes.
@@ -497,6 +505,7 @@ function runLoop<T>(
       rows = (typeof PRUNELLE_LOOP_HYDRATE === 'undefined' || PRUNELLE_LOOP_HYDRATE)
         ? reconcileRows(parent, rows, next, nextLen, keyFn, makeRow, hyd)
         : reconcileRows(parent, rows, next, nextLen, keyFn, makeRow)
+      ;(parent as unknown as Record<symbol, (() => void) | undefined>)[SELECT_SYNC]?.()
       threw = false
     }
     finally {
@@ -517,8 +526,9 @@ export function loop<T>(
   keyFn: (item: T, index: number) => unknown,
   renderRow: RenderRow<T>,
   skip = 0,
+  endMarker?: Node | null,
 ): void {
-  runLoop(parent, each, keyFn, renderRow, { m: marker, k: skip, r: true })
+  runLoop(parent, each, keyFn, renderRow, endMarker !== undefined ? { m: endMarker, k: skip, s: marker, r: false } : { m: marker, k: skip, r: true })
 }
 
 export function loopClient<T>(

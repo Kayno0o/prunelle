@@ -38,21 +38,29 @@ export interface MapCallMatch {
   body: JSXElement | JSXFragment | BlockStatement
   isJsxBody: boolean
   params: readonly ParamPattern[]
+  optional?: boolean | undefined
 }
 
-/** Recognizes `arr.map((item, idx?) => <jsx> | { ... return <jsx> })` identically in SSR and DOM compilers. */
+/** Recognizes `arr.map(...)`, `(arr.map(...))`, and `arr?.map(...)` identically in SSR and DOM compilers. */
 export function matchJsxMapCall(expr: Node, jsxNodes?: WeakSet<Node>): MapCallMatch | undefined {
+  let cur = unwrapParens(expr)
+  let optional = false
+  if (cur.type === 'ChainExpression') {
+    optional = true
+    cur = unwrapParens(cur.expression)
+  }
   if (
-    expr.type !== 'CallExpression'
-    || expr.callee.type !== 'MemberExpression'
-    || expr.callee.computed
-    || expr.callee.property.type !== 'Identifier'
-    || expr.callee.property.name !== 'map'
-    || expr.arguments.length !== 1
+    cur.type !== 'CallExpression'
+    || cur.optional
+    || cur.callee.type !== 'MemberExpression'
+    || cur.callee.computed
+    || cur.callee.property.type !== 'Identifier'
+    || cur.callee.property.name !== 'map'
+    || cur.arguments.length !== 1
   ) {
     return undefined
   }
-  const arg = expr.arguments[0]
+  const arg = cur.arguments[0]
   if (arg === undefined || (arg.type !== 'ArrowFunctionExpression' && arg.type !== 'FunctionExpression'))
     return undefined
   if (arg.async || arg.body === null)
@@ -62,10 +70,22 @@ export function matchJsxMapCall(expr: Node, jsxNodes?: WeakSet<Node>): MapCallMa
     return undefined
   const body = unwrapParens(arg.body)
   if (isJsxNode(body))
-    return { call: expr, target: expr.callee.object, cb: arg, body, isJsxBody: true, params: arg.params }
+    return { call: cur, target: cur.callee.object, cb: arg, body, isJsxBody: true, params: arg.params, optional: optional || undefined }
   if (body.type === 'BlockStatement' && blockReturnsJsx(body, jsxNodes))
-    return { call: expr, target: expr.callee.object, cb: arg, body, isJsxBody: false, params: arg.params }
+    return { call: cur, target: cur.callee.object, cb: arg, body, isJsxBody: false, params: arg.params, optional: optional || undefined }
   return undefined
+}
+
+/** True when a conditional expression (`&&`, `||`, `??`, `?:`) has a result branch matching `matchJsxMapCall`. */
+export function hasConditionalMapBranch(expr: Node, jsxNodes?: WeakSet<Node>): boolean {
+  const node = unwrapParens(expr)
+  if (matchJsxMapCall(node, jsxNodes) !== undefined)
+    return true
+  if (node.type === 'LogicalExpression')
+    return hasConditionalMapBranch(node.right, jsxNodes)
+  if (node.type === 'ConditionalExpression')
+    return hasConditionalMapBranch(node.consequent, jsxNodes) || hasConditionalMapBranch(node.alternate, jsxNodes)
+  return false
 }
 
 /** A conditional JSX child the DOM compiler renders through `branch()`: `&&`, `||`, `??` or `?:` with a branch that may render nodes (#564). `branch()` runs on `computed()`, so the client build keeps computed support wherever one occurs. */
@@ -92,8 +112,8 @@ export type ChildSlotKind =
   | { kind: 'component', node: JSXElement }
   | { kind: 'fragment', node: JSXFragment }
   | { kind: 'loop', match: MapCallMatch }
-  | { kind: 'and-show', expr: LogicalExpression, right: JSXElement | JSXFragment }
-  | { kind: 'ternary-show', expr: ConditionalExpression, cons: Node, alt: Node }
+  | { kind: 'and-show', expr: LogicalExpression, right: Node, rightMap?: MapCallMatch | undefined }
+  | { kind: 'ternary-show', expr: ConditionalExpression, cons: Node, alt: Node, consMap?: MapCallMatch | undefined, altMap?: MapCallMatch | undefined }
   | { kind: 'expr', container: JSXExpressionContainer, expr: Expression }
 
 /**
@@ -125,18 +145,26 @@ export function classifyJsxChild(child: JSXChild, jsxNodes?: WeakSet<Node>): Chi
     const mapMatch = matchJsxMapCall(expr, jsxNodes)
     if (mapMatch !== undefined)
       return { kind: 'loop', match: mapMatch }
-    if (expr.type === 'LogicalExpression' && expr.operator === '&&') {
-      const right = unwrapParens(expr.right)
+    const unwrapped = unwrapParens(expr)
+    if (unwrapped.type === 'LogicalExpression' && unwrapped.operator === '&&') {
+      const right = unwrapParens(unwrapped.right)
       if (isJsxNode(right))
-        return { kind: 'and-show', expr, right }
+        return { kind: 'and-show', expr: unwrapped, right }
+      const rightMap = matchJsxMapCall(right, jsxNodes)
+      if (rightMap !== undefined)
+        return { kind: 'and-show', expr: unwrapped, right, rightMap }
     }
-    if (expr.type === 'ConditionalExpression') {
-      const cons = unwrapParens(expr.consequent)
-      const alt = unwrapParens(expr.alternate)
-      // Use `show()` only when at least one branch is JSX and the other branch is JSX or a static literal/nullish;
+    if (unwrapped.type === 'ConditionalExpression') {
+      const cons = unwrapParens(unwrapped.consequent)
+      const alt = unwrapParens(unwrapped.alternate)
+      const consMap = matchJsxMapCall(cons, jsxNodes)
+      const altMap = matchJsxMapCall(alt, jsxNodes)
+      const consShow = isJsxNode(cons) || consMap !== undefined
+      const altShow = isJsxNode(alt) || altMap !== undefined
+      // Use `show()` when at least one branch is JSX or a keyed `.map()` and the other branch is JSX, `.map()`, or a static literal/nullish;
       // mixed dynamic text (`cond ? <span/> : count.value`) goes through `expr` (`insert`) so both branches stay reactive.
-      if ((isJsxNode(cons) && isStaticBranch(alt)) || (isJsxNode(alt) && isStaticBranch(cons)))
-        return { kind: 'ternary-show', expr, cons, alt }
+      if ((consShow && (altShow || isStaticBranch(alt))) || (altShow && (consShow || isStaticBranch(cons))))
+        return { kind: 'ternary-show', expr: unwrapped, cons, alt, consMap, altMap }
     }
     return { kind: 'expr', container: child, expr }
   }
@@ -159,6 +187,8 @@ export interface PlanChildSlotsOptions {
   exprContext?: ExprContext | undefined
   emitMarkers?: boolean | undefined
   inFragment?: boolean | undefined
+  /** True when planning a component's sole child expression (rendered via `branch()`, not `show()`, so no extra outer range wraps it). */
+  singleComponentChild?: boolean | undefined
 }
 
 const MARKER_DELIMITERS: Record<HydrationMarker, readonly [open: string, close: string]> = {
@@ -169,10 +199,11 @@ const MARKER_DELIMITERS: Record<HydrationMarker, readonly [open: string, close: 
   'range': ['<!--k[-->', '<!--k]-->'],
 }
 
-function showsFragment(slot: ChildSlotKind): boolean {
+function showsMultiNode(slot: ChildSlotKind): boolean {
   if (slot.kind === 'and-show')
-    return slot.right.type === 'JSXFragment'
-  return slot.kind === 'ternary-show' && (slot.cons.type === 'JSXFragment' || slot.alt.type === 'JSXFragment')
+    return slot.right.type === 'JSXFragment' || slot.rightMap !== undefined
+  return slot.kind === 'ternary-show'
+    && (slot.cons.type === 'JSXFragment' || slot.alt.type === 'JSXFragment' || slot.consMap !== undefined || slot.altMap !== undefined)
 }
 
 /**
@@ -180,7 +211,7 @@ function showsFragment(slot: ChildSlotKind): boolean {
  * Computes each child slot's marker shape once so SSR markup and DOM hydration walks stay in lockstep.
  */
 export function planChildSlots(children: readonly JSXChild[], options: PlanChildSlotsOptions = {}): PlannedChildSlot[] {
-  const { jsxNodes, exprContext, emitMarkers = true, inFragment = false } = options
+  const { jsxNodes, exprContext, emitMarkers = true, inFragment = false, singleComponentChild = false } = options
   const rawSlots: { child: JSXChild, slot: ChildSlotKind }[] = []
   for (const child of filterMeaningfulChildren(children)) {
     const slot = classifyJsxChild(child, jsxNodes)
@@ -217,8 +248,9 @@ export function planChildSlots(children: readonly JSXChild[], options: PlanChild
         break
       case 'and-show':
       case 'ternary-show':
-        // A fragment branch is several nodes, so alone it still needs its range: hydration would otherwise claim the last one only.
-        if (bracketed || (emitMarkers && showsFragment(slot)))
+        // A fragment or loop branch renders several nodes, so alone inside an element it still needs its range (#577);
+        // a component's sole conditional child renders via `branch()` into its consumer's slot, so no extra outer range wraps it (#574).
+        if (bracketed || (emitMarkers && !singleComponentChild && showsMultiNode(slot)))
           marker = 'range'
         hadVariableRange = true
         break

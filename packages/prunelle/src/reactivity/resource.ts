@@ -2,7 +2,7 @@
 
 import type { ActionResult } from '../server/action'
 import type { ReadonlySignal } from './graph'
-import { batch, effect, signal, untrack } from './index'
+import { batch, effect, getOwner, onCleanup, signal, untrack } from './index'
 
 export interface ResourceOptions<T> {
   /** The value to start from, such as one `load()` gave the page: the server renders it, and the browser fetches only once the source changes. */
@@ -95,9 +95,13 @@ export function resource(
   // The value given stands for the first run, so the browser does not fetch what the server already rendered.
   let given = options?.initial !== undefined
   let ran = false
+  let disposed = false
+  if (getOwner())
+    onCleanup(() => { disposed = true })
   effect(() => {
     ran = true
-    input = source()
+    try { input = source() }
+    catch (err) { loading.value = false; throw err }
     const skip = given
     given = false
     if (!skip)
@@ -118,10 +122,20 @@ export function resource(
     peek: () => value.peek(),
     loading,
     error,
-    refetch: () => untrack(() => {
-      input = source()
-      run()
-    }),
+    refetch: () => {
+      if (disposed)
+        return
+      untrack(() => {
+        try { input = source() }
+        catch (err) {
+          controller?.abort()
+          controller = undefined
+          loading.value = false
+          throw err
+        }
+        run()
+      })
+    },
     mutate(next: unknown) {
       value.value = typeof next === 'function' ? (next as (prev: unknown) => unknown)(value.peek()) : next
     },

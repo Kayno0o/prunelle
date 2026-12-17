@@ -61,16 +61,18 @@ function adoptRowNodes<R extends HydratableRow>(
 }
 
 // Server nodes no client row claimed (stepped over mid-list, or past the last row): removed, and the island hears `pru:hydration-mismatch`.
-function dropServerRows(parent: Node, leftover: Set<Node>, from: Node | null, marker: Node | null, added: number): void {
+function dropServerRows(parent: Node, leftover: Set<Node>, from: Node | null, marker: Node | null, added: number, replaced = 0): void {
   pushRange(leftover, from, marker)
-  if (leftover.size === 0 && added === 0)
+  const removed = leftover.size + replaced
+  if (removed === 0 && added === 0)
     return
   if (process.env.NODE_ENV !== 'production')
-    console.warn(`prunelle: hydration mismatch in a list: removed ${leftover.size} server node(s) and added ${added} client row(s): the island's data changed after the server rendered it.`)
+    console.warn(`prunelle: hydration mismatch in a list: removed ${removed} server node(s) and added ${added} client row(s): the island's data changed after the server rendered it.`)
   for (const n of leftover)
     (n as ChildNode).remove()
-  const { CustomEvent: Mismatch } = parent.ownerDocument!.defaultView!
-  parent.dispatchEvent(new Mismatch('pru:hydration-mismatch', { bubbles: true, detail: { removed: leftover.size, added } }))
+  const Mismatch = parent.ownerDocument?.defaultView?.CustomEvent ?? globalThis.CustomEvent
+  if (Mismatch && typeof parent.dispatchEvent === 'function')
+    parent.dispatchEvent(new Mismatch('pru:hydration-mismatch', { bubbles: true, detail: { removed, added } }))
 }
 
 export function resolveLoopRange(hyd: LoopHydrateState): void {
@@ -110,12 +112,13 @@ export function createRowsHydrated<T, R extends HydratableRow>(
   let end: Node | null = null
   const leftover = new Set<Node>()
   let added = 0
+  let replaced = 0
   let fallbackEnd: Node | null = null
   claimLoop(parent, () => {
     const prevHook = setMismatchHook((p, stale, target) => {
       if (p !== parent) return
       if (!stale.parentNode) {
-        leftover.add(stale)
+        replaced++
         added++
         pushRange(leftover, fallbackEnd = target.nextSibling, marker)
       }
@@ -139,6 +142,6 @@ export function createRowsHydrated<T, R extends HydratableRow>(
       setMismatchHook(prevHook)
     }
   }, skip, startMarker)
-  dropServerRows(parent, leftover, end, marker, added)
+  dropServerRows(parent, leftover, end, marker, added, replaced)
   return created
 }

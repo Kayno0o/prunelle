@@ -8,7 +8,7 @@ import { DOM_PROPS, isBlockedAttr } from '../attrs'
 import { batch, computed, createOwner, disposeOwner, domEffect, getOwner, onCleanup, onEffectError, runOwned, runWithOwner, signal, untrack } from '../reactivity/index'
 import { assertRenderable } from '../unrenderable'
 import { setAttr, setClass, setProp, setStyle } from './attrs'
-import { claimInsert, claimRange, skipRange } from './claim'
+import { claimInsert, claimRange, HYDRATED, skipRange, withoutHydrating } from './claim'
 import { delegate, hydrateCursor, isHydrating, moveCursor } from './index'
 import { trustedHtml } from './trusted'
 
@@ -186,6 +186,7 @@ function spreadApplier(el: Element): (props: Record<string, unknown>) => void {
   return (props) => {
     const types = new Set<string>()
     const nextKeys = Object.keys(props)
+    let hasRef = false
     if (process.env.NODE_ENV !== 'production') {
       for (const [a, b] of [['class', 'className'], ['for', 'htmlFor']] as const) {
         if (Object.hasOwn(props, a) && Object.hasOwn(props, b))
@@ -203,9 +204,12 @@ function spreadApplier(el: Element): (props: Record<string, unknown>) => void {
         throw new TypeError('prunelle: dangerouslySetInnerHTML in a spread: write innerHTML={html} on the element.')
       const v = props[k]
       if (k === 'ref') {
-        if (typeof v === 'function' && v !== lastRef) {
-          lastRef = v
-          untrack(() => (v as (node: Element) => void)(el))
+        if (typeof v === 'function') {
+          hasRef = true
+          if (v !== lastRef) {
+            lastRef = v
+            untrack(() => (v as (node: Element) => void)(el))
+          }
         }
         continue
       }
@@ -244,6 +248,8 @@ function spreadApplier(el: Element): (props: Record<string, unknown>) => void {
       applySpreadProp(el, name, v)
     }
 
+    if (!hasRef)
+      lastRef = undefined
     for (const [type, entry] of delegated) {
       if (!types.has(type)) {
         delegated.delete(type)
@@ -257,6 +263,20 @@ function spreadApplier(el: Element): (props: Record<string, unknown>) => void {
       }
     }
   }
+}
+
+function clearRange(start: Node, end: Node | null): void {
+  for (let n = start.nextSibling; n && n !== end;) {
+    const next = n.nextSibling
+    n.parentNode?.removeChild(n)
+    n = next
+  }
+}
+
+function clearInserted(current: Node | Node[] | null): void {
+  if (!current) return
+  if (!Array.isArray(current)) { current.parentNode?.removeChild(current); return }
+  for (let i = 0; i < current.length; i++) current[i]!.parentNode?.removeChild(current[i]!)
 }
 
 // Removes rendered nodes; an array is a run of siblings, removed whole with what inner inserts added between its ends since.
@@ -276,31 +296,34 @@ function clearRendered(current: Node | Node[] | null): void {
   clearInserted(current)
 }
 
-function clearInserted(current: Node | Node[] | null): void {
-  if (!current) return
-  if (Array.isArray(current)) {
-    for (let i = 0; i < current.length; i++)
-      current[i]!.parentNode?.removeChild(current[i]!)
-  }
-  else {
-    current.parentNode?.removeChild(current)
-  }
+function claimTextNode(claimed: Node | null, str: string): Text | undefined {
+  if (!claimed || claimed.nodeType !== 3) return undefined
+  const text = claimed as Text
+  if (text.data === str) return text
+  return str && text.data.endsWith(str) ? text.splitText(text.data.length - str.length) : undefined
+}
+
+function clearStale(ssrNodes: Node[] | undefined, keep?: Node): void {
+  if (ssrNodes) clearInserted(keep ? ssrNodes.filter(n => n !== keep) : ssrNodes)
 }
 
 // Inserts the nodes and texts of a rendered array before the marker; nested arrays flatten and fragments contribute their children.
 function insertAll(parent: Node, marker: Node | null, items: unknown[], ssrNodes?: Node[]): Node[] {
   const f = document.createDocumentFragment()
   const nodes: Node[] = []
+  let hydrated = false
   const append = (list: unknown[]): void => {
     for (let i = 0; i < list.length; i++) {
       const item = list[i]
-      if (Array.isArray(item)) {
-        append(item)
-      }
+      if (item === HYDRATED) hydrated = true
+      else if (Array.isArray(item)) append(item)
       else if (item instanceof Node) {
-        if (item.nodeType === 11) nodes.push(...Array.from(item.childNodes))
-        else nodes.push(item)
-        f.appendChild(item)
+        if (ssrNodes && f.firstChild === null && item.parentNode === parent) nodes.push(item)
+        else {
+          if (item.nodeType === 11) nodes.push(...Array.from(item.childNodes))
+          else nodes.push(item)
+          f.appendChild(item)
+        }
       }
       else if (item != null && typeof item !== 'boolean' && item !== '') {
         const t = document.createTextNode(String(item))
@@ -311,65 +334,40 @@ function insertAll(parent: Node, marker: Node | null, items: unknown[], ssrNodes
   }
   append(items)
   if (ssrNodes) {
+    if (hydrated) {
+      if (f.firstChild !== null) parent.insertBefore(f, marker)
+      const seen = new Set(ssrNodes)
+      for (const n of nodes) seen.add(n)
+      return Array.from(seen)
+    }
     const kept = new Set(nodes)
     clearInserted(ssrNodes.filter(n => !kept.has(n)))
   }
-  parent.insertBefore(f, marker)
+  if (f.firstChild !== null) parent.insertBefore(f, marker)
   return nodes
 }
 
-function claimTextNode(claimed: Node | null, str: string): Text | undefined {
-  if (!claimed || claimed.nodeType !== 3) return undefined
-  const text = claimed as Text
-  if (text.data === str) return text
-  if (str && text.data.endsWith(str)) return text.splitText(text.data.length - str.length)
-  return undefined
-}
-
-function clearStale(ssrNodes: Node[] | undefined, keep?: Node): void {
-  if (ssrNodes)
-    clearInserted(keep ? ssrNodes.filter(n => n !== keep) : ssrNodes)
-}
-
-function mountNodes(
-  host: Node,
-  marker: Node | null,
-  value: unknown,
-  claimedNode: Node | null,
-  ssrNodes: Node[] | undefined,
-  consumed: boolean,
-  wasEmpty: boolean,
-  allowEmptyText: boolean,
-): Node | Node[] | null {
+function mountNodes(host: Node, marker: Node | null, value: unknown, claimedNode: Node | null, ssrNodes: Node[] | undefined, consumed: boolean, wasEmpty: boolean, allowEmptyText: boolean): Node | Node[] | null {
+  if (value === HYDRATED) return ssrNodes ?? null
   if (value == null || typeof value === 'boolean') {
     if (value === null && consumed && ssrNodes) return ssrNodes
     clearStale(ssrNodes)
     return null
   }
-
   if (typeof value === 'string' || typeof value === 'number' || typeof value === 'bigint') {
     const str = String(value)
-    if (!str && !allowEmptyText) {
-      clearStale(ssrNodes)
-      return null
-    }
+    if (!str && !allowEmptyText) { clearStale(ssrNodes); return null }
     const claimed = claimTextNode(claimedNode, str)
-    if (claimed) {
-      clearStale(ssrNodes, claimed)
-      return claimed
-    }
+    if (claimed) { clearStale(ssrNodes, claimed); return claimed }
     clearStale(ssrNodes)
     const text = document.createTextNode(str)
     host.insertBefore(text, marker)
     return text
   }
-
   if (process.env.NODE_ENV !== 'production') {
-    if (isRawHtml(value))
-      throw new TypeError('prunelle: raw() HTML cannot be a dynamic child in the browser; set it with innerHTML={html} on an element.')
+    if (isRawHtml(value)) throw new TypeError('prunelle: raw() HTML cannot be a dynamic child in the browser; set it with innerHTML={html} on an element.')
     assertRenderable(value, 'text')
   }
-
   if (value instanceof Node) {
     if (value.nodeType === 11) {
       clearStale(ssrNodes)
@@ -377,19 +375,12 @@ function mountNodes(
       host.insertBefore(value, marker)
       return list
     }
-    if (wasEmpty && value.parentNode === host) {
-      clearStale(ssrNodes, value)
-      return value
-    }
+    if (wasEmpty && value.parentNode === host) { clearStale(ssrNodes, value); return value }
     clearStale(ssrNodes)
     host.insertBefore(value, marker)
     return value
   }
-
-  if (Array.isArray(value))
-    return insertAll(host, marker, value, ssrNodes)
-
-  return null
+  return Array.isArray(value) ? insertAll(host, marker, value, ssrNodes) : null
 }
 
 export function insert(parent: Node, value: () => unknown, marker: Node | null = null, startMarker?: Node | null): void {
@@ -451,6 +442,8 @@ function inserter(parent: Node, value: () => unknown, marker: Node | null, start
       }
       else {
         next = value()
+        if (effStart)
+          clearRange(effStart, marker)
       }
     }
     else {
@@ -459,6 +452,10 @@ function inserter(parent: Node, value: () => unknown, marker: Node | null, start
     // An insert born in a fragment follows its marker into the parent the fragment was appended to.
     const host = marker?.parentNode ?? parent
 
+    if (next === HYDRATED) {
+      if (ssrNodes) current = ssrNodes
+      return
+    }
     if (next == null || typeof next === 'boolean') {
       if (next === null && consumed && ssrNodes) {
         current = ssrNodes
@@ -511,28 +508,32 @@ export function fragRange(run: (parent: Node, marker: Node | null) => void, need
   const start = claimRange()
   if (start) {
     run(start.parentNode!, start)
-    return null
+    return HYDRATED
   }
-  const f = document.createDocumentFragment()
-  f.appendChild(document.createComment(''))
-  const m = f.appendChild(document.createComment(''))
-  const p = needsRemove
-    ? { insertBefore: (n: Node, r: Node | null) => (m.parentNode || f).insertBefore(n, r), removeChild: (n: Node) => n.parentNode && n.parentNode.removeChild(n) }
-    : { insertBefore: (n: Node, r: Node | null) => (m.parentNode || f).insertBefore(n, r) }
-  run(p as unknown as Node, m)
-  return f
+  return withoutHydrating(() => {
+    const f = document.createDocumentFragment()
+    f.appendChild(document.createComment(''))
+    const m = f.appendChild(document.createComment(''))
+    const p = needsRemove
+      ? { insertBefore: (n: Node, r: Node | null) => (m.parentNode || f).insertBefore(n, r), removeChild: (n: Node) => n.parentNode && n.parentNode.removeChild(n) }
+      : { insertBefore: (n: Node, r: Node | null) => (m.parentNode || f).insertBefore(n, r) }
+    run(p as unknown as Node, m)
+    return f
+  })
 }
 
 export function fragInsert(value: () => unknown): Node | null {
   const start = claimRange()
   if (start) {
     insert(start.parentNode!, value, skipRange(start), start)
-    return null
+    return HYDRATED
   }
-  const f = document.createDocumentFragment()
-  f.appendChild(document.createComment(''))
-  insert(f, value, f.appendChild(document.createComment('')))
-  return f
+  return withoutHydrating(() => {
+    const f = document.createDocumentFragment()
+    f.appendChild(document.createComment(''))
+    insert(f, value, f.appendChild(document.createComment('')))
+    return f
+  })
 }
 
 // The nearest <Catch> around an effect that threw takes its error.
@@ -582,13 +583,7 @@ export function catchBoundary(props: CatchProps): Node | null {
   })
 }
 
-export function show(
-  parent: Node,
-  marker: Node | null,
-  when: () => unknown,
-  renderTrue: () => unknown,
-  renderFalse?: () => unknown,
-): void {
+export function show(parent: Node, marker: Node | null, when: () => unknown, renderTrue: () => unknown, renderFalse?: () => unknown, endMarker?: Node | null): void {
   const parentOwner = getOwner()
   let branch: 0 | 1 | 2 = 0
   let owner: Owner | undefined
@@ -605,7 +600,12 @@ export function show(
   }
 
   domEffect(() => {
-    const cond = Boolean(when())
+    // Signal to component `children` getters that `show()` is only probing presence, avoiding throwaway DOM/effects (#575).
+    const g = globalThis as { __pruP?: number }
+    g.__pruP = (g.__pruP ?? 0) + 1
+    let cond: boolean
+    try { cond = Boolean(withoutHydrating(when)) }
+    finally { g.__pruP!-- }
     const nextBranch: 1 | 2 = cond ? 1 : 2
     if (branch === nextBranch)
       return
@@ -613,7 +613,11 @@ export function show(
     let startMarker: Node | null | undefined
     if (firstRun) {
       firstRun = false
-      if (marker && marker.nodeType === 8 && (marker as Comment).data === 'k[') {
+      if (endMarker !== undefined) {
+        startMarker = marker
+        marker = endMarker
+      }
+      else if (marker && marker.nodeType === 8 && (marker as Comment).data === 'k[') {
         const close = skipRange(marker)
         if (close) {
           startMarker = marker
@@ -626,14 +630,7 @@ export function show(
     if (!fn) {
       clear()
       branch = nextBranch
-      if (startMarker) {
-        let n = startMarker.nextSibling
-        while (n && n !== marker) {
-          const next = n.nextSibling
-          n.parentNode?.removeChild(n)
-          n = next
-        }
-      }
+      if (startMarker) clearRange(startMarker, marker)
       return
     }
 
@@ -648,6 +645,7 @@ export function show(
       throw err
     }
     clear()
+    if (startMarker && res.nodes === undefined) clearRange(startMarker, marker)
     owner = nextOwner
     branch = nextBranch
     marker = res.marker

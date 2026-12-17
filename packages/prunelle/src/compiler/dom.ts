@@ -19,9 +19,9 @@ import { analyzeModule, getExprContext, loadDeclarations, parseTsx } from './ana
 import { walk } from './ast'
 import { createDevSourceAttr } from './dev-source'
 import { coalesceLeafEffects, collectStaticStyleNames, compileElementAttributes, compileRawTextChildren, formatSetTextOp, pushTextSlotOp, resolveComponentCallee } from './dom-attrs'
-import { addSlot, asGetter, asThunk, emitWalkStatements, moduleHeader, resolveElementAliases, runtimeAlias, SVG_CHILD_TAGS, unwrapStaticKeyOps } from './emit'
+import { addSlot, asGetter, asThunk, emitWalkStatements, MATHML_CHILD_TAGS, moduleHeader, requestWalkChild, resolveElementAliases, runtimeAlias, SVG_CHILD_TAGS, unwrapStaticKeyOps } from './emit'
 import { SourceEditor } from './patch'
-import { compileParamList, createPropCompiler, isStaticPropExpr, withoutBindings } from './props'
+import { compileParamList, createPropCompiler, hasLazyJsxDecl, isStaticPropExpr, withoutBindings } from './props'
 import { extractBlockKeyExpr, extractKeyExpr, literalArrayConsts, rewriteFreeIdentifiers } from './scope'
 import {
   cleanJsxText,
@@ -64,7 +64,7 @@ interface DomCompilerCtx {
   staticArrays: ReadonlySet<string>
   staticStyleNames: ReadonlySet<string>
   devSrc: (el: JSXElement, tag: string) => string
-  templates: { name: string, html: string, isSvg?: boolean, tag?: string | undefined }[]
+  templates: { name: string, html: string, isSvg?: boolean, ns?: 1 | 2 | undefined, tag?: string | undefined }[]
   delegatedEvents: Set<string>
   svgDepth: number
   mathDepth: number
@@ -90,14 +90,7 @@ interface ElementTreeState {
 }
 
 function requestTreeChild(ctx: DomCompilerCtx, tree: ElementTreeState, parentVar: string, index: number): string {
-  const key = `${parentVar}:${index}`
-  const existing = tree.childRefs.get(key)
-  if (existing !== undefined)
-    return existing
-  const v = ctx.freshVar('_e')
-  tree.childRefs.set(key, v)
-  tree.walkPlan.push({ parentVar, index, varName: v })
-  return v
+  return requestWalkChild(tree, parentVar, index, ctx.freshVar)
 }
 
 function compileComponentCall(ctx: DomCompilerCtx, node: JSXElement, scopeRewrites: ReadonlyMap<string, string>): string {
@@ -108,7 +101,6 @@ function compileComponentCall(ctx: DomCompilerCtx, node: JSXElement, scopeRewrit
   const hasSpread = attrs.some(a => a.type === 'JSXSpreadAttribute')
   const segments: string[] = []
   let currentObj: string[] = []
-
   const flushObj = () => {
     if (currentObj.length > 0) {
       segments.push(`{ ${currentObj.join(', ')} }`)
@@ -123,51 +115,43 @@ function compileComponentCall(ctx: DomCompilerCtx, node: JSXElement, scopeRewrit
       continue
     }
     const name = jsxTagName(attr.name)
-    if (name === 'key' || name === '$hydrate')
-      continue
-
+    if (name === 'key' || name === '$hydrate') continue
     const propKey = /^[A-Za-z_$][\w$]*$/.test(name) ? name : JSON.stringify(name)
-    if (attr.value === null) {
-      currentObj.push(`${propKey}: true`)
-    }
-    else if (attr.value.type === 'Literal') {
-      currentObj.push(`${propKey}: ${JSON.stringify(attr.value.value)}`)
-    }
+    if (attr.value === null) currentObj.push(`${propKey}: true`)
+    else if (attr.value.type === 'Literal') currentObj.push(`${propKey}: ${JSON.stringify(attr.value.value)}`)
     else if (attr.value.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression') {
       const expr = attr.value.expression
       const exprCode = ctx.compileExpression(expr, scopeRewrites)
-      // Reactive getter for dynamic expressions; plain property for identifiers, constant literals/collections, and inline functions.
-      if (isStaticPropExpr(expr, scopeRewrites))
-        currentObj.push(`${propKey}: ${exprCode}`)
-      else
-        currentObj.push(`get ${propKey}() { return ${exprCode} }`)
+      currentObj.push(isStaticPropExpr(expr, scopeRewrites) ? `${propKey}: ${exprCode}` : `get ${propKey}() { return ${exprCode} }`)
     }
   }
 
   const meaningful = filterMeaningfulChildren(node.children)
+  const wrapChild = (expr: string): string => tag === 'Fragment' ? asGetter('children', expr) : `get children() { return globalThis.__pruP ? {} : ${expr} }`
   let hoisted = ''
   if (meaningful.length === 1) {
     const child = meaningful[0]!
     if (child.type === 'JSXText')
       currentObj.push(`children: ${JSON.stringify(decodeHtmlEntities(cleanJsxText(child.value)))}`)
     else if (isJsxNode(child))
-      currentObj.push(asGetter('children', compileRootJsx(ctx, child, scopeRewrites)))
-    else if (child.type === 'JSXExpressionContainer' && isConditionalExpr(ctx, child.expression)) {
+      currentObj.push(wrapChild(compileRootJsx(ctx, child, scopeRewrites)))
+    else if (child.type === 'JSXExpressionContainer' && tag !== 'Fragment' && isConditionalExpr(ctx, child.expression)) {
       const valueVar = ctx.freshVar('_c')
-      hoisted = `const ${valueVar} = ${compileChildValue(ctx, child.expression, scopeRewrites)};`
+      hoisted = `const ${valueVar} = ${compileChildValue(ctx, child.expression, scopeRewrites, true)};`
       currentObj.push(`get children() { return ${valueVar}() }`)
     }
-    else if (child.type === 'JSXExpressionContainer' && child.expression.type !== 'JSXEmptyExpression')
-      currentObj.push(asGetter('children', matchJsxMapCall(child.expression, ctx.jsxNodes) !== undefined ? compileFragmentChildren(ctx, node.children, scopeRewrites) : ctx.compileExpression(child.expression, scopeRewrites)))
+    else if (child.type === 'JSXExpressionContainer' && child.expression.type !== 'JSXEmptyExpression') {
+      currentObj.push(tag === 'Fragment' || matchJsxMapCall(child.expression, ctx.jsxNodes) !== undefined
+        ? wrapChild(compileFragmentChildren(ctx, node.children, scopeRewrites))
+        : asGetter('children', ctx.compileExpression(child.expression, scopeRewrites)))
+    }
   }
   else if (meaningful.length > 1) {
-    currentObj.push(asGetter('children', compileFragmentChildren(ctx, node.children, scopeRewrites)))
+    currentObj.push(wrapChild(compileFragmentChildren(ctx, node.children, scopeRewrites)))
   }
 
   flushObj()
-
   const props = !hasSpread || segments.length === 1 ? segments[0] ?? '{}' : `${ctx.use('mergeProps')}(${segments.join(', ')})`
-  // A conditional child's branch() is made once per call, outside the getter that reads it.
   return hoisted ? `(() => { ${hoisted} return ${callee}(${props}); })()` : `${callee}(${props})`
 }
 
@@ -183,8 +167,9 @@ function compileLoopCall(
   scopeRewrites: ReadonlyMap<string, string>,
   skipArg = '',
   noHydrate = false,
-): { isStatic: boolean, hoisted: string[], call: (p: string, a: string) => string } {
-  const eachCode = ctx.compileExpression(match.target, scopeRewrites)
+): { isStatic: boolean, hoisted: string[], call: (p: string, a: string, end?: string) => string } {
+  const rawEach = ctx.compileExpression(match.target, scopeRewrites)
+  const eachCode = match.optional ? `(${rawEach}) ?? false` : rawEach
   const params = match.params
   const firstParam = params[0]
   const secondParam = params[1]
@@ -195,7 +180,7 @@ function compileLoopCall(
       : undefined
 
   // Fast path: a const array literal (e.g. `NAV.map(...)`) renders once through `eachStatic`.
-  const isStaticArr = match.target.type === 'Identifier' && ctx.staticArrays.has(match.target.name) && !scopeRewrites.has(match.target.name)
+  const isStaticArr = !match.optional && match.target.type === 'Identifier' && ctx.staticArrays.has(match.target.name) && !scopeRewrites.has(match.target.name)
   if (isStaticArr) {
     const rawParams = compileParamList(ctx.code, params, scopeRewrites, ctx.compileExpression)
     const shadowed = withoutBindings(scopeRewrites, params)
@@ -216,7 +201,7 @@ function compileLoopCall(
     rowRewrites.set(idxParam, `${idxSig}.value`)
 
   const t = unwrapTsExpr(match.target)
-  const isEmptyInit = t.type === 'MemberExpression' && !t.computed && !t.optional && t.object.type === 'Identifier' && t.property.type === 'Identifier' && t.property.name === 'value' && !scopeRewrites.has(t.object.name) && ctx.exprContext.emptyInitSignals.has(t.object.name)
+  const isEmptyInit = !match.optional && t.type === 'MemberExpression' && !t.computed && !t.optional && t.object.type === 'Identifier' && t.property.type === 'Identifier' && t.property.name === 'value' && !scopeRewrites.has(t.object.name) && ctx.exprContext.emptyInitSignals.has(t.object.name)
   const isClientOnly = noHydrate && skipArg === '' && isEmptyInit
   const prevHoist = ctx.loopHoist
   ctx.loopHoist = invariantKey
@@ -236,10 +221,24 @@ function compileLoopCall(
   return {
     isStatic: false,
     hoisted: invariantKey?.hoistedHandlers ?? [],
-    call: (p, a) => a === 'null' && skipArg === '' && isEmptyInit
+    call: (p, a, end) => a === 'null' && skipArg === '' && isEmptyInit
       ? `${ctx.use('loopClient')}(${p}, () => ${eachCode}, ${keyFn}, (${rowParams}) => ${rowBody})`
-      : `${ctx.use('loop')}(${p}, ${a}, () => ${eachCode}, ${keyFn}, (${rowParams}) => ${rowBody}${skipArg})`,
+      : `${ctx.use('loop')}(${p}, ${a}, () => ${eachCode}, ${keyFn}, (${rowParams}) => ${rowBody}${end !== undefined ? `, 0, ${end}` : skipArg})`,
   }
+}
+
+function compileFragLoop(ctx: DomCompilerCtx, match: MapCallMatch, scopeRewrites: ReadonlyMap<string, string>): string {
+  const compiled = compileLoopCall(ctx, match, scopeRewrites)
+  const pVar = ctx.freshVar('_p')
+  const mVar = ctx.freshVar('_m')
+  const body = compiled.hoisted.length > 0 ? `{ ${compiled.hoisted.join(' ')} ${compiled.call(pVar, mVar)}; }` : compiled.call(pVar, mVar)
+  return `${ctx.use('fragRange')}((${pVar}, ${mVar}) => ${body}${compiled.isStatic ? '' : ', true'})`
+}
+
+function compileShowBranch(ctx: DomCompilerCtx, node: Node, mapMatch: MapCallMatch | undefined, scopeRewrites: ReadonlyMap<string, string>): string {
+  if (mapMatch !== undefined)
+    return compileFragLoop(ctx, mapMatch, scopeRewrites)
+  return isJsxNode(node) ? compileRootJsx(ctx, node, scopeRewrites) : ctx.compileExpression(node, scopeRewrites)
 }
 
 function emitTextSlotOp(
@@ -288,10 +287,10 @@ function buildElementHtml(
   scopeRewrites: ReadonlyMap<string, string>,
 ): string {
   const tag = jsxTagName(el.openingElement.name)
-  const rawTextTag = RAW_TEXT_ELEMENTS.has(tag) ? tag as 'style' | 'script' : undefined
+  const rawTextTag = RAW_TEXT_ELEMENTS.has(tag) || tag === 'textarea' || (tag === 'title' && ctx.svgDepth === 0) ? tag as 'style' | 'script' | 'textarea' | 'title' : undefined
   const postChildOps: string[] = []
   const attrHtml = compileElementAttributes({
-    el, tag, elVar, scopeRewrites, staticStyleNames: ctx.staticStyleNames, code: ctx.code, jsxNodes: ctx.jsxNodes, loopHoist: ctx.loopHoist, ops: tree.ops, depKeys: tree.depKeys,
+    el, tag, inSvg: ctx.svgDepth > 0, elVar, scopeRewrites, staticStyleNames: ctx.staticStyleNames, code: ctx.code, jsxNodes: ctx.jsxNodes, loopHoist: ctx.loopHoist, ops: tree.ops, depKeys: tree.depKeys,
     postChildOps, delegatedEvents: ctx.delegatedEvents, use: ctx.use, freshVar: ctx.freshVar, compileExpression: ctx.compileExpression,
   })
 
@@ -301,6 +300,8 @@ function buildElementHtml(
 
   if (rawTextTag !== undefined) {
     html += compileRawTextChildren(el, rawTextTag, elVar, scopeRewrites, tree.ops, ctx.use, ctx.compileExpression)
+    for (const op of postChildOps)
+      tree.ops.push(op)
     return `${html}</${tag}>`
   }
 
@@ -308,14 +309,15 @@ function buildElementHtml(
   let domIndex = 0
   let prevWasStaticText = false
 
-  const claimRangeAnchor = (marker: HydrationMarker, open: string, close: string): string => {
+  const claimRangeAnchor = (marker: HydrationMarker, open: string, close: string): [startVar: string, endVar: string | undefined] => {
     if (marker !== 'range')
-      return 'null'
-    const v = requestTreeChild(ctx, tree, elVar, domIndex)
+      return ['null', undefined]
+    const startVar = requestTreeChild(ctx, tree, elVar, domIndex)
+    const endVar = requestTreeChild(ctx, tree, elVar, domIndex + 1)
     html += open + close
     addSlot(tree.rangeSlotsByParent, elVar, domIndex + 1)
     domIndex += 2
-    return v
+    return [startVar, endVar]
   }
 
   // A value that reads no signal is inserted once, without an effect.
@@ -343,18 +345,9 @@ function buildElementHtml(
 
   const prevSvgDepth = ctx.svgDepth
   const prevMathDepth = ctx.mathDepth
-  if (tag === 'svg') {
-    ctx.svgDepth = 1
-    ctx.mathDepth = 0
-  }
-  else if (tag === 'math') {
-    ctx.svgDepth = 0
-    ctx.mathDepth = 1
-  }
-  else if (tag === 'foreignObject') {
-    ctx.svgDepth = 0
-    ctx.mathDepth = 0
-  }
+  if (tag === 'svg') { ctx.svgDepth = 1; ctx.mathDepth = 0 }
+  else if (tag === 'math') { ctx.svgDepth = 0; ctx.mathDepth = 1 }
+  else if (tag === 'foreignObject') { ctx.svgDepth = 0; ctx.mathDepth = 0 }
 
   try {
     for (const { slot, marker, open, close, nodeCapable } of planned) {
@@ -390,29 +383,29 @@ function buildElementHtml(
       }
 
       if (slot.kind === 'loop') {
-        const anchorVar = claimRangeAnchor(marker, open, close)
+        const [anchorVar, endVar] = claimRangeAnchor(marker, open, close)
         const skipArg = marker === 'none' && domIndex > 0 ? `, ${domIndex}` : ''
         const compiled = compileLoopCall(ctx, slot.match, scopeRewrites, skipArg, anchorVar === 'null')
         for (const h of compiled.hoisted)
           tree.ops.push(h)
-        tree.ops.push(`${compiled.call(elVar, anchorVar)};`)
+        tree.ops.push(`${compiled.call(elVar, anchorVar, compiled.isStatic ? undefined : endVar)};`)
         continue
       }
 
       if (slot.kind === 'and-show') {
-        const anchorVar = claimRangeAnchor(marker, open, close)
+        const [anchorVar, endVar] = claimRangeAnchor(marker, open, close)
         const whenCode = ctx.compileExpression(slot.expr.left, scopeRewrites)
-        const trueCode = compileRootJsx(ctx, slot.right, scopeRewrites)
-        tree.ops.push(`${ctx.use('show')}(${elVar}, ${anchorVar}, () => ${whenCode}, ${asThunk(trueCode)});`)
+        const trueCode = compileShowBranch(ctx, slot.right, slot.rightMap, scopeRewrites)
+        tree.ops.push(`${ctx.use('show')}(${elVar}, ${anchorVar}, () => ${whenCode}, ${asThunk(trueCode)}${endVar !== undefined ? `, undefined, ${endVar}` : ''});`)
         continue
       }
 
       if (slot.kind === 'ternary-show') {
-        const anchorVar = claimRangeAnchor(marker, open, close)
+        const [anchorVar, endVar] = claimRangeAnchor(marker, open, close)
         const whenCode = ctx.compileExpression(slot.expr.test, scopeRewrites)
-        const trueCode = isJsxNode(slot.cons) ? compileRootJsx(ctx, slot.cons, scopeRewrites) : ctx.compileExpression(slot.cons, scopeRewrites)
-        const falseCode = isJsxNode(slot.alt) ? compileRootJsx(ctx, slot.alt, scopeRewrites) : ctx.compileExpression(slot.alt, scopeRewrites)
-        tree.ops.push(`${ctx.use('show')}(${elVar}, ${anchorVar}, () => ${whenCode}, ${asThunk(trueCode)}, ${asThunk(falseCode)});`)
+        const trueCode = compileShowBranch(ctx, slot.cons, slot.consMap, scopeRewrites)
+        const falseCode = compileShowBranch(ctx, slot.alt, slot.altMap, scopeRewrites)
+        tree.ops.push(`${ctx.use('show')}(${elVar}, ${anchorVar}, () => ${whenCode}, ${asThunk(trueCode)}, ${asThunk(falseCode)}${endVar !== undefined ? `, ${endVar}` : ''});`)
         continue
       }
 
@@ -451,23 +444,29 @@ function compileElementTree(ctx: DomCompilerCtx, rootEl: JSXElement, scopeRewrit
   }
 
   const rootTag = jsxTagName(rootEl.openingElement.name)
-  // A root only SVG has (a component under its parent's <svg>) puts its dynamic children in the SVG namespace too, `<a>` and `<title>` included.
+  // A root only SVG or MathML has puts its dynamic children in that namespace too.
   const prevSvgDepth = ctx.svgDepth
-  if (prevSvgDepth === 0 && SVG_CHILD_TAGS.has(rootTag))
-    ctx.svgDepth = 1
+  const prevMathDepth = ctx.mathDepth
+  if (prevSvgDepth === 0 && prevMathDepth === 0) {
+    if (SVG_CHILD_TAGS.has(rootTag)) ctx.svgDepth = 1
+    else if (MATHML_CHILD_TAGS.has(rootTag)) ctx.mathDepth = 1
+  }
   let html: string
   try {
     html = buildElementHtml(ctx, tree, rootEl, rootVar, scopeRewrites)
   }
   finally {
     ctx.svgDepth = prevSvgDepth
+    ctx.mathDepth = prevMathDepth
   }
   resolveElementAliases(tree)
   coalesceLeafEffects(tree.ops, tree.depKeys, ctx.alias)
 
   const tmplName = ctx.freshVar('_t')
-  const isSvg = ctx.svgDepth > 0 ? rootTag !== 'svg' : SVG_CHILD_TAGS.has(rootTag)
-  ctx.templates.push({ name: tmplName, html, isSvg })
+  const ns: 1 | 2 | undefined = (ctx.mathDepth > 0 ? rootTag !== 'math' : MATHML_CHILD_TAGS.has(rootTag))
+    ? 2
+    : (ctx.svgDepth > 0 ? rootTag !== 'svg' : SVG_CHILD_TAGS.has(rootTag)) ? 1 : undefined
+  ctx.templates.push({ name: tmplName, html, ns })
 
   const walkStmts = emitWalkStatements(rootVar, tree.walkPlan, tree.textSlotsByParent, tree.rangeSlotsByParent, ctx.use)
   if (walkStmts.length === 0 && tree.ops.length === 0)
@@ -476,19 +475,26 @@ function compileElementTree(ctx: DomCompilerCtx, rootEl: JSXElement, scopeRewrit
   return `(() => { const ${rootVar} = ${tmplName}(); ${walkStmts.join(' ')} ${tree.ops.join(' ')} return ${rootVar}; })()`
 }
 
-// The value function of a dynamic child: `&&` and `?:` go through `branch()`, which re-renders a branch on a flip of its condition, not on each change of what the condition reads (#564), and `||` and `??` through `fallback()`, which also runs the left side once (#568).
-function compileChildValue(ctx: DomCompilerCtx, expr: Node, scopeRewrites: ReadonlyMap<string, string>): string {
+// The value function of a dynamic child: `&&` and `?:` go through `branch()`, `||` and `??` through `fallback()`, and `.map()` branches through keyed `fragRange(__loop)` (#564, #568, #577).
+function compileChildValue(ctx: DomCompilerCtx, expr: Node, scopeRewrites: ReadonlyMap<string, string>, wrapJsx = false): string {
   const node = unwrapParens(expr)
   const conditional = isConditionalExpr(ctx, node)
   if (conditional && node.type === 'LogicalExpression') {
     const left = `() => (${ctx.compileExpression(node.left, scopeRewrites)})`
-    const right = compileChildValue(ctx, node.right, scopeRewrites)
+    const right = compileChildValue(ctx, node.right, scopeRewrites, wrapJsx)
     return node.operator === '&&'
       ? `${ctx.use('branch')}(${left}, ${right})`
       : `${ctx.use('fallback')}(${left}, ${right}, ${node.operator === '??'})`
   }
   if (conditional && node.type === 'ConditionalExpression')
-    return `${ctx.use('branch')}(() => (${ctx.compileExpression(node.test, scopeRewrites)}), ${compileChildValue(ctx, node.consequent, scopeRewrites)}, ${compileChildValue(ctx, node.alternate, scopeRewrites)})`
+    return `${ctx.use('branch')}(() => (${ctx.compileExpression(node.test, scopeRewrites)}), ${compileChildValue(ctx, node.consequent, scopeRewrites, wrapJsx)}, ${compileChildValue(ctx, node.alternate, scopeRewrites, wrapJsx)})`
+  const mapMatch = matchJsxMapCall(node, ctx.jsxNodes)
+  if (mapMatch !== undefined) {
+    const loopExpr = compileFragLoop(ctx, mapMatch, scopeRewrites)
+    return wrapJsx ? `() => (globalThis.__pruP ? {} : ${loopExpr})` : asThunk(loopExpr)
+  }
+  if (wrapJsx && isJsxNode(node))
+    return `() => (globalThis.__pruP ? {} : ${compileRootJsx(ctx, node, scopeRewrites)})`
   return `() => (${ctx.compileExpression(node, scopeRewrites)})`
 }
 
@@ -508,10 +514,7 @@ function compileFragmentChildren(ctx: DomCompilerCtx, children: readonly JSXChil
     }
   }
 
-  const emitFragRangeOp = (
-    body: (pVar: string, mVar: string) => string,
-    needsRemoveChild: boolean,
-  ): string => {
+  const emitFragRangeOp = (body: (pVar: string, mVar: string) => string, needsRemoveChild: boolean): string => {
     const pVar = ctx.freshVar('_p')
     const mVar = ctx.freshVar('_m')
     return `${ctx.use('fragRange')}((${pVar}, ${mVar}) => ${body(pVar, mVar)}${needsRemoveChild ? ', true' : ''})`
@@ -525,38 +528,24 @@ function compileFragmentChildren(ctx: DomCompilerCtx, children: readonly JSXChil
     }
     flushStatic()
 
-    if (slot.kind === 'element') {
-      items.push(compileRootJsx(ctx, slot.node, scopeRewrites))
-    }
+    if (slot.kind === 'element') items.push(compileRootJsx(ctx, slot.node, scopeRewrites))
     else if (slot.kind === 'component' || slot.kind === 'fragment') {
       const rendered = compileRootJsx(ctx, slot.node, scopeRewrites)
       items.push(hasSiblings ? `${ctx.use('fragInsert')}(${asThunk(rendered)})` : rendered)
     }
-    else if (slot.kind === 'loop') {
-      const compiled = compileLoopCall(ctx, slot.match, scopeRewrites)
-      if (compiled.isStatic) {
-        const sVar = ctx.freshVar('_s')
-        const fVar = ctx.freshVar('_f')
-        items.push(`(() => { const ${sVar} = ${ctx.use('claimRange')}(); if (${sVar} !== null) { ${compiled.call(`${sVar}.parentNode`, sVar)}; return null; } const ${fVar} = document.createDocumentFragment(); ${compiled.call(fVar, 'null')}; return ${fVar}; })()`)
-      }
-      else {
-        items.push(emitFragRangeOp((p, m) => compiled.hoisted.length > 0 ? `{ ${compiled.hoisted.join(' ')} ${compiled.call(p, m)}; }` : compiled.call(p, m), true))
-      }
-    }
+    else if (slot.kind === 'loop') items.push(compileFragLoop(ctx, slot.match, scopeRewrites))
     else if (slot.kind === 'and-show') {
       const whenCode = ctx.compileExpression(slot.expr.left, scopeRewrites)
-      const trueCode = compileRootJsx(ctx, slot.right, scopeRewrites)
+      const trueCode = compileShowBranch(ctx, slot.right, slot.rightMap, scopeRewrites)
       items.push(emitFragRangeOp((p, m) => `${ctx.use('show')}(${p}, ${m}, () => ${whenCode}, ${asThunk(trueCode)})`, false))
     }
     else if (slot.kind === 'ternary-show') {
       const whenCode = ctx.compileExpression(slot.expr.test, scopeRewrites)
-      const trueCode = isJsxNode(slot.cons) ? compileRootJsx(ctx, slot.cons, scopeRewrites) : ctx.compileExpression(slot.cons, scopeRewrites)
-      const falseCode = isJsxNode(slot.alt) ? compileRootJsx(ctx, slot.alt, scopeRewrites) : ctx.compileExpression(slot.alt, scopeRewrites)
+      const trueCode = compileShowBranch(ctx, slot.cons, slot.consMap, scopeRewrites)
+      const falseCode = compileShowBranch(ctx, slot.alt, slot.altMap, scopeRewrites)
       items.push(emitFragRangeOp((p, m) => `${ctx.use('show')}(${p}, ${m}, () => ${whenCode}, ${asThunk(trueCode)}, ${asThunk(falseCode)})`, false))
     }
-    else if (marker === 'range') {
-      items.push(`${ctx.use('fragInsert')}(${compileChildValue(ctx, slot.expr, scopeRewrites)})`)
-    }
+    else if (marker === 'range') items.push(`${ctx.use('fragInsert')}(${compileChildValue(ctx, slot.expr, scopeRewrites)})`)
     else {
       const exprCode = ctx.compileExpression(slot.expr, scopeRewrites)
       const tVar = ctx.freshVar('_t')
@@ -592,7 +581,7 @@ export function compileDom(filename: string, code: string, options: CompileDomOp
 
   const editor = new SourceEditor(code)
   const used = new Set<string>()
-  const templates: { name: string, html: string, isSvg?: boolean, tag?: string | undefined }[] = []
+  const templates: { name: string, html: string, isSvg?: boolean, ns?: 1 | 2 | undefined, tag?: string | undefined }[] = []
   const delegatedEvents = new Set<string>()
   const taken = new Set(code.match(/\b_[\w$]*/g))
   const counters = new Map<string, number>()
@@ -634,7 +623,7 @@ export function compileDom(filename: string, code: string, options: CompileDomOp
   function compileNestedComponent(fn: ArrowFunctionExpression | OxcFunction, outerRewrites: ReadonlyMap<string, string>): string | undefined {
     if (!containsJsx(fn.body, jsxNodes))
       return undefined
-    if (extractDestructuredParam(fn.params[0]) === undefined)
+    if (extractDestructuredParam(fn.params[0]) === undefined && !hasLazyJsxDecl(fn.body))
       return undefined
     const prevHoist = ctx.loopHoist
     ctx.loopHoist = undefined

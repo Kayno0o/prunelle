@@ -2,6 +2,9 @@
 
 import { hydrateCursor, isHydrating, isRangeEnd, moveCursor, textAfter } from './index'
 
+// Returned by frag(), fragRange(), and fragInsert() when hydrating in place: truthy for conditionals/fallbacks, skipped by DOM inserters.
+export const HYDRATED: Node = {} as unknown as Node
+
 /** Advance past an optional SSR text node (`<!-->text<!-->` or `<!--><!-->`) to the closing comment marker. */
 export function skipText(marker: Node): Node | null {
   const next = marker.nextSibling
@@ -28,7 +31,7 @@ export function skipRange(marker: Node): Node | null {
 // Moves the hydration cursor past the SSR range of a root fragment's dynamic child (`<!--k[-->...<!--k]-->` or `<!---->text<!---->`) and returns its opening marker; null when not hydrating.
 export function claimRange(): Node | null {
   const start = hydrateCursor()
-  if (!start || start.nodeType !== 8) return null
+  if (!start || start.nodeType !== 8 || isRangeEnd(start)) return null
   moveCursor(true, skipRange(start)?.nextSibling ?? null)
   return start
 }
@@ -50,12 +53,12 @@ export function fragText(data: string, dynamic?: boolean): Text {
 }
 
 export function frag(...nodes: (Node | null)[]): Node | null {
-  const first = nodes.find(n => n?.parentNode && n.parentNode.nodeType !== 11)
+  const first = nodes.find(n => n && n !== HYDRATED && n.parentNode && n.parentNode.nodeType !== 11)
   if (first) {
     const parent = first.parentNode!
     let prev: Node | null = null
     for (const n of nodes) {
-      if (!n)
+      if (!n || n === HYDRATED)
         continue
       if (n.parentNode === parent) {
         prev = n
@@ -66,14 +69,17 @@ export function frag(...nodes: (Node | null)[]): Node | null {
       if (prev && tail)
         prev = tail
     }
-    return null
+    return HYDRATED
   }
   let f: DocumentFragment | null = null
+  let hydrated = false
   for (const n of nodes) {
-    if (n)
+    if (n === HYDRATED)
+      hydrated = true
+    else if (n)
       (f ??= document.createDocumentFragment()).appendChild(n)
   }
-  return f
+  return f ?? (hydrated ? HYDRATED : null)
 }
 
 export function claimLoop(parent: Node, fn: () => void, skip = 0, startMarker?: Node | null): boolean {
@@ -120,7 +126,7 @@ export function claimInsert<T>(
     claimed = first === marker || (first !== null && isRangeEnd(first)) ? null : first
   }
   else {
-    claimed = marker === null ? parent.lastChild : marker.nodeType === 8 ? null : marker
+    claimed = marker === null ? parent.firstChild : marker.nodeType === 8 ? null : marker
   }
   const prev = claimed === null ? moveCursor(false, null) : moveCursor(true, claimed)
   let result: T
@@ -137,14 +143,14 @@ export function claimInsert<T>(
   if (startMarker !== undefined) {
     const firstNow = startMarker === null ? parent.firstChild : startMarker.nextSibling
     const nodes = between(firstNow, marker)
-    // A fragment hydrates to null: the server's nodes from where its cursor stopped, a mismatch included, were never claimed.
+    // A fragment hydrates to HYDRATED (or null for legacy callers): the server's nodes from where its cursor stopped were never claimed.
     const at = nodes?.indexOf(tail!) ?? 0
-    if (result === null && at > 0)
+    if ((result === null || result === HYDRATED) && at > 0)
       nodes!.splice(at).forEach(n => parent.removeChild(n))
     return { result, marker, claimed, nodes, consumed }
   }
   if (marker === null) {
-    const from = claimed !== null && claimed.parentNode === parent ? claimed : parent.lastChild
+    const from = claimed !== null && claimed.parentNode === parent ? claimed : parent.firstChild
     return { result, marker: null, claimed, nodes: claimed !== null ? between(from, end) : undefined, consumed }
   }
   if (claimed === null)
@@ -179,7 +185,7 @@ export function eachStatic<T>(
   if (claimLoop(parent, () => {
     for (let i = 0; i < items.length; i++) {
       const node = render(items[i]!, i)
-      if (node != null && node.parentNode !== parent)
+      if (node != null && node !== HYDRATED && node.parentNode !== parent)
         parent.insertBefore(node, insertBefore)
     }
   }, skip, startMarker)) {
@@ -192,4 +198,11 @@ export function eachStatic<T>(
       f.appendChild(node)
   }
   parent.insertBefore(f, insertBefore)
+}
+
+export function withoutHydrating<T>(fn: () => T): T {
+  if (!isHydrating()) return fn()
+  const prev = moveCursor(false, null)
+  try { return fn() }
+  finally { moveCursor(...prev) }
 }

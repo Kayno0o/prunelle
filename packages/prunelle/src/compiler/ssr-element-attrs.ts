@@ -2,11 +2,11 @@
 
 import type { JSXAttributeItem, JSXElement, Node } from 'oxc-parser'
 import type { ExprContext } from './expr-context'
-import type { SelectValueBinding, StringParts } from './ssr-helpers'
+import type { SelectValueBinding, SpreadEntry, StringParts } from './ssr-helpers'
 import { URL_ATTRS } from '../attrs'
 import { exprSsrKind } from './expr-context'
 import { EVENT_ATTR, filterMeaningfulChildren, isBlockedAttr, isStringBoolAttr, jsxTagName, showsSpreadChildren, unwrapTsExpr } from './shared'
-import { formatOptionSelectedExpr, formatStaticAttrBranch, formatStaticAttrValue, formatStaticStyleExpr, isSimpleValueExpr, isStaticNullish, staticLiteralOrTemplate, staticOptionText } from './ssr-helpers'
+import { buildSpreadObjectExpr, formatOptionSelectedExpr, formatStaticAttrBranch, formatStaticAttrValue, formatStaticStyleExpr, isSimpleValueExpr, isStaticNullish, staticLiteralOrTemplate, staticOptionText } from './ssr-helpers'
 
 export interface SsrElementAttrsContext {
   node: JSXElement
@@ -23,7 +23,7 @@ export interface SsrElementAttrsContext {
 
 export interface SsrElementAttrsResult {
   innerHtmlExpr: string | undefined
-  textareaValue: { staticText?: string | undefined, expr?: string | undefined } | undefined
+  textareaValue: { staticText?: string | undefined, expr?: string | undefined, spreadVar?: string | undefined } | undefined
   nextSelectValue: SelectValueBinding | undefined
   /** The `children` of the element's spreads, for an element with none in JSX. */
   spreadChildren?: string | undefined
@@ -107,7 +107,7 @@ function emitSsrExprAttr(
 function emitSsrSpreadAttrs(
   ctx: SsrElementAttrsContext,
   attrs: readonly JSXAttributeItem[],
-  spreadEntries: readonly string[],
+  spreadEntries: readonly SpreadEntry[],
   selectIsMultiple: boolean,
 ): Pick<SsrElementAttrsResult, 'textareaValue' | 'nextSelectValue' | 'spreadChildren'> {
   const { tag, parts, flushParts, pushStmt, nextId, use, compileSubExpression } = ctx
@@ -116,7 +116,7 @@ function emitSsrSpreadAttrs(
   const soleSpread = spreadEntries.length === 1 && attrs.length === 1
     ? compileSubExpression((attrs[0] as Extract<JSXAttributeItem, { type: 'JSXSpreadAttribute' }>).argument)
     : undefined
-  const propsExpr = soleSpread ?? `{ ${spreadEntries.join(', ')} }`
+  const propsExpr = soleSpread ?? buildSpreadObjectExpr(spreadEntries, `_sa${nextId()}`)
   const showsChildren = showsSpreadChildren(tag, ctx.node)
   if (tag === 'textarea' || tag === 'select' || showsChildren) {
     const spVar = `_sp${nextId()}`
@@ -126,7 +126,7 @@ function emitSsrSpreadAttrs(
     if (showsChildren)
       return { textareaValue: undefined, nextSelectValue: undefined, spreadChildren: `${spVar}?.children` }
     if (tag === 'textarea')
-      return { textareaValue: { expr: `${spVar}?.value` }, nextSelectValue: undefined }
+      return { textareaValue: { expr: `${spVar}?.value`, spreadVar: spVar }, nextSelectValue: undefined }
     return { textareaValue: undefined, nextSelectValue: { expr: `${spVar}?.value`, multiple: selectIsMultiple || `${spVar}?.multiple` } }
   }
   parts.pushExpr(`${use('ssrSpread')}(${propsExpr}, ${JSON.stringify(tag)})`)
@@ -143,7 +143,7 @@ interface ElementAttrState {
   nextSelectValue: SelectValueBinding | undefined
   optionValue: OptionValue | undefined
   optionHasExplicitSelected: boolean
-  spreadEntries: string[]
+  spreadEntries: SpreadEntry[]
 }
 
 function readInnerHtml(ctx: SsrElementAttrsContext, attr: ElementAttr, state: ElementAttrState): void {
@@ -195,31 +195,32 @@ function readSelectValue(ctx: SsrElementAttrsContext, attr: ElementAttr, selectI
 function collectSpreadEntry(ctx: SsrElementAttrsContext, attr: ElementAttr, name: string, isOption: boolean, state: ElementAttrState): void {
   const { activeSelectValue, flushParts, pushStmt, nextId, compileSubExpression } = ctx
   const propKey = /^[A-Za-z_$][\w$]*$/.test(name) ? name : JSON.stringify(name)
+  const aliasPair: readonly [string, string] | undefined = name === 'class' ? ['class', 'className'] : name === 'for' ? ['for', 'htmlFor'] : undefined
   if (attr.value === null) {
-    state.spreadEntries.push(`${propKey}: true`)
+    state.spreadEntries.push({ code: `${propKey}: true`, aliasPair })
   }
   else if (attr.value.type === 'Literal') {
     if (isOption && name === 'value')
       state.optionValue = { staticValue: String(attr.value.value) }
-    state.spreadEntries.push(`${propKey}: ${JSON.stringify(attr.value.value)}`)
+    state.spreadEntries.push({ code: `${propKey}: ${JSON.stringify(attr.value.value)}`, aliasPair })
   }
   else if (attr.value.type === 'JSXExpressionContainer' && attr.value.expression.type !== 'JSXEmptyExpression') {
     const exprCode = compileSubExpression(attr.value.expression)
     if (isOption && name === 'value' && activeSelectValue !== undefined) {
       if (isSimpleValueExpr(attr.value.expression)) {
         state.optionValue = { expr: exprCode }
-        state.spreadEntries.push(`${propKey}: ${exprCode}`)
+        state.spreadEntries.push({ code: `${propKey}: ${exprCode}`, aliasPair })
       }
       else {
         const ovVar = `_ov${nextId()}`
         flushParts()
         pushStmt(`const ${ovVar} = ${exprCode};`)
         state.optionValue = { expr: ovVar }
-        state.spreadEntries.push(`${propKey}: ${ovVar}`)
+        state.spreadEntries.push({ code: `${propKey}: ${ovVar}`, aliasPair })
       }
     }
     else {
-      state.spreadEntries.push(`${propKey}: ${exprCode}`)
+      state.spreadEntries.push({ code: `${propKey}: ${exprCode}`, aliasPair })
     }
   }
 }
@@ -291,7 +292,7 @@ export function emitSsrElementAttrs(ctx: SsrElementAttrsContext): SsrElementAttr
 
   for (const attr of attrs) {
     if (attr.type === 'JSXSpreadAttribute') {
-      state.spreadEntries.push(`...(${compileSubExpression(attr.argument)})`)
+      state.spreadEntries.push({ code: `...(${compileSubExpression(attr.argument)})`, isSpread: true })
       continue
     }
     const rawName = jsxTagName(attr.name)

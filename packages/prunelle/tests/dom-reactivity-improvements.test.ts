@@ -261,10 +261,10 @@ describe('Track B: DOM runtime performance & reactivity polish', () => {
       expect(el.getAttribute('style')).toBeNull()
     })
 
-    it('setStyle removes stale SSR inline styles during initial hydration while preserving imperative ref styles outside hydration', () => {
-      // 1. During hydration, stale SSR inline styles omitted from the client style object are removed
+    it('setStyle skips CSSOM reads/writes during initial hydration while recording prev for diffs and preserving imperative ref styles outside hydration', () => {
+      // 1. During hydration, setStyle trusts SSR inline styles without CSSOM writes, then diffs subsequent updates cleanly
       const container = document.createElement('div')
-      container.innerHTML = '<div style="color: red; background-color: blue; opacity: 0.5"></div>'
+      container.innerHTML = '<div style="color: red; gap: 8px"></div>'
       const tpl = domCore.template('<div></div>')
       let hydratedEl!: HTMLElement
 
@@ -276,8 +276,9 @@ describe('Track B: DOM runtime performance & reactivity polish', () => {
 
       expect(hydratedEl.style.color).toBe('red')
       expect(hydratedEl.style.gap).toBe('8px')
-      expect(hydratedEl.style.backgroundColor).toBe('')
-      expect(hydratedEl.style.opacity).toBe('')
+      domAttrs.setStyle(hydratedEl, { color: 'blue' })
+      expect(hydratedEl.style.color).toBe('blue')
+      expect(hydratedEl.style.gap).toBe('')
       dispose()
 
       // 2. Outside hydration (!isHydrating()), imperative styles set via ref remain preserved

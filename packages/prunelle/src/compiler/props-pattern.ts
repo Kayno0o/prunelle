@@ -25,19 +25,25 @@ function hoistInto(ctx: PatternContext, hoisted: string[], init: string): string
 function isReactiveDefault(node: Node, running: ReadonlyMap<string, string>): boolean {
   if (running.size > 0 && referencesAny(node, new Set(running.keys())))
     return true
-  let readsValue = false
+  let reactive = false
+  const callCallees = new WeakSet<Node>()
   walk(node, (child) => {
-    if (readsValue)
+    if (reactive)
       return false
     if (child.type === 'ArrowFunctionExpression' || child.type === 'FunctionExpression' || child.type === 'FunctionDeclaration')
       return false
-    if (child.type === 'MemberExpression' && !child.computed && child.property.type === 'Identifier' && child.property.name === 'value') {
-      readsValue = true
+    if (child.type === 'CallExpression') {
+      callCallees.add(child.callee)
+      return undefined
+    }
+    // Any property read outside a direct call callee (e.g. `sig.value`, `theme.label`, `store[k]`) may be reactive and must not be frozen by untracked `propDefault`.
+    if (child.type === 'MemberExpression' && !callCallees.has(child)) {
+      reactive = true
       return false
     }
     return undefined
   })
-  return readsValue
+  return reactive
 }
 
 // Walks a pattern, recording in `reads` how each identifier is read from `src`. With `hoisted`, defaults and computed keys become statements for the start of the body.

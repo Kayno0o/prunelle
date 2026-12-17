@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { parseSync } from 'oxc-parser'
 import { walk } from '../compiler/ast'
-import { SVG_CHILD_TAGS } from '../compiler/emit'
+import { MATHML_CHILD_TAGS, SVG_CHILD_TAGS } from '../compiler/emit'
 import { getExprContext } from '../compiler/expr-context'
 import { literalArrayConsts } from '../compiler/scope'
 import { filterMeaningfulChildren, isComponentTag, jsxTagName, unwrapTsExpr } from '../compiler/shared'
@@ -19,8 +19,8 @@ const NOT_NEWLINE_RE = /[^\n]/g
 const COMPUTED_RE = /\b(?:computed|resource|store|createStore)\s*(?:<|\()/
 const CATCH_RE = /<Catch\b|\b(?:catchBoundary|onEffectError)\b/
 const RECORD_WRITES_RE = /\b(?:useAction|recordWrites)\s*(?:<|\()/
-const SVG_SRC_RE = /<svg\b|http:\/\/www\.w3\.org\/2000\/svg|createElementNS\b/
-const SVG_CHILD_HINT_RE = /<(?:path|circle|rect|line|polyline|polygon|ellipse|g|defs|use|symbol|text|tspan|linearGradient|radialGradient|stop|clipPath|mask|filter|pattern|marker|foreignObject|image|switch|animate|animateTransform|set|desc|metadata|fe[A-Z])/
+const SVG_SRC_RE = /<svg\b|<math\b|http:\/\/www\.w3\.org\/2000\/svg|http:\/\/www\.w3\.org\/1998\/Math\/MathML|createElementNS\b/
+const SVG_CHILD_HINT_RE = /<(?:path|circle|rect|line|polyline|polygon|ellipse|g|defs|use|symbol|text|tspan|linearGradient|radialGradient|stop|clipPath|mask|filter|pattern|marker|foreignObject|image|switch|animate|animateTransform|set|desc|metadata|fe[A-Z]|m(?:i|n|o|s|text|row|frac|sqrt|root|sup|sub|subsup|under|over|underover|table|tr|td|space|padded|phantom|enclose|style|error|multiscripts|prescripts)\b)/
 const DYNAMIC_ISLANDS_RE = /\bpru-island\b|\bdefineIslandElement\b/
 const SIGNAL_EQUALS_FALLBACK_RE = /\bsignal\s*(?:<[^>]*>)?\s*\([^)]*,/
 const SELECTOR_FN_FALLBACK_RE = /\bselector\s*(?:<[^>]*>)?\s*\([^)]*,/
@@ -363,7 +363,7 @@ function scanClientAstFeatures(
       recordSoleChildExpr(node, soleChildExprs ??= new Set())
     if (checkSvg && !flags.hasSvg && node.type === 'JSXOpeningElement') {
       const tag = jsxTagName(node.name)
-      if (tag === 'svg' || SVG_CHILD_TAGS.has(tag))
+      if (tag === 'svg' || tag === 'math' || SVG_CHILD_TAGS.has(tag) || MATHML_CHILD_TAGS.has(tag))
         flags.hasSvg = true
     }
     if (node.type === 'CallExpression' && ((checkSigEq && !flags.hasSignalEquals) || (checkSelFn && !flags.hasSelectorFn)))

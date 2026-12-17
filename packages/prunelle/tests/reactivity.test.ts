@@ -268,13 +268,20 @@ describe('reactivity kernel', () => {
       void inner.value
       throw new Error('boom')
     })
+    // An uncaught throwing first run disposes the effect and leaves sources unsubscribed.
+    expect(() => effect(() => {
+      void failing.value
+    })).toThrow('boom')
+    expect([subscribed(s), subscribed(inner)]).toEqual([false, false])
+
+    // A caught throwing first run stays subscribed so it can recover, and releases sources on disposal.
     const stopThrow = effect(() => {
       try {
         void failing.value
       }
       catch {}
     })
-    expect([subscribed(s), subscribed(inner)]).toEqual([false, false])
+    expect([subscribed(s), subscribed(inner)]).toEqual([true, true])
     stopThrow()
     expect([subscribed(s), subscribed(inner)]).toEqual([false, false])
   })
@@ -656,7 +663,7 @@ describe('effect on the server (#3614)', () => {
 })
 
 describe('reactivity regressions (#3628)', () => {
-  test('1. ComputedNode stays dirty after throwing and recovers when upstream changes', () => {
+  test('1. ComputedNode memoizes error after throwing and recovers when upstream changes', () => {
     const s = signal(0)
     let runs = 0
     const unobs = computed(() => {
@@ -670,12 +677,12 @@ describe('reactivity regressions (#3628)', () => {
     expect(() => unobs.value).toThrow('zero')
     expect(() => unobs.value).toThrow('zero')
     expect(() => unobs.peek()).toThrow('zero')
-    expect(runs).toBe(3)
+    expect(runs).toBe(1)
 
     // Recovers once upstream signal changes
     s.value = 2
     expect(unobs.value).toBe(20)
-    expect(runs).toBe(4)
+    expect(runs).toBe(2)
 
     // Observed chain s -> c1 -> c2 -> effect: succeeds, throws, rethrows on direct read, then recovers automatically
     const src = signal(1)

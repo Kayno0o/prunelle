@@ -76,7 +76,9 @@ function collectVisibleTargets(root: Element, out: Element[]): void {
       continue
     const isContents = tag === 'PRU-SLOT'
       || tag === 'PRU-ISLAND'
-      || (typeof getComputedStyle === 'function' && getComputedStyle(child).display === 'contents')
+      || tag === 'PRU-S'
+      || (child as HTMLElement).style?.display === 'contents'
+      || child.classList?.contains('contents')
     if (isContents)
       collectVisibleTargets(child, out)
     else
@@ -148,7 +150,7 @@ function watchInteraction(root: Element, onTrigger: (after: () => void) => Promi
     }
   }
   let onShortcut: ((ev: Event) => void) | undefined
-  if (typeof PRUNELLE_KEY_SHORTCUTS === 'undefined' || PRUNELLE_KEY_SHORTCUTS) {
+  if ((typeof PRUNELLE_KEY_SHORTCUTS === 'undefined' || PRUNELLE_KEY_SHORTCUTS) && root.querySelector('[aria-keyshortcuts]') !== null) {
     onShortcut = (ev: Event) => {
       if (!isKeyShortcut(root, ev as KeyboardEvent))
         return
@@ -182,7 +184,9 @@ function isAllowedChunkUrl(chunk: string): boolean {
   }
 }
 
-function watchVisible(root: HTMLElement, onVisible: () => void): (() => void) | undefined {
+let visiblePool: { c: typeof IntersectionObserver, m: Map<string, [IntersectionObserver, Map<Element, Set<() => void>>]> } | undefined
+
+function watchVisible(root: HTMLElement, onVisible: () => void, rootMargin = '200px'): (() => void) | undefined {
   if (typeof IntersectionObserver === 'undefined') {
     onVisible()
     return undefined
@@ -199,14 +203,48 @@ function watchVisible(root: HTMLElement, onVisible: () => void): (() => void) | 
     }
     targets.push(root)
   }
-  const io = new IntersectionObserver((entries) => {
-    if (entries.some(e => e.isIntersecting))
-      onVisible()
-  }, { rootMargin: '200px' })
-  for (const target of targets)
-    io.observe(target)
+  if (visiblePool?.c !== IntersectionObserver)
+    visiblePool = { c: IntersectionObserver, m: new Map() }
+  const pool = visiblePool.m
+  let entry = pool.get(rootMargin)
+  if (entry === undefined) {
+    const cbs = new Map<Element, Set<() => void>>()
+    const io = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue
+        const sets = e.target ? [cbs.get(e.target)] : [...cbs.values()]
+        for (const set of sets) {
+          if (set) for (const cb of [...set]) cb()
+        }
+      }
+    }, { rootMargin })
+    entry = [io, cbs]
+    pool.set(rootMargin, entry)
+  }
+  const [io, cbs] = entry
+  for (const target of targets) {
+    let set = cbs.get(target)
+    if (set === undefined) {
+      cbs.set(target, set = new Set())
+      io.observe(target)
+    }
+    set.add(onVisible)
+  }
   return () => {
-    io.disconnect()
+    for (const target of targets) {
+      const set = cbs.get(target)
+      if (set) {
+        set.delete(onVisible)
+        if (set.size === 0) {
+          cbs.delete(target)
+          io.unobserve?.(target)
+        }
+      }
+    }
+    if (cbs.size === 0) {
+      io.disconnect()
+      pool.delete(rootMargin)
+    }
     restoreDisplay?.()
   }
 }
@@ -383,6 +421,7 @@ async function loadIsland(el: IslandEl, token: number, keepStrategy?: boolean, a
       return true
     }
     el._d = dispose
+    el.setAttribute('data-hydrated', '')
     // Queued behind the component's `onMount` callbacks, so a listener it binds there hears the replayed event.
     if ((typeof PRUNELLE_INTERACTION === 'undefined' || PRUNELLE_INTERACTION) && after)
       queueMicrotask(after)
@@ -418,6 +457,7 @@ export function defineIslandElement(): void {
               clearStrategy(el)
             el._d?.()
             el._d = undefined
+            el.removeAttribute('data-hydrated')
             el._s = false
           }
         })

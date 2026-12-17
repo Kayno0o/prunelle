@@ -97,11 +97,22 @@ export function setAttr(el: Element, name: string, value: unknown): void {
   setSafeAttr(el, name, value)
 }
 
+const SELECT_SYNC = /* @__PURE__ */ Symbol.for('pru.sv')
+
+function applySelectValues(el: HTMLSelectElement, value: unknown[]): void {
+  for (const option of el.options)
+    option.selected = value.some(v => String(v) === option.value)
+}
+
 export function setProp(el: Element, name: string, value: unknown): void {
+  if (name === 'value' && el.tagName === 'SELECT' && (el as HTMLSelectElement).multiple && Array.isArray(value))
+    return setSelectValues(el as HTMLSelectElement, value)
   const next = name === 'value'
     ? (value == null || typeof value === 'boolean' ? '' : String(value))
     : Boolean(value)
-  const rec = el as unknown as Record<string, unknown>
+  const rec = el as unknown as Record<PropertyKey, unknown>
+  if (name === 'value' && el.tagName === 'SELECT')
+    rec[SELECT_SYNC] = () => { if (rec.value !== next) rec.value = next }
   if (rec[name] !== next)
     rec[name] = next
 }
@@ -110,8 +121,8 @@ export function setProp(el: Element, name: string, value: unknown): void {
 export function setSelectValues(el: HTMLSelectElement, value: unknown): void {
   if (!Array.isArray(value) || !el.multiple)
     return setProp(el, 'value', value)
-  for (const option of el.options)
-    option.selected = value.some(v => String(v) === option.value)
+  ;(el as unknown as Record<PropertyKey, unknown>)[SELECT_SYNC] = () => applySelectValues(el, value)
+  applySelectValues(el, value)
 }
 
 const IMPORTANT = /\s*!\s*important\s*$/i
@@ -143,24 +154,26 @@ export function setStyle(el: HTMLElement, value: unknown): void {
     if (prev === value)
       return
     ;(prevStyles ??= new WeakMap()).set(el, value)
-    if (el.style.cssText !== value)
+    if (prev === undefined && isHydrating())
+      return
+    if (value === '') {
+      if (el.hasAttribute('style'))
+        el.removeAttribute('style')
+    }
+    else if (el.style.cssText !== value) {
       el.style.cssText = value
+    }
   }
   else if (typeof value === 'object') {
     const next = Object.create(null) as Record<string, string>
     eachStyleProp(value as Record<string, unknown>, (prop, raw) => {
       next[prop] = raw
     })
-    let prevObj = typeof prev === 'object' ? prev : undefined
-    if (prev === undefined && isHydrating() && el.style.length > 0) {
-      prevObj = Object.create(null) as Record<string, string>
-      for (let i = 0; i < el.style.length; i++) {
-        const prop = el.style.item(i)
-        const val = el.style.getPropertyValue(prop)
-        const prio = el.style.getPropertyPriority(prop)
-        prevObj[prop] = prio ? `${val} !${prio}` : val
-      }
+    if (prev === undefined && isHydrating()) {
+      ;(prevStyles ??= new WeakMap()).set(el, next)
+      return
     }
+    const prevObj = typeof prev === 'object' ? prev : undefined
     if (typeof prev === 'string' && prev !== '')
       el.style.cssText = ''
     if (prevObj !== undefined) {
@@ -174,6 +187,8 @@ export function setStyle(el: HTMLElement, value: unknown): void {
       if (prevObj === undefined || prevObj[prop] !== raw)
         applyProp(el.style, prop, raw)
     }
+    if (el.style.cssText === '' && el.hasAttribute('style'))
+      el.removeAttribute('style')
     ;(prevStyles ??= new WeakMap()).set(el, next)
   }
 }

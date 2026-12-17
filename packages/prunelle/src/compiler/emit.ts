@@ -17,6 +17,13 @@ export const SVG_CHILD_TAGS = new Set([
   'animateMotion', 'animateTransform', 'set', 'mpath', 'desc', 'metadata', 'switch',
 ])
 
+export const MATHML_CHILD_TAGS = new Set([
+  'mi', 'mn', 'mo', 'ms', 'mtext', 'mrow', 'mfrac', 'msqrt', 'mroot',
+  'msup', 'msub', 'msubsup', 'munder', 'mover', 'munderover', 'mtable',
+  'mtr', 'mtd', 'mspace', 'mpadded', 'mphantom', 'menclose', 'mstyle',
+  'merror', 'mmultiscripts', 'mprescripts',
+])
+
 export const DELEGATED_EVENTS = new Set([
   'beforeinput', 'click', 'dblclick', 'focusin', 'focusout',
   'input', 'keydown', 'keyup', 'mousedown', 'mouseup',
@@ -45,7 +52,7 @@ export function runtimeAlias(code: string): (name: string) => string {
 }
 
 /** The import lines, hoisted templates and delegation call a compiled module starts with. Marks the helpers it needs in `used`. */
-export function moduleHeader(used: Set<string>, templates: readonly { name: string, html: string, isSvg?: boolean }[], delegatedEvents: ReadonlySet<string>, alias: (name: string) => string = name => `__${name}`): string {
+export function moduleHeader(used: Set<string>, templates: readonly { name: string, html: string, isSvg?: boolean, ns?: 1 | 2 | undefined }[], delegatedEvents: ReadonlySet<string>, alias: (name: string) => string = name => `__${name}`): string {
   let header = ''
   if (templates.length > 0)
     used.add('template')
@@ -67,8 +74,10 @@ export function moduleHeader(used: Set<string>, templates: readonly { name: stri
     if (usedLoops.length > 0)
       header += `import { ${usedLoops.map(name => `${name} as ${alias(name)}`).join(', ')} } from 'prunelle/internal/dom-loop';\n`
   }
-  for (const t of templates)
-    header += `const ${t.name} = /* @__PURE__ */ ${alias('template')}(${JSON.stringify(t.html)}${t.isSvg ? ', true' : ''});\n`
+  for (const t of templates) {
+    const nsArg = t.ns === 2 ? ', 2' : (t.ns === 1 || t.isSvg ? ', true' : '')
+    header += `const ${t.name} = /* @__PURE__ */ ${alias('template')}(${JSON.stringify(t.html)}${nsArg});\n`
+  }
   if (delegatedEvents.size > 0)
     header += `${alias('delegate')}(${JSON.stringify([...delegatedEvents].sort())});\n`
   return header
@@ -84,6 +93,44 @@ export function asGetter(prop: string, expr: string): string {
   return expr.startsWith('(() => {') && expr.endsWith('})()') ? `get ${prop}() ${expr.slice(7, -3)}` : `get ${prop}() { return ${expr} }`
 }
 
+function scanBalancedCloseBrace(src: string, openIdx: number, restStart: number): { closeIdx: number, hasTopSemi: boolean } | undefined {
+  let depth = 0
+  let paren = 0
+  let hasTopSemi = false
+  let quote = ''
+  for (let i = openIdx; i < src.length; i++) {
+    const ch = src[i]!
+    if (quote !== '') {
+      if (ch === '\\') i++
+      else if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '"' || ch === '\'' || ch === '`') {
+      quote = ch
+      continue
+    }
+    if (ch === '{') {
+      depth++
+    }
+    else if (ch === '}') {
+      if (--depth === 0)
+        return { closeIdx: i, hasTopSemi }
+    }
+    else if (ch === '(') {
+      paren++
+    }
+    else if (ch === ')') {
+      paren--
+    }
+    else if (ch === ';' && i >= restStart && depth === 1 && paren === 0) {
+      const next = src.slice(i + 1).trimStart()
+      if (!next.startsWith('}'))
+        hasTopSemi = true
+    }
+  }
+  return undefined
+}
+
 /** Unwraps hoisted-key bindings inside a compiled loop row so static key reads run once without an effect or `insert()`. */
 export function unwrapStaticKeyOps(rowBody: string, alias: (name: string) => string, use: (name: string) => string): string {
   const insertName = alias('insert')
@@ -94,13 +141,26 @@ export function unwrapStaticKeyOps(rowBody: string, alias: (name: string) => str
   const setTextName = alias('setText')
   if (out.includes(`${effName}(`) && out.includes(`${setTextName}(`)) {
     out = out.replace(new RegExp(`\\b${effName}\\(\\(\\) => ${setTextName}\\((\\w+), (_k\\d+)\\)\\);`, 'g'), `${setTextName}($1, $2);`)
-    out = out.replace(
-      new RegExp(`\\b${effName}\\(\\(\\) => \\{ ${setTextName}\\((\\w+), (_k\\d+)\\); ([^}]+)\\}\\);`, 'g'),
-      (_, t: string, k: string, rest: string) => {
-        const trimmed = rest.trim().replace(/;$/, '')
-        return `${setTextName}(${t}, ${k}); ${effName}(() => ${trimmed.includes(';') ? `{ ${trimmed}; }` : trimmed});`
-      },
-    )
+    const headRe = new RegExp(`\\b${effName}\\(\\(\\) => \\{ ${setTextName}\\((\\w+), (_k\\d+)\\); `, 'g')
+    let match: RegExpExecArray | null
+    let result = ''
+    let cursor = 0
+    while ((match = headRe.exec(out)) !== null) {
+      const openIdx = out.indexOf('{', match.index)
+      const restStart = match.index + match[0].length
+      const scanned = scanBalancedCloseBrace(out, openIdx, restStart)
+      if (scanned === undefined || out.slice(scanned.closeIdx, scanned.closeIdx + 3) !== '});')
+        continue
+      const rest = out.slice(restStart, scanned.closeIdx).trim().replace(/;$/, '')
+      if (rest === '')
+        continue
+      result += out.slice(cursor, match.index)
+      result += `${setTextName}(${match[1]}, ${match[2]}); ${effName}(() => ${scanned.hasTopSemi ? `{ ${rest}; }` : rest});`
+      cursor = scanned.closeIdx + 3
+      headRe.lastIndex = cursor
+    }
+    if (cursor > 0)
+      out = result + out.slice(cursor)
   }
   return out
 }
@@ -402,7 +462,10 @@ export function tryHoistLoopEventHandler(opts: {
   const evParam = evParamNode !== undefined ? code.slice(evParamNode.start, evParamNode.end) : ''
   if (analysis.usesKey) {
     loopHoist.keyUsed = true
-    const paramsStr = evParam !== '' ? `${loopHoist.keyVar}, ${evParam}` : loopHoist.keyVar
+    const dVar = evParam === '_d' ? freshVar('_d') : '_d'
+    const eVar = evParam === '_e' ? freshVar('_e') : '_e'
+    const kInit = `${loopHoist.keyVar} = ${eVar} && ${dVar}`
+    const paramsStr = evParam !== '' ? `${dVar}, ${eVar}, ${kInit}, ${evParam} = ${eVar} || ${dVar}` : `${dVar}, ${eVar}, ${kInit}`
     loopHoist.hoistedHandlers.push(`const ${hVar} = (${paramsStr}) => ${bodyCode};`)
     return { handlerVar: hVar, dataVar: loopHoist.keyVar }
   }
@@ -479,6 +542,22 @@ function remapSlotMap(map: Map<string, Set<number>>, aliases: ReadonlyMap<string
     map.delete(from)
     map.set(to, v)
   }
+}
+
+export function requestWalkChild(
+  tree: { childRefs: Map<string, string>, walkPlan: WalkItem[] },
+  parentVar: string,
+  index: number,
+  freshVar: (prefix?: string) => string,
+): string {
+  const key = `${parentVar}:${index}`
+  const existing = tree.childRefs.get(key)
+  if (existing !== undefined)
+    return existing
+  const v = freshVar('_e')
+  tree.childRefs.set(key, v)
+  tree.walkPlan.push({ parentVar, index, varName: v })
+  return v
 }
 
 export function resolveElementAliases(tree: {

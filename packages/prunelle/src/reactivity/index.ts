@@ -2,7 +2,7 @@
 // Glitch-free lazy computed values, O(1) link/unlink, compact internal fields for tiny bundle size.
 
 import type { DepNode, Link, Owned, Owner, ReadonlySignal, Signal, SubNode } from './graph'
-import { adopt, bumpWrites, disposeOwner, F, linkSub, propagate, releaseOwned, shallowPropagate, shouldRun, throwErrors, unadopt, unlinkRemaining, unobserve, writes } from './graph'
+import { adopt, bumpWrites, CyclicError, disposeOwner, F, linkSub, propagate, releaseOwned, setCleanupRunner, shallowPropagate, shouldRun, throwCyclic, throwErrors, unadopt, unlinkRemaining, unobserve, writes } from './graph'
 import type { HmrHost } from './hmr'
 import type { RequestSeeds } from './server-seed'
 import { isSharedWrite, recordSharedWrite, renderOnServer as runServerRender, shareOutsideRender } from './server-seed'
@@ -49,6 +49,8 @@ let catchEffectError: ((node: Owned, err: unknown) => boolean) | undefined
 
 export const onEffectError = (fn: (node: Owned, err: unknown) => boolean): void => { catchEffectError = fn }
 
+setCleanupRunner(fn => runWithOwner(undefined, fn))
+
 function failEffect(node: SubNode, err: unknown, errors: unknown[] | undefined, savedSub: SubNode | undefined, savedOwner: Owner | undefined): unknown[] | undefined {
   if (node.f & F.RUNNING) {
     if (node.c) unlinkRemaining(node)
@@ -56,7 +58,7 @@ function failEffect(node: SubNode, err: unknown, errors: unknown[] | undefined, 
   }
   currentSub = savedSub
   currentOwner = savedOwner
-  if (!((typeof PRUNELLE_CATCH === 'undefined' || PRUNELLE_CATCH) && catchEffectError && catchEffectError(node, err)))
+  if (!((typeof PRUNELLE_CATCH === 'undefined' || PRUNELLE_CATCH) && catchEffectError && runWithOwner(undefined, () => catchEffectError!(node, err))))
     (errors ??= []).push(err)
   return errors
 }
@@ -202,6 +204,7 @@ export class SignalNode<T> implements DepNode, Signal<T> {
 class ComputedNode<T> implements DepNode, SubNode, ReadonlySignal<T> {
   f = F.COMPUTED | F.DIRTY | F.UNOBSERVED; v = 0; s: Link | undefined; st: Link | undefined; le = -1
   _v!: T
+  _err: unknown = undefined
   _eq: ((prev: T, next: T) => boolean) | undefined
   o: Owner | undefined; po: Owned | undefined; no: Owned | undefined
   e = -1; d: Link | undefined; dt: Link | undefined; c: Link | undefined
@@ -218,16 +221,31 @@ class ComputedNode<T> implements DepNode, SubNode, ReadonlySignal<T> {
   r(observe?: boolean): void {
     const f = this.f
     if (f & F.DISPOSED) return
-    if (f & F.RUNNING) throw new Error('prunelle: cyclic computed')
+    if (f & F.RUNNING) throwCyclic()
     const prevSub = currentSub; const prevOwner = currentOwner
     const direct = observe && !this.d
     const w = (f & F.UNOBSERVED) && !direct ? writes : -1
     this.f = (direct ? (f & ~(F.UNOBSERVED | F.DIRTY | F.CHECK)) : (f & ~(F.DIRTY | F.CHECK))) | F.RUNNING
     this.e = ++globalEpoch; this.c = this.d
     currentSub = this; currentOwner = undefined
-    const next = (this._f)()
-    if (!(this.f & F.INIT) || !((typeof PRUNELLE_SIGNAL_EQUALS === 'undefined' || PRUNELLE_SIGNAL_EQUALS) && this._eq ? this._eq(this._v, next) : Object.is(this._v, next))) {
-      this._v = next; this.f |= F.INIT; this.v++
+    try {
+      const next = (this._f)()
+      if (!(this.f & F.INIT) || !((typeof PRUNELLE_SIGNAL_EQUALS === 'undefined' || PRUNELLE_SIGNAL_EQUALS) && this._eq ? this._eq(this._v, next) : Object.is(this._v, next))) {
+        this._v = next; this._err = undefined; this.f = (this.f & ~F.ERROR) | F.INIT; this.v++
+        if (this.s) shallowPropagate(this)
+      }
+    }
+    catch (err) {
+      if (err instanceof CyclicError) {
+        if (this.c) unlinkRemaining(this)
+        this.f = (this.f & ~F.RUNNING) | F.DIRTY
+        if (direct && !this.s) unobserve(this)
+        currentSub = prevSub; currentOwner = prevOwner
+        throw err
+      }
+      this._err = err
+      this.f = (this.f & ~F.INIT) | F.ERROR
+      this.v++
       if (this.s) shallowPropagate(this)
     }
     if (w !== -1) this.w = w
@@ -236,29 +254,14 @@ class ComputedNode<T> implements DepNode, SubNode, ReadonlySignal<T> {
   }
 
   _pull(f: number, observe: boolean): void {
-    const prevSub = currentSub; const prevOwner = currentOwner
-    let direct = false; let running = false
-    try {
-      if ((f & F.DIRTY) || (((f & F.CHECK) || ((f & F.UNOBSERVED) && this.w !== writes)) && shouldRun(this))) {
-        direct = observe && !this.d; running = true
-        this.r(observe)
-      }
-    }
-    catch (err) {
-      if (running) {
-        if (this.c) unlinkRemaining(this)
-        this.f = (this.f & ~F.RUNNING) | F.DIRTY
-        if (direct && !this.s) unobserve(this)
-      }
-      currentSub = prevSub; currentOwner = prevOwner
-      throw err
-    }
+    if ((f & F.DIRTY) || (((f & F.CHECK) || ((f & F.UNOBSERVED) && this.w !== writes)) && shouldRun(this)))
+      this.r(observe)
   }
 
   get value(): T {
     const f = this.f
     const sub = currentSub
-    if ((f & (F.DIRTY | F.CHECK | F.UNOBSERVED | F.DISPOSED)) === 0) {
+    if ((f & (F.DIRTY | F.CHECK | F.UNOBSERVED | F.DISPOSED | F.ERROR | F.RUNNING)) === 0) {
       if (sub) {
         const cur = sub.c; const e = sub.e
         if (cur && cur.d === this && this.le < e) {
@@ -268,23 +271,29 @@ class ComputedNode<T> implements DepNode, SubNode, ReadonlySignal<T> {
       }
       return this._v
     }
+    if (f & F.RUNNING) throwCyclic()
     if (f & F.DISPOSED) return this._v
     this._pull(f, !!sub && !(sub.f & (F.UNOBSERVED | F.DISPOSED)))
-    if (this.f & F.DISPOSED) return this._v
-    if (sub) linkSub(this, sub)
-    if (!this.s && !(this.f & F.UNOBSERVED)) unobserve(this)
+    if (!(this.f & F.DISPOSED)) {
+      if (sub) linkSub(this, sub)
+      if (!this.s && !(this.f & F.UNOBSERVED)) unobserve(this)
+    }
+    if (this.f & F.ERROR) throw this._err
     return this._v
   }
 
   peek(): T {
     const f = this.f
-    if (!(f & F.DISPOSED) && (f & (F.DIRTY | F.CHECK | F.UNOBSERVED))) this._pull(f, false)
+    if (f & F.RUNNING) throwCyclic()
+    if (f & F.DISPOSED) return this._v
+    if (f & (F.DIRTY | F.CHECK | F.UNOBSERVED)) this._pull(f, false)
+    if (this.f & F.ERROR) throw this._err
     return this._v
   }
 }
 
 function attachCleanup(node: Owner, ret: unknown): void {
-  if (node.f & F.DISPOSED) { (ret as () => void)(); return }
+  if (node.f & F.DISPOSED) { runWithOwner(undefined, ret as () => void); return }
   ;(node.cl ??= []).unshift(ret as () => void)
   node.f |= F.PARENT
 }
@@ -423,9 +432,15 @@ function runEffectNode(node: EffectNode): void {
       node.f &= ~F.RUNNING
     }
     currentSub = prevSub; currentOwner = prevOwner
+    disposeOwner(node)
     throw err
   }
-  finally { if (!nested) flushAfterBatch(threw) }
+  finally {
+    if (!nested) {
+      try { flushAfterBatch(threw) }
+      catch (err) { disposeOwner(node); throw err }
+    }
+  }
 }
 
 // Internal void effect for compiled DOM bindings and helpers: runs fresh node directly when user `effect()` is absent, else shares `runEffectNode` to avoid duplicating the runner in apps that ship both.
@@ -435,8 +450,7 @@ export function domEffect(fn: () => void): void {
   if (parent && (parent.f & F.DISPOSED)) return
   const node = new EffectNode(fn, parent)
   if (typeof PRUNELLE_USER_EFFECT === 'undefined' || PRUNELLE_USER_EFFECT) {
-    try { runEffectNode(node) }
-    catch (err) { disposeOwner(node); throw err }
+    runEffectNode(node)
   }
   else {
     const prevSub = currentSub
@@ -491,7 +505,7 @@ export function onCleanup(fn: () => void): void {
       console.warn('prunelle: onCleanup() called outside a component or effect never runs.')
     return
   }
-  if (currentOwner.f & F.DISPOSED) { fn(); return }
+  if (currentOwner.f & F.DISPOSED) { runWithOwner(undefined, fn); return }
   ;(currentOwner.cl ??= []).push(fn)
   currentOwner.f |= F.PARENT
 }
@@ -503,9 +517,21 @@ export function onMount(fn: () => void | (() => void)): void {
   const owner = getOwner()
   queueMicrotask(() => {
     if (owner !== undefined && (owner.f & F.DISPOSED)) return
-    runWithOwner(owner, () => {
+    const run = (): void => {
       const cleanup = fn()
       if (typeof cleanup === 'function') onCleanup(cleanup)
-    })
+    }
+    if ((typeof PRUNELLE_CATCH === 'undefined' || PRUNELLE_CATCH) && owner !== undefined) {
+      try {
+        runWithOwner(owner, run)
+      }
+      catch (err) {
+        if (!(catchEffectError && runWithOwner(undefined, () => catchEffectError!({ f: 0, o: owner, po: undefined, no: undefined }, err))))
+          throw err
+      }
+    }
+    else {
+      runWithOwner(owner, run)
+    }
   })
 }

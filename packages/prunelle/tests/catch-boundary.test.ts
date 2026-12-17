@@ -12,7 +12,7 @@ import * as domClaim from '../src/dom/claim'
 import * as domIndex from '../src/dom/index'
 const domCore = { ...domIndex, ...domClaim }
 import * as domLoop from '../src/dom/loop'
-import { createOwner, effect, runWithOwner, signal } from '../src/reactivity/index'
+import { createOwner, effect, onMount, renderOnServer, runWithOwner, signal } from '../src/reactivity/index'
 import { Catch as ssrCatch, createRenderContext, runWithRenderContext } from '../src/ssr/context'
 import * as ssrRt from '../src/ssr/index'
 import { testApp } from '../src/test/index'
@@ -22,17 +22,17 @@ function load(code: string): (props: object) => unknown {
   const runtime: Record<string, unknown> = { ...domCore, ...domExtras, ...domLoop, ...ssrRt }
   const names = Object.keys(runtime)
   const body = code.replace(/^\s*import .*\n/gm, '').replace(/export default (async )?function/, 'return $1function')
-  return new Function(...names.map(n => `__${n}`), 'Catch', 'signal', 'effect', body)(...names.map(n => runtime[n]), Catch, signal, effect)
+  return new Function(...names.map(n => `__${n}`), 'Catch', 'signal', 'effect', 'onMount', body)(...names.map(n => runtime[n]), Catch, signal, effect, onMount)
 }
 
-// The snippets below use <Catch>, signal and effect as an app does, imported from prunelle.
-const withCatch = (src: string): string => `import { Catch, effect, signal } from 'prunelle'\n${src}`
+// The snippets below use <Catch>, signal, effect and onMount as an app does, imported from prunelle.
+const withCatch = (src: string): string => `import { Catch, effect, onMount, signal } from 'prunelle'\n${src}`
 
 // Renders `src`'s default export on the server, the errors its boundaries caught collected.
 async function serverRender(src: string, isIsland: boolean, props: object = {}): Promise<{ html: string, caught: unknown[] }> {
   const caught: unknown[] = []
   const rctx = createRenderContext(undefined, undefined, undefined, error => caught.push(error))
-  const out = await runWithRenderContext(rctx, async () => await load(compileSsr('X.tsx', withCatch(src), { isIsland }).code)(props) as { __html: string })
+  const out = await renderOnServer(() => runWithRenderContext(rctx, async () => await load(compileSsr('X.tsx', withCatch(src), { isIsland }).code)(props) as { __html: string }))
   return { html: out.__html, caught }
 }
 
@@ -245,6 +245,22 @@ describe('#3664 <Catch> in an island', () => {
     button.click()
     expect(host.querySelector('i')).toBeNull()
     expect(host.querySelector('b')?.textContent).toBe('too many')
+  })
+
+  test('an onMount callback of a child that throws shows the fallback instead of an uncaught microtask error', async () => {
+    const host = await hydrated(`
+      function MountBoom() {
+        onMount(() => { throw new Error('mount failed') })
+        return <i>before</i>
+      }
+      export default function Box() {
+        return <div><Catch fallback={error => <b>{error.message}</b>}><MountBoom /></Catch></div>
+      }
+    `, {})
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(host.querySelector('i')).toBeNull()
+    expect(host.querySelector('b')?.textContent).toBe('mount failed')
   })
 })
 
