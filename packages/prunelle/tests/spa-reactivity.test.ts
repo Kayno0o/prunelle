@@ -254,4 +254,56 @@ describe('@prunellejs/spa reactive navigation & re-seeding', () => {
       await GlobalRegistrator.unregister()
     }
   })
+
+  it('aborts stale SPA navigation inside startViewTransition so an aborted swap never overwrites a newer swap (#600)', async () => {
+    GlobalRegistrator.register({ url: 'http://localhost/', settings: { handleDisabledFileLoadingAsSuccess: true } })
+    const origFetch = globalThis.fetch
+    try {
+      document.head.innerHTML = '<title>Home</title><style>@view-transition{navigation:auto}</style>'
+      document.body.innerHTML = '<main>Home</main>'
+
+      const pendingCallbacks: Array<() => void> = []
+      Object.defineProperty(document, 'startViewTransition', {
+        configurable: true,
+        value: (cb: () => void) => {
+          let resolveUpdate!: () => void
+          const updateCallbackDone = new Promise<void>((r) => { resolveUpdate = r })
+          pendingCallbacks.push(() => { cb(); resolveUpdate() })
+          return { updateCallbackDone, ready: Promise.resolve(), finished: Promise.resolve(), skipTransition() {} }
+        },
+      })
+      Object.defineProperty(window, 'matchMedia', { configurable: true, value: () => ({ matches: false }) })
+
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        const name = url.endsWith('/one') ? 'One' : 'Two'
+        const res = new Response(`<!DOCTYPE html><html><head><title>${name}</title></head><body><main>${name}</main></body></html>`, {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        })
+        Object.defineProperty(res, 'url', { value: url })
+        return res
+      }) as unknown as typeof fetch
+
+      const { navigate } = await import(`../../plugin-spa/src/client.ts?vtAbort=${Date.now()}`)
+      const pOne = navigate('http://localhost/one', true)
+      await Bun.sleep(10)
+      expect(pendingCallbacks.length).toBe(1)
+
+      const pTwo = navigate('http://localhost/two', true)
+      await Bun.sleep(10)
+      expect(pendingCallbacks.length).toBe(2)
+
+      // Winning swap #2 commits, then stale aborted swap #1's deferred callback runs: #2 must stay!
+      pendingCallbacks[1]!()
+      pendingCallbacks[0]!()
+      await Promise.all([pOne, pTwo])
+      expect(document.querySelector('main')?.textContent).toBe('Two')
+      expect(location.pathname).toBe('/two')
+    }
+    finally {
+      globalThis.fetch = origFetch
+      await GlobalRegistrator.unregister()
+    }
+  })
 })

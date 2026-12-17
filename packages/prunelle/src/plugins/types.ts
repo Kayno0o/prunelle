@@ -9,14 +9,16 @@ import type { HealthCheckConfig, HealthCheckFn, HealthCheckResult, RequestPhaseN
 import type { Middleware, RequestContext } from '../server/index'
 import type { RateLimit, RateLimiter } from '../server/rate-limit'
 import type { RouteCacheOptions } from '../server/route-cache'
+import type { RouteHandlerContext, RouteResponseSchema, RouteSecurity, RouteSecurityObject } from '../server/route-contract'
 import type { SecurityHeadersOptions, TrustProxy } from '../server/security'
+import type { InferOutput, StandardSchemaV1 } from '../server/standard-schema'
 import type { PluginWebSocketOptions, WebSocketConnection, WebSocketHandlers, WebSocketUpgradeHandler, WebSocketUpgradeResult } from '../server/websocket'
 import type { NavigationConfig } from '../ssr/navigation'
 import type { RedirectTarget } from './redirects'
 import type { ServiceKey } from './services'
 import type { FontEntry } from './site-assets'
 
-export type { HealthCheckConfig, HealthCheckFn, HealthCheckResult, PluginWebSocketOptions, WebSocketConnection, WebSocketHandlers, WebSocketUpgradeHandler, WebSocketUpgradeResult }
+export type { CorsConfig, HealthCheckConfig, HealthCheckFn, HealthCheckResult, PluginWebSocketOptions, RouteHandlerContext, RouteResponseSchema, RouteSecurity, RouteSecurityObject, WebSocketConnection, WebSocketHandlers, WebSocketUpgradeHandler, WebSocketUpgradeResult }
 
 export type BuildPluginTarget = 'client' | 'server' | 'compile'
 
@@ -115,6 +117,8 @@ export interface CheckPluginContext {
   provide?<T>(key: ServiceKey<T>, value: T): void
   /** Look up a check-scoped service registered by an earlier plugin. */
   inject?<T>(key: ServiceKey<T>): T | undefined
+  /** Loads the app's server actions and file API routes as an `AppSurface` on demand, for check plugins such as `@prunellejs/openapi`. */
+  surface?: (() => Promise<AppSurface>) | undefined
 }
 
 export interface RequiresPluginContext {
@@ -127,7 +131,7 @@ export interface RequiresPluginContext {
   readonly store?: string | undefined
 }
 
-export interface PluginRouteOptions {
+export interface PluginRouteOptions<S extends StandardSchemaV1 | undefined = StandardSchemaV1 | undefined> {
   /** Enable CSRF Origin/Sec-Fetch-Site verification on unsafe methods (default: true). Set `false` to opt out (e.g. webhooks, bearer-token APIs). */
   csrf?: boolean | undefined
   /** Additional trusted origins merged with `PrunelleConfig.trustedOrigins` for this route's CSRF check. */
@@ -141,6 +145,16 @@ export interface PluginRouteOptions {
    * Such a segment reaches the param still encoded, never as a separator: for a route that reads it as text (a QR code of a URL), never one that joins it into a file path.
    */
   encodedSlashes?: boolean | undefined
+  /** Standard Schema validating the request body (JSON or form) or query (`GET`/`HEAD`) before the handler runs; parsed output lands in `ctx.input`. */
+  schema?: S | undefined
+  /** Standard Schema (for `200`) or status-to-schema map describing the route's response for `api.surface()` and `@prunellejs/openapi`. */
+  response?: RouteResponseSchema | undefined
+  /** Auth/security requirement metadata for `api.surface()` and `@prunellejs/openapi`. */
+  security?: RouteSecurity | readonly RouteSecurity[] | undefined
+  /** Maximum request body size in bytes for this route, above or below `maxRequestBodySize`. */
+  maxBodySize?: number | undefined
+  /** Per-route CORS policy: answers matching `OPTIONS` preflights with `204` and decorates responses for this route only. */
+  cors?: CorsConfig | undefined
 }
 
 export interface MiddlewareOptions {
@@ -161,6 +175,19 @@ export type SurfaceInput =
   | { readonly kind: 'json', readonly schema: Readonly<Record<string, unknown>> }
   | { readonly kind: 'unsupported', readonly vendor: string, /** What the library threw converting the schema, when it has a converter that failed. */ readonly reason?: string | undefined }
 
+/** Per-method input, response schemas, and security metadata on an API or plugin route. */
+export interface SurfaceMethod {
+  readonly input: SurfaceInput
+  /** Status code (`200`, `201`, ...) to response schema, when declared. */
+  readonly responses?: Readonly<Record<number, SurfaceInput>> | undefined
+  /** Auth/security requirements declared on this method. */
+  readonly security?: readonly RouteSecurity[] | undefined
+  /** Whether this method enforces a rate limit. */
+  readonly rateLimited?: boolean | undefined
+  /** Whether this method accepts form bodies (`application/x-www-form-urlencoded` / `multipart/form-data`) in addition to JSON. */
+  readonly acceptsForm?: boolean | undefined
+}
+
 /** A server action as an outside client calls it: `POST url`. */
 export interface SurfaceAction {
   /** The export's name. */
@@ -169,14 +196,26 @@ export interface SurfaceAction {
   readonly input: SurfaceInput
   /** The calls one client may make, when the action limits them. */
   readonly rateLimited: boolean
+  /** The declared return value (`data`) schema of the action, when declared. */
+  readonly response?: SurfaceInput | undefined
+  /** Auth/security requirements declared on the action. */
+  readonly security?: readonly RouteSecurity[] | undefined
 }
 
-/** An API route (a route with method exports and no page): `input` is its `export const schema`, the body of a method that takes one and the query of `GET`. */
+/** An API route (a route with method exports and no page) or plugin route (`api.route()`): `input` holds the shared `export const schema` when present, and `byMethod` holds per-method input, response and security metadata. */
 export interface SurfaceRoute {
   /** Such as `/api/users/:id`. */
   readonly path: string
   readonly methods: readonly string[]
   readonly input: SurfaceInput
+  /** Per-method input, response schemas, and security metadata (`GET`, `POST`, ...). */
+  readonly byMethod?: Readonly<Record<string, SurfaceMethod>> | undefined
+  /** Built-in or custom param matchers declared on path segments (e.g. `{ id: 'integer' }`). */
+  readonly paramTypes?: Readonly<Record<string, string>> | undefined
+  /** Where the route came from: `'file'` for `src/routes/` or `'plugin'` for `api.route()`. */
+  readonly source?: 'file' | 'plugin' | undefined
+  /** Plugin name when `source === 'plugin'`. */
+  readonly plugin?: string | undefined
 }
 
 export interface AppSurface {
@@ -199,8 +238,13 @@ export interface ServerPluginAPI {
   readonly config?: Readonly<Record<string, unknown>> | undefined
   /** Register global (or scoped) middleware that runs before route handlers. */
   use(middleware: Middleware, options?: MiddlewareOptions): void
-  /** Register a custom HTTP route (e.g. GET /sitemap.xml, POST /auth/callback). */
-  route(method: string, path: string, handler: (ctx: RequestContext) => Response | Promise<Response>, options?: PluginRouteOptions): void
+  /** Register a custom HTTP route (e.g. GET /sitemap.xml, POST /auth/callback). Passing `options.schema` validates the input and narrows `ctx.input`. */
+  route<S extends StandardSchemaV1 | undefined = undefined>(
+    method: string,
+    path: string,
+    handler: (ctx: [NoInfer<S>] extends [StandardSchemaV1] ? RouteHandlerContext<InferOutput<NoInfer<S>>> : RequestContext) => Response | Promise<Response>,
+    options?: PluginRouteOptions<S>,
+  ): void
   /** Register a WebSocket upgrade endpoint at `path`: returns a `Response` to refuse or `{ open, message, close, drain }` to accept. */
   ws(path: string, handler: WebSocketUpgradeHandler, options?: PluginWebSocketOptions): void
   /** A limiter counting in this server's store, for limits a route option cannot express (per account, per email): `await hit(key)` returns 0, or the seconds to wait (`hit(key, cost)` counts a batch of `cost` calls together or none), and `peek(key)` answers the same without counting. With a shared `store`, every process counts one window per `name` (default: the plugin's name and the call's order). */

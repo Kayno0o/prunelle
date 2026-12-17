@@ -118,6 +118,7 @@ export interface LayoutProps<Path extends string = string> {
   params: ExtractRouteParams<Path>
   locals: PrunelleLocals
   url: URL
+  cookies: Cookies
 }
 
 /** Props passed to a Prunelle status page (`_401.tsx`, `_403.tsx`, `_404.tsx`, `_429.tsx`, `_503.tsx`). */
@@ -201,6 +202,8 @@ export interface PrunelleApp {
   closeStreams?: () => Promise<void>
   /** @internal The security headers each response of this app carries, which the 503 of a build swap in `prunelle start` repeats. */
   securityHeaders?: Readonly<Record<string, string>> | undefined
+  /** @internal Highest request body cap accepted across global config, actions, file routes, and plugin routes. */
+  serveBodyCap?: number | undefined
   /** Runs plugin shutdown hooks and releases timers/resources (safe to call multiple times). */
   dispose?: () => Promise<void>
 }

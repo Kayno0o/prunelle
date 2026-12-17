@@ -2,6 +2,8 @@
 
 import type { BuildManifest, RouteManifestEntry } from '../build/index'
 import type { Html } from '../jsx-runtime'
+import type { Cookies } from './cookies'
+import type { CorsConfig } from './cors'
 import type { Middleware, RequestContext } from './http'
 import type { PrunelleLocals } from './public'
 import { existsSync } from 'node:fs'
@@ -15,6 +17,10 @@ export interface LoadedPageModule {
   load?: (ctx: RequestContext) => unknown | Promise<unknown>
   clientData?: readonly string[] | ((data: unknown) => unknown) | undefined
   csrf?: boolean | undefined
+  /** Optional file-level maximum request body size in bytes for API method exports in this route. */
+  maxBodySize?: number | undefined
+  /** Optional file-level per-route CORS policy for this route. */
+  cors?: CorsConfig | undefined
   /** The language the page is written in, for its `<html lang>`, when it differs from `lang` in prunelle.config.ts. */
   lang?: string | undefined
   /** `false` renders the page without the `_layout.tsx` files above it; the build already left them out of the route. */
@@ -34,9 +40,9 @@ export interface LoadedPageModule {
 }
 
 export interface LoadedLayoutModule {
-  default: (props: { children: Html, url?: URL, params?: Record<string, string>, locals?: PrunelleLocals }) => Html | string | Promise<Html | string>
+  default: (props: { children: Html, url?: URL, params?: Record<string, string>, locals?: PrunelleLocals, cookies?: Cookies }) => Html | string | Promise<Html | string>
   /** Compiler-emitted synchronous sibling for an `async` default layout with zero `await`s. */
-  __pruSyncDefault?: (props: { children: Html, url?: URL, params?: Record<string, string>, locals?: PrunelleLocals }) => Html | string
+  __pruSyncDefault?: (props: { children: Html, url?: URL, params?: Record<string, string>, locals?: PrunelleLocals, cookies?: Cookies }) => Html | string
 }
 
 export interface LoadedMiddlewareModule {

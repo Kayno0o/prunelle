@@ -108,9 +108,11 @@ When the app has a `tsconfig.json`, `prunelle dev`, `prunelle build` and `prunel
 import { href } from 'prunelle'
 
 <a href={href('/posts/[slug]', { slug: post.slug })}>{post.title}</a>
+<a href={href('/posts/[slug]', { slug: post.slug }, { tab: 'comments' })}>Comments</a>
+<a href={href('/search', { q: 'bun', page: 2, empty: '' })}>Search</a>
 ```
 
-Each param is encoded, an absent `[[lang]]` segment is left out, and a missing required param fails the typecheck. `ctx.redirect()` and an `href` attribute still take any string, since a plugin, a rewrite or `public/` serves paths that have no route file: `prunelle check` reports a literal path nothing serves as `[link/broken]`.
+Each param is encoded, an absent `[[lang]]` segment is left out, and a missing required param fails the typecheck. An optional query object appends `?key=value` pairs (passed as the second argument on routes with no path params, or the third on any route), dropping `null`, `undefined`, and `''` values while keeping `0`, `false`, and repeated array values. `ctx.redirect()` and an `href` attribute still take any string, since a plugin, a rewrite or `public/` serves paths that have no route file: `prunelle check` reports a literal path nothing serves as `[link/broken]`.
 
 ## API routes & `RequestContext`
 
@@ -132,7 +134,42 @@ export async function POST(ctx: RequestContext) {
 }
 ```
 
-Export `schema` (any Standard Schema, as for an action) and the route validates its JSON body (`POST`, `PUT`, `PATCH`, `DELETE`) or its query (`GET`, `HEAD`) before the handler runs. A failure answers `400` with the `{ ok: false, status, error, fieldErrors, issues }` envelope actions use, and the handler reads the parsed value as `ctx.input`, typed `unknown`, so cast it: `const { name } = ctx.input as z.output<typeof schema>`. A body that is not JSON answers `400`, and a route with no `schema` is left alone.
+Export `route()` from `prunelle/server` for per-method typed input validation, response schemas, auth metadata, per-route body limits, and per-route CORS:
+
+```ts
+// src/routes/api/items/[id=integer].ts
+import { route } from 'prunelle/server'
+import { z } from 'zod'
+
+const querySchema = z.object({ fields: z.string().optional() })
+const updateSchema = z.object({ name: z.string().min(1) })
+const itemSchema = z.object({ id: z.string(), name: z.string() })
+
+export const GET = route({
+  schema: querySchema,
+  response: itemSchema,
+  handle(ctx) {
+    // ctx.input is typed as { fields?: string | undefined }
+    return ctx.json({ id: ctx.params.id, name: ctx.input.fields ?? 'default' })
+  },
+})
+
+export const PUT = route({
+  schema: updateSchema,
+  response: { 200: itemSchema },
+  security: 'bearer',
+  maxBodySize: 2 * 1024 * 1024,
+  cors: { origins: ['https://app.example'], methods: ['PUT'], allowHeaders: ['authorization', 'content-type'] },
+  handle(ctx) {
+    // ctx.input is typed as { name: string }
+    return ctx.json({ id: ctx.params.id, name: ctx.input.name })
+  },
+})
+```
+
+`route()` validates `GET`/`HEAD` queries and `POST`/`PUT`/`PATCH`/`DELETE` bodies (JSON, `application/x-www-form-urlencoded`, and `multipart/form-data`), answering `400` with the same `{ ok: false, status: 400, error, fieldErrors, issues }` envelope actions use. `maxBodySize` raises or lowers the body limit for that method alone without relaxing any other route, and `cors` answers matching `OPTIONS` preflights with `204` and decorates responses (including error responses) on that route only. `api.route()` in plugins accepts the exact same `schema`, `response`, `security`, `maxBodySize`, and `cors` options.
+
+Plain verb exports with a shared `export const schema = ...` continue to work for simple routes: it validates a JSON body (`POST`, `PUT`, `PATCH`, `DELETE`) or query (`GET`, `HEAD`) before the handler runs, setting `ctx.input` (typed `unknown`), and refuses non-JSON bodies with `400`.
 
 ```ts
 export const schema = z.object({ name: z.string().min(1) })
@@ -146,6 +183,45 @@ export function POST(ctx: RequestContext) {
 Every `RequestContext` provides: `request`, `url`, `params`, `cookies`, `locals`, `ip`, `requestId`, `region`, `consent`, `input`, `json(data, init?)`, `text(body, init?)`, `redirect(location, status?)`, and `deny(status, message, fieldErrors?)`.
 
 Any HTTP method outside the safe allowlist (`GET`, `HEAD`, `OPTIONS`) verifies `Origin` / `Sec-Fetch-Site` by default, and API routes only dispatch standard `HTTP_METHOD_EXPORTS` (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`). Export `export const csrf = false` in an API route to opt out of origin checks for external webhooks or bearer-token endpoints. `prunelle check` warns on each one (`[security/csrf-off]`), unless the route checks the sender's signature with `verifyWebhook()`. A bearer-token endpoint that verifies its token itself says so with `// prunelle-ignore security/csrf-off` on the line above the export.
+
+### Serving files with HTTP Range (`serveFile`)
+
+`serveFile(request, filePath, options?)` from `prunelle/server` streams a file from disk with `Bun.file()` without buffering it into memory:
+
+```ts
+// src/routes/media/[name].ts
+import type { RouteContext } from 'prunelle/server'
+import { join } from 'node:path'
+import { serveFile } from 'prunelle/server'
+
+export function GET(ctx: RouteContext<'/media/[name]'>) {
+  return serveFile(ctx.request, join('storage/media', ctx.params.name), {
+    headers: { 'cache-control': 'public, max-age=3600' },
+  })
+}
+```
+
+- A `GET` without `Range` answers `200` with `Accept-Ranges: bytes`, `Content-Length`, and an inferred `Content-Type` (override with `options.contentType` or `options.headers`).
+- Bounded (`bytes=0-99`), open-ended (`bytes=100-`), and suffix (`bytes=-50`) ranges answer `206 Partial Content` with `Content-Range`, `Content-Length`, and a sliced `Bun.file()`.
+- Unsatisfiable, multi-range, or malformed `Range` headers answer `416 Range Not Satisfiable` with `Content-Range: bytes */<size>`.
+- `HEAD` answers matching headers with an empty body; a missing path or directory answers `404`.
+
+### Per-request memoization (`perRequest`)
+
+`perRequest(fn)` from `prunelle/server` caches `fn()` for the lifetime of the active HTTP request, so `_layout.tsx`, `load()`, the page, and server helpers share one call:
+
+```ts
+import { currentRequest, perRequest } from 'prunelle/server'
+
+export const getViewer = perRequest(async () => {
+  const sid = currentRequest()?.ctx.cookies.get('sid')
+  return sid ? await loadViewer(sid) : null
+})
+```
+
+- Outside an active request, the wrapper calls `fn()` directly without caching.
+- A synchronous throw or a rejected promise is removed from the request cache so a retry can succeed.
+- Call `getViewer.invalidate()` after a mutation in the same request to force the next call to re-run `fn()`.
 
 ### Webhooks
 
@@ -180,14 +256,15 @@ export async function POST({ request }: RequestContext) {
 
 ## Layouts & Middleware
 
-Layouts receive `{ children, params, locals, url }`:
+Layouts receive `{ children, params, locals, url, cookies }` (`LayoutProps`):
 
 ```tsx
-import type { PrunelleChild } from 'prunelle'
+import type { LayoutProps } from 'prunelle'
 
-export default function Layout({ children, locals }: { children: PrunelleChild, locals: Record<string, unknown> }) {
+export default function Layout({ children, locals, cookies }: LayoutProps) {
+  const theme = cookies.get('theme') ?? 'light'
   return (
-    <div class="shell">
+    <div class="shell" data-theme={theme}>
       <header>{locals.user ? 'Signed in' : 'Guest'}</header>
       <main>{children}</main>
     </div>
@@ -332,7 +409,7 @@ export async function load(ctx: RouteContext<'/category/[name]'>) {
 
 Prunelle stores 200 HTML responses (and their compressed variants) in a bounded in-memory LRU cache (`500` entries / `32 MiB` by default; tune or disable with `routeCache` in `prunelle.config.ts`), serving up to **329,749 req/s** gzip while emitting `Cache-Control: public, s-maxage=..., stale-while-revalidate=...` and `Age`. A route under an app `_middleware.ts` or a plugin middleware scoped to a path (`api.use(mw, { scope: '/admin' })`) sends `Cache-Control: private, no-cache` instead: the middleware may let only some visitors in, so a CDN must not hand its 200 to everyone, while the server cache keeps serving it behind the middleware. Such a route refreshes once stale on the request that passes the middleware, since a background render has no cookie, header or address for the middleware to accept. Every cached response carries a weak `ETag`, so a revisit with a matching `If-None-Match` gets a `304` and no body. The cache key leaves out campaign and click parameters (`utm_*`, `gclid`, `gbraid`, `wbraid`, `dclid`, `fbclid`, `msclkid`, `mc_cid`, `mc_eid`), so a link from a newsletter or an ad reuses the page already rendered; a page that shows one of them has to read it on an uncached route. A plugin middleware scoped to a request kind (`all`, `rendered`, `dynamic`), as sessions, locales and analytics are, only feeds `ctx.locals`, which a cached page cannot read, so it keeps the public header. Once stale, hits on an ungated route keep answering immediately while one deduplicated background render refreshes the entry. Responses setting `Set-Cookie`, partial `<Region>` requests, flash-cookie requests, streamed `<Suspense>` responses, and `prunelle dev` bypass the cache.
 
-To prevent leaking per-visitor state, `prunelle check` and `prunelle build` walk cached routes, ancestor `_layout.tsx` files (including layout `load()`), and imported local modules, failing whenever any of them reads `ctx.cookies`, `ctx.locals`, `ctx.consent`, `ctx.ip`, `Cookie`/`Authorization` headers, `getActionError()`, or `<ConsentGate>`.
+To prevent leaking per-visitor state, `prunelle check` and `prunelle build` walk cached routes, ancestor `_layout.tsx` files (including layout `load()`), and imported local modules, failing whenever any of them reads `ctx.cookies`, `ctx.locals`, `ctx.consent`, `ctx.ip`, `Cookie`/`Authorization` headers, `getActionError()`, `persisted.cookie()`, or `<ConsentGate>`.
 
 The walk also follows `ctx`, `props` and `request` through an alias (`const c = ctx`) and into a helper in the same file or in an imported local module, so `function who(c) { return c.cookies.get('sid') }` called as `who(ctx)` fails the same way. A call it cannot follow, such as `auth.getUser(ctx)`, fails too, because the callee may read anything. Headers count when the key is not a literal (`headers.get(key)`), when the whole set is read (`Object.fromEntries(request.headers)`, `headers.entries()`), or by bracket access (`request.headers['Cookie']`). A helper that reads only `ctx.params` or a literal header such as `accept-language` passes.
 

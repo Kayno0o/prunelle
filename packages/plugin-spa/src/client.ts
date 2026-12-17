@@ -402,7 +402,13 @@ export async function navigate(url: string, push = true, restore?: EntryScroll, 
       return
     }
 
+    let committed = false
     const applySwap = () => {
+      if (controller.signal.aborted) {
+        headPrep.abort()
+        return
+      }
+      committed = true
       if (push)
         saveScroll()
       // Elements that keep their scroll by key keep it into the next page.
@@ -449,6 +455,8 @@ export async function navigate(url: string, push = true, restore?: EntryScroll, 
 
     countView(view, nextParsed)
     await swapInTransition(applySwap)
+    if (!committed && controller.signal.aborted)
+      headPrep.abort()
   }
   catch (err) {
     if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError'))

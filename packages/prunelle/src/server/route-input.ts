@@ -3,10 +3,16 @@
 import type { RequestContext } from './http'
 import type { LoadedPageModule } from './page'
 import type { StandardSchemaV1 } from './standard-schema'
+import { FormFieldConflict, parseFormData } from './action'
 import { isTrackingParam } from './route-cache'
 import { validateSchema } from './standard-schema'
 
 const QUERY_METHODS = new Set(['GET', 'HEAD'])
+
+export interface ValidateRouteInputOptions {
+  /** Also accept `application/x-www-form-urlencoded` and `multipart/form-data` bodies (used by `route()` and `api.route()`). */
+  allowForm?: boolean | undefined
+}
 
 export function isStandardSchema(value: unknown): value is StandardSchemaV1 {
   return typeof value === 'object' && value !== null && typeof (value as { '~standard'?: { validate?: unknown } })['~standard']?.validate === 'function'
@@ -47,27 +53,42 @@ export function withQuerySchema(mod: LoadedPageModule, file: string): LoadedPage
   }
 }
 
-/** Checks `ctx` against the module's `schema` and sets `ctx.input` to the parsed value; answers the 400 when the input is invalid, and nothing when the module declares no schema. The handler's body stays readable: the check reads a clone. */
-export async function validateRouteInput(schema: unknown, ctx: RequestContext): Promise<Response | undefined> {
+/** Checks `ctx` against the route's `schema` and sets `ctx.input` to the parsed value; answers the 400 when the input is invalid, and nothing when the route declares no schema. The handler's body stays readable: the check reads a clone. */
+export async function validateRouteInput(schema: unknown, ctx: RequestContext, options?: ValidateRouteInputOptions): Promise<Response | undefined> {
   if (!isStandardSchema(schema))
     return undefined
   const { request } = ctx
+  const allowForm = options?.allowForm === true
   let raw: unknown
   if (QUERY_METHODS.has(request.method.toUpperCase())) {
     raw = queryObject(ctx.url)
   }
   else {
-    const text = await request.clone().text().catch(() => undefined)
-    if (text === undefined)
-      return invalid('Invalid request body')
-    if (text.trim() !== '') {
-      if (!(request.headers.get('content-type') ?? '').toLowerCase().includes('application/json'))
-        return invalid('Expected a JSON body')
+    const contentType = (request.headers.get('content-type') ?? '').toLowerCase()
+    const isForm = allowForm && (contentType.includes('application/x-www-form-urlencoded') || contentType.includes('multipart/form-data'))
+    if (isForm) {
       try {
-        raw = JSON.parse(text)
+        raw = parseFormData(await request.clone().formData())
       }
-      catch {
+      catch (error) {
+        if (error instanceof FormFieldConflict)
+          return Response.json({ ok: false, status: 400, error: 'Invalid request body', fieldErrors: { [error.field]: 'This field conflicts with another field of the form' } }, { status: 400 })
         return invalid('Invalid request body')
+      }
+    }
+    else {
+      const text = await request.clone().text().catch(() => undefined)
+      if (text === undefined)
+        return invalid('Invalid request body')
+      if (text.trim() !== '') {
+        if (!contentType.includes('application/json'))
+          return invalid(allowForm ? 'Expected a JSON or form body' : 'Expected a JSON body')
+        try {
+          raw = JSON.parse(text)
+        }
+        catch {
+          return invalid('Invalid request body')
+        }
       }
     }
   }

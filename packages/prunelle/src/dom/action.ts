@@ -46,6 +46,7 @@ export interface ActionForm<Input, Output> {
 
 const errMsg = (e: unknown): string => e instanceof Error ? e.message : String(e)
 const fail = (status: number, error: string) => ({ ok: false as const, status, error })
+const clearPrefetch = (): void => (globalThis as { __pruCP?: () => void }).__pruCP?.()
 
 // An optimistic change: `r` makes it, `u` holds the undos of its last run, `d` is set once its action succeeded. The names are short because they ship to the browser.
 interface Change { readonly r: () => void, u: (() => void)[], d?: boolean }
@@ -81,8 +82,13 @@ function settle(change: Change, ok: boolean, keep?: boolean): void {
       later.forEach(undo)
       later.pop()
       for (const again of later.reverse()) {
-        apply(again)
-        changes.push(again)
+        try {
+          apply(again)
+          changes.push(again)
+        }
+        catch (err) {
+          console.error('[prunelle] optimistic replay failed:', err)
+        }
       }
     })
   }
@@ -133,32 +139,45 @@ export function useAction<Input, Output>(
       changes.push(change)
     }
     set(true)
-    if (formEl?.querySelector('[data-pru-err]'))
-      await markFields(formEl)
-    let res: ActionResult<Output>
     try {
-      res = await (action as ClientAction<Input, Output>)(input, progress && (f => progress!.value = f))
-    }
-    catch (err) {
-      res = fail(0, errMsg(err))
-    }
-    if (change)
-      settle(change, res.ok, !options.onSuccess)
-    if (!res.ok) {
-      set(false, res.error, res.fieldErrors)
-      if (formEl && res.fieldErrors)
-        await markFields(formEl, res.fieldErrors)
-      options.onError?.(res)
+      if (formEl?.querySelector('[data-pru-err]'))
+        await markFields(formEl)
+      let res: ActionResult<Output>
+      try {
+        res = await (action as ClientAction<Input, Output>)(input, progress && (f => progress!.value = f))
+      }
+      catch (err) {
+        res = fail(0, errMsg(err))
+      }
+      if (change)
+        settle(change, res.ok, !options.onSuccess)
+      if (!res.ok) {
+        set(false, res.error, res.fieldErrors)
+        if (formEl && res.fieldErrors)
+          await markFields(formEl, res.fieldErrors)
+        options.onError?.(res)
+        return res
+      }
+      clearPrefetch()
+      if (options.reset && formEl)
+        formEl.reset()
+      if (options.onSuccess) {
+        data.value = res.data
+        await options.onSuccess(res.data, formEl)
+        pending.value = false
+      }
+      else {
+        batch(() => {
+          data.value = res.data
+          pending.value = false
+        })
+      }
       return res
     }
-    batch(() => {
-      data.value = res.data
-      pending.value = false
-    })
-    if (options.reset && formEl)
-      formEl.reset()
-    await options.onSuccess?.(res.data, formEl)
-    return res
+    finally {
+      if (pending.peek())
+        pending.value = false
+    }
   }
 
   return {
@@ -249,8 +268,10 @@ export function actionStub<Input = unknown, Output = unknown>(url: string): Clie
     try {
       const b = await res.json() as Record<string, unknown> | null
       if (b && typeof b === 'object') {
-        if (b.ok === true)
+        if (b.ok === true) {
+          clearPrefetch()
           return b as unknown as ActionResult<Output>
+        }
         if (b.ok === false && typeof b.error === 'string')
           return { ...b, status: typeof b.status === 'number' ? b.status : res.status } as ActionResult<Output>
         const m = typeof b.error === 'string' ? b.error : typeof b.message === 'string' ? b.message : ''

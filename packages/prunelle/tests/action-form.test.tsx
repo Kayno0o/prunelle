@@ -779,6 +779,116 @@ describe('a field error is tied to its field (#337)', () => {
       await GlobalRegistrator.unregister()
     }
   })
+
+  it('#600 binds aria-describedby to the innermost matching element instead of an outer wrapper', async () => {
+    GlobalRegistrator.register()
+    try {
+      const save = Object.assign(
+        async () => ({ ok: false, status: 422, error: 'Validation failed', fieldErrors: { title: 'Required', note: 'Too short' } }) as ActionResult<string>,
+        { url: '/_pru/action/save-1', toString: () => '/_pru/action/save-1' },
+      )
+      const formEl = document.createElement('form')
+      formEl.innerHTML = '<div class="before-wrap"><p class="before-inner">Too short</p></div><input name="title"><div class="after-wrap"><span class="after-inner">Required</span></div><input name="note">'
+      document.body.appendChild(formEl)
+      const form = useAction(save)
+      await form.onSubmit({ preventDefault() {}, currentTarget: formEl, submitter: null } as unknown as SubmitEvent & { currentTarget: HTMLFormElement })
+      expect(formEl.querySelector('.after-wrap')!.id).toBe('')
+      expect(formEl.querySelector('.after-inner')!.id).toBe('pru-err-title')
+      expect(formEl.querySelector('input[name="title"]')!.getAttribute('aria-describedby')).toBe('pru-err-title')
+      expect(formEl.querySelector('.before-wrap')!.id).toBe('')
+      expect(formEl.querySelector('.before-inner')!.id).toBe('pru-err-note')
+      expect(formEl.querySelector('input[name="note"]')!.getAttribute('aria-describedby')).toBe('pru-err-note')
+    }
+    finally {
+      await GlobalRegistrator.unregister()
+    }
+  })
+})
+
+describe('useAction async onSuccess, prefetch invalidation, and optimistic replay isolation (#600)', () => {
+  it('keeps pending true until async onSuccess settles and clears pending even when onSuccess rejects', async () => {
+    let releaseSuccess!: () => void
+    const actionOk = Object.assign(async () => ({ ok: true as const, data: 'done' }), { url: '/_pru/action/ok', toString: () => '/_pru/action/ok' })
+    const form = useAction(actionOk, {
+      onSuccess: () => new Promise<void>((r) => { releaseSuccess = r }),
+    })
+
+    const p = form.submit(undefined)
+    await Bun.sleep(5)
+    expect(form.pending.value).toBe(true)
+    expect(await form.submit(undefined)).toBeUndefined()
+    releaseSuccess()
+    await p
+    expect(form.pending.value).toBe(false)
+
+    const throwingForm = useAction(actionOk, {
+      onSuccess: async () => { throw new Error('post-success boom') },
+    })
+    await expect(throwingForm.submit(undefined)).rejects.toThrow('post-success boom')
+    expect(throwingForm.pending.value).toBe(false)
+  })
+
+  it('clears prefetchCache on successful useAction calls and leaves it intact on failed ones', async () => {
+    const { prefetchCache } = await import('../src/dom/prefetch')
+    prefetchCache.clear()
+    prefetchCache.set('http://localhost/items', { html: '<p>stale</p>', url: 'http://localhost/items', ts: Date.now(), region: null, title: null })
+
+    const failAct = Object.assign(async () => ({ ok: false as const, status: 400, error: 'Bad' }), { url: '/_pru/action/fail', toString: () => '/_pru/action/fail' })
+    await useAction(failAct).submit({})
+    expect(prefetchCache.size).toBe(1)
+
+    const okAct = Object.assign(async () => ({ ok: true as const, data: 1 }), { url: '/_pru/action/ok', toString: () => '/_pru/action/ok' })
+    await useAction(okAct).submit({})
+    expect(prefetchCache.size).toBe(0)
+  })
+
+  it('continues replaying remaining queued optimistic changes when one replayed apply throws', async () => {
+    const notes = signal<string[]>([])
+    const resolvers: Array<(res: ActionResult<undefined>) => void> = []
+    const makeAction = () => Object.assign(
+      () => new Promise<ActionResult<undefined>>((r) => { resolvers.push(r) }),
+      { url: '/_pru/action/opt', toString: () => '/_pru/action/opt' },
+    )
+    let bRuns = 0
+    const origErr = console.error
+    const logged: unknown[] = []
+    console.error = (...args: unknown[]) => { logged.push(args) }
+    try {
+      const formA = useAction(makeAction(), { optimistic: () => { notes.value = [...notes.value, 'a'] } })
+      const formB = useAction(makeAction(), {
+        optimistic: () => {
+          bRuns++
+          if (bRuns > 1)
+            throw new Error('replay boom')
+          notes.value = [...notes.value, 'b']
+        },
+      })
+      const formC = useAction(makeAction(), { optimistic: () => { notes.value = [...notes.value, 'c'] } })
+
+      const pA = formA.submit(undefined)
+      const pB = formB.submit(undefined)
+      const pC = formC.submit(undefined)
+      expect(notes.value).toEqual(['a', 'b', 'c'])
+
+      // A fails -> B throws during replay -> C must still be replayed and kept, and A must finish cleanly
+      resolvers[0]!({ ok: false, status: 400, error: 'Refused' })
+      await pA
+      expect(formA.pending.value).toBe(false)
+      expect(notes.value).toEqual(['c'])
+      expect(logged.length).toBeGreaterThan(0)
+
+      // When C fails later, C is still tracked and undone
+      resolvers[2]!({ ok: false, status: 400, error: 'Refused' })
+      await pC
+      expect(notes.value).toEqual([])
+
+      resolvers[1]!({ ok: true, data: undefined })
+      await pB
+    }
+    finally {
+      console.error = origErr
+    }
+  })
 })
 
 describe('an upload answers as fetch would (#347)', () => {

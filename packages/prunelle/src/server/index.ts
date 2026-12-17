@@ -65,9 +65,15 @@ export type { PrunelleLocals } from './public'
 
 export { CONTENT_COLLECTIONS_SERVICE, CONTENT_IMAGE_RESOLVER_SERVICE, createAppContext, defineConfig, definePlugin, getAppContext, I18N_CONFIG_SERVICE, JOBS_SERVICE, loadConfig, registerUserDataService, USER_DATA_SERVICE, pickRuntimeConfig, resolvePlugins, resolveServerConfig, runWithAppContext } from '../plugins/index'
 export type { ActiveI18nConfig, AppRuntimeContext, BuildPluginContext, BuildPluginTarget, CheckPluginContext, ComplianceConfig, ComplianceRule, ConsentConfig, ContentCollectionDescriptor, ContentCollectionEntrySummary, ContentCollectionsService, ContentImageResolver, ContentImageResult, CreateAppContextOptions, DocumentHeadContext, FinalizeBuildContext, JobsEnqueueOptions, JobsQueueOptions, JobsService, PrunelleConfig, PrunellePlugin, MiddlewareOptions, PluginRouteOptions, LogConfig, RequestPhase, RequestRecord, ServerErrorInfo, ServerPluginAPI, ServerRuntimeConfig, UserDataService } from '../plugins/index'
-export { currentRequest } from './request-scope'
+export { currentRequest, perRequest } from './request-scope'
+export type { PerRequestFn } from './request-scope'
+export { serveFile } from './serve-file'
+export type { ServeFileOptions } from './serve-file'
 export { action, getActionError } from './action'
 export type { ActionContext, ActionErrorFlash, ActionOptions, ActionResult, ServerAction } from './action'
+export type { CorsConfig } from './cors'
+export { route } from './route-contract'
+export type { RouteHandler, RouteHandlerContext, RouteOptions, RouteResponseSchema, RouteSecurity, RouteSecurityObject } from './route-contract'
 export { CompressionCache, isCompressibleType, pickEncoding, pickPrecompressedEncoding, toWeakEtag } from './compress'
 export type { CompressionEncoding, PrecompressedEncoding } from './compress'
 export type { RequestConsent } from './consent'
@@ -350,6 +356,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   let fastPrerenderedMap: ReadonlyMap<string, ServedFile>
   let renderCompiledRoute: ReturnType<typeof createCompiledRouteRenderer>
   let dispatchAction: ReturnType<typeof createActionDispatcher>
+  let serveBodyCap = maxRequestBodySize
   try {
     healthHandler = createHealthHandler({ checks: collectHealthChecks(config.healthCheck, pluginHost.healthChecks), securityRecord, withHsts, resolveRequestId, exposeErrors: isDev })
     const routesPrefix = inferRoutesServerPrefix(manifest)
@@ -361,13 +368,15 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
     const fallbacks = createFallbackPages({ manifest, modules, routesPrefix, paramMatchers, lang, alwaysLoadRuntime, navigation: navigation.html, hasFavicon, dev: isDev, document, htmlHeaders, notifyError, finish })
     ;({ renderError, renderDenied } = fallbacks)
     renderNotFound = createNotFoundRenderer({ actions, pluginMiddlewaresFor, ancestorMiddlewaresFor, buildNotFoundResponse: fallbacks.buildNotFoundResponse, renderDenied, renderError, notifyError, finish })
-    ;({ refuseCrossSite, checkBodyLimit, holdToGlobalCap } = createRequestGuards(maxRequestBodySize, finish))
     const compiledTable = compileRouteTable({
       manifest, modules, paramMatchers, lang, alwaysLoadRuntime, navigation: navigation.html, hasFavicon, middlewaresFor, isGatedByPlugin: pluginHost.isGatedByPlugin,
       pluginIntercepts: path => hasPluginRewrites || hasHeadHooks || hasHtmlTransformers || pluginRouter.match(literalPath(path)) !== undefined,
       fast: { trustProxy, httpsSite, consent, htmlHeaders, compressCache, actions, buildNotFoundResponse: fallbacks.buildNotFoundResponse, renderError, renderDenied, notifyError, finish, withHsts, dev: isDev, resolveRequestId },
     })
     ;({ router, fastStaticPages } = compiledTable)
+    // Bun refuses a body past the largest cap any action, file route or plugin route takes; every other route is held to its own or the global cap here.
+    serveBodyCap = Math.max(actions.maxBodySize(maxRequestBodySize), pluginHost.maxBodySize(maxRequestBodySize), compiledTable.maxBodySize)
+    ;({ refuseCrossSite, checkBodyLimit, holdToGlobalCap } = createRequestGuards(maxRequestBodySize, serveBodyCap, finish))
     const collected = files.collectPrerendered(manifest.routes, {
       prerendered, prerenderedFiles, prerenderedEtags,
       // The route's region script is what sends `x-pru-region`, so a page without one never varies on it.
@@ -397,8 +406,6 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
       regionPaths.add(r.path)
   }
 
-  // Bun refuses a body past the largest cap an action takes, so every other route is held to the global cap here.
-  const serveBodyCap = actions.maxBodySize(maxRequestBodySize)
   const handleInternal = createRequestHandler({
     isDev, healthPath, healthHandler, resolveRequestId, finish, withHsts, serverError, assetMap, publicMap, serveFile, pluginHost, pluginMiddlewaresFor,
     actions, dispatchAction, fastPrerenderedMap, fastStaticPages, hasActions, regionPaths, router, trustProxy, httpsSite, consent, trustedOrigins, refuseCrossSite, checkBodyLimit, holdToGlobalCap,
@@ -417,7 +424,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   const handleRequest = withCors === undefined ? handleInternalRequest : async (request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void): Promise<Response> => withCors(request, remoteIp, setIdleTimeout)
   const handle = observe?.(handleRequest) ?? handleRequest
 
-  const runRequest = (req: Request, remoteIp: string | undefined, setIdleTimeout: (seconds: number) => void): Promise<Response> => runWithAppContext(serverAppCtx, () => handleInternal(req, remoteIp, setIdleTimeout, serveBodyCap === maxRequestBodySize))
+  const runRequest = (req: Request, remoteIp: string | undefined, setIdleTimeout: (seconds: number) => void): Promise<Response> => runWithAppContext(serverAppCtx, () => handleInternal(req, remoteIp, setIdleTimeout, true))
   const upgrade = createUpgradeHandler({
     appCtx: serverAppCtx, pluginHost, pluginMiddlewaresFor, actions, resolveRequestId, trustProxy, httpsSite, consent, refuseCrossSite, finish, notifyError, serverError,
   })
@@ -574,6 +581,7 @@ function appFacade(deps: AppFacadeDeps): PrunelleApp {
     inject: deps.inject,
     closeStreams: streams.closeAll,
     securityHeaders: deps.securityRecord,
+    serveBodyCap: deps.maxRequestBodySize,
     dispose: async () => {
       await streams.closeAll()
       await pluginHost.dispose()

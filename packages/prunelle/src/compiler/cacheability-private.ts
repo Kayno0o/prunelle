@@ -537,6 +537,8 @@ export function findModulePrivateHits(
       hits.push(hit)
     }
   }
+  const persistedLocals = new Set<string>()
+  const prunelleNamespaces = new Set<string>()
   for (const imp of analysis.imports) {
     if (imp.source === 'prunelle/server') {
       for (const spec of imp.specifiers) {
@@ -544,6 +546,23 @@ export function findModulePrivateHits(
           push({ what: `${spec.imported}()`, offset: imp.start })
       }
     }
+    else if (imp.source === 'prunelle' || imp.source === 'prunelle/reactivity') {
+      for (const spec of imp.specifiers) {
+        if (spec.imported === 'persisted')
+          persistedLocals.add(spec.local)
+        else if (spec.imported === '*')
+          prunelleNamespaces.add(spec.local)
+      }
+    }
+  }
+  const isPersistedCookieCall = (node: Extract<Node, { type: 'CallExpression' }>): boolean => {
+    const callee = unwrapTsExpr(node.callee)
+    if (callee.type !== 'MemberExpression' || memberPropName(callee) !== 'cookie')
+      return false
+    const obj = unwrapTsExpr(callee.object)
+    if (obj.type === 'Identifier')
+      return persistedLocals.has(obj.name)
+    return obj.type === 'MemberExpression' && memberPropName(obj) === 'persisted' && obj.object.type === 'Identifier' && prunelleNamespaces.has(obj.object.name)
   }
   walk(analysis.program, (node) => {
     if (!isPageOrLayout && node.type === 'JSXAttribute' && node.name.type === 'JSXIdentifier' && EVENT_ATTR.test(node.name.name))
@@ -555,10 +574,14 @@ export function findModulePrivateHits(
       if (tag !== undefined && PRIVATE_TAGS.has(tag))
         push({ what: `<${tag}>`, offset: node.start })
     }
-    else if (!isPageOrLayout && node.type === 'CallExpression') {
-      const headerCall = checkHeaderCall(node)
-      if (headerCall !== undefined)
-        push({ what: headerCall, offset: node.start })
+    else if (node.type === 'CallExpression') {
+      if ((persistedLocals.size > 0 || prunelleNamespaces.size > 0) && isPersistedCookieCall(node))
+        push({ what: 'persisted.cookie()', offset: node.start })
+      if (!isPageOrLayout) {
+        const headerCall = checkHeaderCall(node)
+        if (headerCall !== undefined)
+          push({ what: headerCall, offset: node.start })
+      }
     }
     return undefined
   })

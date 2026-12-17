@@ -8,6 +8,7 @@ import type { ActionRegistry } from './action-registry'
 import type { CompressionCache } from './compress'
 import type { NormalizedConsentConfig } from './consent'
 import type { CookieStore } from './cookies'
+import { CookieStore as CookieJar } from './cookies'
 import type { HtmlHeaders } from './document'
 import type { NotifyError } from './errors'
 import type { PhaseTiming, RequestIdResolver } from './health'
@@ -321,15 +322,15 @@ function asString(value: unknown): string {
   return isRawHtml(value) ? value.__html : ssrChild(value as Html)
 }
 
-function makeLayoutProps(children: Html, request: Request, url: URL | undefined, locals: PrunelleLocals) {
-  if (url !== undefined)
-    return { children, url, params: EMPTY_PARAMS, locals }
-  let parsedUrl: URL | undefined
+function makeLayoutProps(children: Html, request: Request, url: URL | undefined, locals: PrunelleLocals, cookieStore: CookieStore | undefined, trustProxy: TrustProxy, httpsSite: boolean) {
+  let parsedUrl = url
+  let parsedCookies = cookieStore
   return {
     children,
     get url() { return (parsedUrl ??= new URL(request.url)) },
     params: EMPTY_PARAMS,
     locals,
+    get cookies() { return (parsedCookies ??= CookieJar.fromRequest(request, trustProxy, httpsSite)) },
   }
 }
 
@@ -356,6 +357,8 @@ function createLayoutWrapper(
   layouts: readonly LoadedLayoutModule[],
   respondHtml: ReturnType<typeof createFastHtmlResponder>,
   fail: (error: unknown, request: Request, url: URL, reqId: string, cookieStore?: CookieStore, ctx?: RequestContext, remoteIp?: string) => Promise<Response>,
+  trustProxy: TrustProxy,
+  httpsSite: boolean,
 ) {
   const layoutFns = layouts.map(l => l.__pruSyncDefault ?? l.default)
   const layoutChildrenOnly = layoutFns.map(isChildrenOnlyLayout)
@@ -387,7 +390,7 @@ function createLayoutWrapper(
         }
       }
       else {
-        wrapped = singleLayout(makeLayoutProps(childHtml, request, url, locals))
+        wrapped = singleLayout(makeLayoutProps(childHtml, request, url, locals, cookieStore, trustProxy, httpsSite))
       }
       if (wrapped instanceof Promise)
         return finishSingleLayout(wrapped, request, url, rctx, reqId, cookieStore, ctx, timing)
@@ -398,7 +401,7 @@ function createLayoutWrapper(
         let cur: Html | string = inner
         for (let i = layoutFns.length - 1; i >= 0; i--) {
           const childHtml = typeof cur === 'string' ? raw(cur) : cur
-          const props = layoutChildrenOnly[i] ? { children: childHtml } as Parameters<typeof layoutFns[number]>[0] : makeLayoutProps(childHtml, request, url, locals)
+          const props = layoutChildrenOnly[i] ? { children: childHtml } as Parameters<typeof layoutFns[number]>[0] : makeLayoutProps(childHtml, request, url, locals, cookieStore, trustProxy, httpsSite)
           const out = await layoutFns[i]!(props)
           cur = isRawHtml(out) ? out : ssrChild(out)
         }
@@ -490,7 +493,7 @@ export function createFastStaticPageHandler(options: FastStaticPageOptions): Fas
     skipKeepScroll: entry.usesKeepScroll === false,
     hasLoad, htmlHeaders, compressCache, finish, withHsts,
   })
-  const wrapLayouts = createLayoutWrapper(layouts, respondHtml, fail)
+  const wrapLayouts = createLayoutWrapper(layouts, respondHtml, fail, trustProxy, options.httpsSite === true)
 
   const finishAsyncRender = async (rendered: Promise<Html | string>, request: Request, url: URL | undefined, locals: PrunelleLocals, rctx: RenderContext, reqId: string, cookieStore?: CookieStore, ctx?: RequestContext, timing?: PhaseTiming): Promise<Response> => {
     try {

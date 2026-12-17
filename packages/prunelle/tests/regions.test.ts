@@ -568,3 +568,327 @@ describe('core <Region> automatic runtime, lazy island runtime attr, and POST 4x
     }
   })
 })
+
+describe('#572 denied action posted from a region flashes error, marks fields, and survives prefetch/refresh', () => {
+  it('hydrates and consumes the flash on an active region GET, marks fields, and preserves it across prefetch and refresh', async () => {
+    const dir = appWith({
+      'src/actions.ts': `
+        import { action } from 'prunelle/server'
+        const schema = {
+          '~standard': {
+            version: 1 as const,
+            vendor: 'test',
+            validate(raw: unknown) {
+              const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+              return { value: { email: String(o.email ?? '') } }
+            },
+          },
+        }
+        export const save = action(schema, async (input, ctx) => {
+          if (input.email === 'taken@example.com')
+            return ctx.deny(422, 'Email already in use', { email: 'Choose another address' })
+          return 'ok'
+        }, { flashFields: ['email'] })
+      `,
+      'src/routes/index.tsx': `
+        import { Region } from 'prunelle'
+        import { getActionError } from 'prunelle/server'
+        import { save } from '../actions'
+        export default function Home({ locals }: { locals: App.Locals }) {
+          const err = getActionError(locals)
+          return (
+            <main>
+              <Region name="pane">
+                {err && <p id="err" role="alert">{err.error}</p>}
+                <form method="post" action={save} data-pru-target="pane">
+                  <input name="email" value={err?.values?.email ?? ''} />
+                  {err?.fieldErrors?.email && <p class="field-err">{err.fieldErrors.email}</p>}
+                  <button type="submit">Send</button>
+                </form>
+              </Region>
+            </main>
+          )
+        }
+      `,
+    })
+    const app = await testApp({ root: dir })
+    const { save } = await app.import('src/actions.ts') as { save: { url: string } }
+
+    const postRes = await app.fetch(new Request(`http://localhost${save.url}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        'accept': 'text/html',
+        'x-pru-region': 'pane',
+        'origin': 'http://localhost',
+        'referer': 'http://localhost/',
+      },
+      body: 'email=taken%40example.com',
+    }))
+    expect(postRes.status).toBe(303)
+    const setCookie = postRes.headers.getSetCookie().find(c => c.startsWith('__pru_action_err='))
+    expect(setCookie).toBeDefined()
+    const flashCookie = setCookie!.split(';', 1)[0]!
+
+    // 1. A prefetch (purpose: prefetch or sec-purpose: prefetch) must NOT eat or show the error.
+    for (const extra of [{ purpose: 'prefetch' }, { 'sec-purpose': 'prefetch' }, { 'x-pru-refresh': '1' }]) {
+      const passive = await app.get('/', { 'x-pru-region': 'pane', 'cookie': flashCookie, ...extra })
+      expect(passive.status).toBe(200)
+      expect(await passive.text()).not.toContain('Email already in use')
+      expect(passive.headers.getSetCookie().some(c => c.startsWith('__pru_action_err='))).toBe(false)
+    }
+
+    // 2. Active region GET renders the error, marks the field, and deletes the cookie.
+    const regionRes = await app.get('/', { 'x-pru-region': 'pane', 'cookie': flashCookie })
+    expect(regionRes.status).toBe(200)
+    const regionHtml = await regionRes.text()
+    expect(regionHtml).toContain('<p id="err" role="alert">Email already in use</p>')
+    expect(regionHtml).toContain('value="taken@example.com"')
+    expect(regionHtml).toContain('aria-invalid="true"')
+    expect(regionHtml).toContain('aria-describedby="pru-err-email"')
+    expect(regionHtml).toContain('<p class="field-err" id="pru-err-email">Choose another address</p>')
+    expect(regionRes.headers.getSetCookie().some(c => c.startsWith('__pru_action_err=;') || c.includes('Max-Age=0'))).toBe(true)
+
+    // 3. A subsequent full page GET (after cookie deletion) does not show the error again.
+    const afterFull = await (await app.get('/')).text()
+    expect(afterFull).not.toContain('Email already in use')
+    expect(afterFull).not.toContain('aria-invalid')
+  })
+})
+
+describe('region, swap & prefetch edge-case reliability (#600)', () => {
+  it('never triggers native form.submit on 4xx JSON or 5xx region POST, blocks duplicate in-flight POSTs, and clears prefetchCache after POST', async () => {
+    const { GlobalRegistrator } = await import('@happy-dom/global-registrator')
+    GlobalRegistrator.register({ url: 'http://localhost/page', settings: { handleDisabledFileLoadingAsSuccess: true } })
+    const origFetch = globalThis.fetch
+    let nativeSubmits = 0
+    const posts: string[] = []
+    try {
+      document.head.innerHTML = '<title>Page</title>'
+      document.body.innerHTML = `
+        <main>
+          <div data-pru-prefetch>
+            <a id="warm" href="/page?tab=2" data-pru-target="pane">Tab 2</a>
+            <a id="blank" href="/page?tab=3" target="_blank" data-pru-target="pane">Blank</a>
+            <a id="dl" href="/page?tab=4" download data-pru-target="pane">DL</a>
+          </div>
+          <div data-pru-region="pane" id="pane">
+            <form id="f" method="post" action="/save" data-pru-target="pane">
+              <input name="x" value="1" />
+              <button type="submit">Go</button>
+            </form>
+          </div>
+        </main>
+      `
+      const form = document.getElementById('f') as HTMLFormElement
+      form.submit = () => { nativeSubmits++ }
+
+      let mode: '500' | '403json' | 'slow-ok' = '500'
+      let releaseSlow: (() => void) | undefined
+      let tab2Fetches = 0
+      const prefetchedUrls: string[] = []
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        const headers = new Headers(init?.headers)
+        if (headers.get('purpose') === 'prefetch')
+          prefetchedUrls.push(url)
+        if (url.includes('tab=2')) {
+          tab2Fetches++
+          const res = new Response(`<p>tab2 v${tab2Fetches}</p>`, {
+            status: 200,
+            headers: { 'content-type': 'text/html', 'x-pru-region': 'pane' },
+          })
+          Object.defineProperty(res, 'url', { value: url })
+          return res
+        }
+        if (init?.method === 'POST') {
+          posts.push(`${mode}:${url}`)
+          if (mode === '500') {
+            const res = new Response('<h1>Internal Server Error</h1>', { status: 500, headers: { 'content-type': 'text/html' } })
+            Object.defineProperty(res, 'url', { value: url })
+            return res
+          }
+          if (mode === '403json') {
+            const res = Response.json({ ok: false, error: 'Forbidden' }, { status: 403 })
+            Object.defineProperty(res, 'url', { value: url })
+            return res
+          }
+          return await new Promise<Response>((resolve) => {
+            releaseSlow = () => {
+              const res = new Response('<p id="done">saved</p>', {
+                status: 200,
+                headers: { 'content-type': 'text/html', 'x-pru-region': 'pane' },
+              })
+              Object.defineProperty(res, 'url', { value: 'http://localhost/page?saved=1' })
+              Object.defineProperty(res, 'redirected', { value: true })
+              resolve(res)
+            }
+          })
+        }
+        return new Response('<p>other</p>', { status: 200, headers: { 'content-type': 'text/html', 'x-pru-region': 'pane' } })
+      }) as unknown as typeof fetch
+
+      const { initRegions } = await import(`../src/dom/regions.ts?postEdge=${Date.now()}`)
+      const { prefetchCache } = await import('../src/dom/prefetch')
+      prefetchCache.clear()
+      initRegions()
+
+      // 1. onIntent skips target="_blank" and download links, prefetches normal link
+      document.getElementById('blank')!.dispatchEvent(new Event('focusin', { bubbles: true }))
+      document.getElementById('dl')!.dispatchEvent(new Event('focusin', { bubbles: true }))
+      document.getElementById('warm')!.dispatchEvent(new Event('focusin', { bubbles: true }))
+      await Bun.sleep(20)
+      expect(prefetchedUrls).toEqual(['http://localhost/page?tab=2'])
+      expect(tab2Fetches).toBe(1)
+
+      // 2. 500 response from POST must NOT fall back to native form.submit()
+      mode = '500'
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await Bun.sleep(20)
+      expect(nativeSubmits).toBe(0)
+
+      // 3. 403 JSON response from POST must NOT fall back to native form.submit()
+      mode = '403json'
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await Bun.sleep(20)
+      expect(nativeSubmits).toBe(0)
+
+      // Re-warm prefetch cache before testing slow POST double-submit + cache invalidation
+      document.getElementById('warm')!.dispatchEvent(new Event('focusin', { bubbles: true }))
+      await Bun.sleep(20)
+      expect(prefetchCache.size).toBe(1)
+
+      // 4. Duplicate submit while POST is in flight is ignored (only 1 POST sent, no native submit)
+      mode = 'slow-ok'
+      const beforePosts = posts.length
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await Bun.sleep(10)
+      expect(posts.length).toBe(beforePosts + 1)
+      releaseSlow!()
+      await Bun.sleep(20)
+      expect(document.getElementById('done')?.textContent).toBe('saved')
+      expect(nativeSubmits).toBe(0)
+
+      // 5. Prefetch cache was cleared by the POST swap, so clicking #warm fetches fresh HTML (v2/v3)
+      expect(prefetchCache.size).toBe(0)
+      const fetchesBeforeClick = tab2Fetches
+      document.getElementById('warm')!.click()
+      await Bun.sleep(20)
+      expect(tab2Fetches).toBe(fetchesBeforeClick + 1)
+      expect(document.getElementById('pane')?.innerHTML).toBe(`<p>tab2 v${fetchesBeforeClick + 1}</p>`)
+    }
+    finally {
+      globalThis.fetch = origFetch
+      await GlobalRegistrator.unregister()
+    }
+  })
+
+  it('re-checks abort inside startViewTransition, syncs checkboxes/radios and skips hash-only links, escapes newlines in region names, and retargets SVG clicks', async () => {
+    const { GlobalRegistrator } = await import('@happy-dom/global-registrator')
+    GlobalRegistrator.register({ url: 'http://localhost/list', settings: { handleDisabledFileLoadingAsSuccess: true } })
+    const origFetch = globalThis.fetch
+    try {
+      document.head.innerHTML = '<title>List</title><style>@view-transition{navigation:auto}</style>'
+      document.body.innerHTML = `
+        <main>
+          <a id="a1" href="/list?tag=js&sort=desc" data-pru-target="pane">One</a>
+          <a id="a2" href="/list?tag=ts&sort=asc" data-pru-target="pane">Two</a>
+          <a id="hash-sync" href="#sec" data-pru-sync="tag">Jump</a>
+          <input id="cb-js" type="checkbox" name="tag" value="js" data-pru-sync />
+          <input id="cb-ts" type="checkbox" name="tag" value="ts" data-pru-sync />
+          <input id="rad-asc" type="radio" name="sort" value="asc" data-pru-sync />
+          <input id="rad-desc" type="radio" name="sort" value="desc" data-pru-sync />
+          <div data-pru-region="pane" id="pane"><p>init</p></div>
+          <a id="nl-link" href="/list?nl=1" data-pru-target="a&#10;b">NL</a>
+          <div data-pru-region="a&#10;b" id="nl-region"><p>old-nl</p></div>
+          <a id="svg-link" href="#clicked"><svg id="icon-svg"><path id="icon-path" d="M0 0" /></svg></a>
+        </main>
+      `
+
+      const pendingCallbacks: Array<() => void> = []
+      const finishedResolvers: Array<() => void> = []
+      Object.defineProperty(document, 'startViewTransition', {
+        configurable: true,
+        value: (cb: () => void) => {
+          let resolveUpdate!: () => void
+          let resolveFinished!: () => void
+          const updateCallbackDone = new Promise<void>((r) => { resolveUpdate = r })
+          const finished = new Promise<void>((r) => { resolveFinished = r })
+          pendingCallbacks.push(() => { cb(); resolveUpdate() })
+          finishedResolvers.push(resolveFinished)
+          return { updateCallbackDone, ready: Promise.resolve(), finished, skipTransition() { resolveFinished() } }
+        },
+      })
+      Object.defineProperty(window, 'matchMedia', { configurable: true, value: () => ({ matches: false }) })
+
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        if (url.includes('nl=1')) {
+          const res = new Response('<html><body><div data-pru-region="a&#10;b" id="nl-region"><p>new-nl</p></div></body></html>', {
+            status: 200,
+            headers: { 'content-type': 'text/html' },
+          })
+          Object.defineProperty(res, 'url', { value: url })
+          return res
+        }
+        const label = url.includes('tag=js') ? 'ONE' : 'TWO'
+        const res = new Response(`<p id="val">${label}</p>`, {
+          status: 200,
+          headers: { 'content-type': 'text/html', 'x-pru-region': 'pane' },
+        })
+        Object.defineProperty(res, 'url', { value: url })
+        return res
+      }) as unknown as typeof fetch
+
+      const { initRegions } = await import(`../src/dom/regions.ts?vtRace=${Date.now()}`)
+      initRegions()
+
+      // 1. Start swap #1 (enters startViewTransition, callback deferred), then supersede with swap #2
+      document.getElementById('a1')!.click()
+      await Bun.sleep(10)
+      expect(pendingCallbacks.length).toBe(1)
+
+      document.getElementById('a2')!.click()
+      await Bun.sleep(10)
+      expect(pendingCallbacks.length).toBe(2)
+
+      // Run swap #2 first, then stale aborted swap #1's deferred callback: #2 must win!
+      pendingCallbacks[1]!()
+      pendingCallbacks[0]!()
+      await Bun.sleep(10)
+      expect(document.getElementById('val')?.textContent).toBe('TWO')
+      expect(location.search).toBe('?tag=ts&sort=asc')
+
+      // 2. syncParams updated checkboxes & radios via .checked, and left hash-only #sec untouched
+      expect((document.getElementById('cb-ts') as HTMLInputElement).checked).toBe(true)
+      expect((document.getElementById('cb-js') as HTMLInputElement).checked).toBe(false)
+      expect((document.getElementById('rad-asc') as HTMLInputElement).checked).toBe(true)
+      expect((document.getElementById('rad-desc') as HTMLInputElement).checked).toBe(false)
+      expect(document.getElementById('hash-sync')!.getAttribute('href')).toBe('#sec')
+
+      // 3. Newline in region name works in findRegion and contentOf without selector SyntaxError
+      document.getElementById('nl-link')!.click()
+      await Bun.sleep(10)
+      pendingCallbacks.at(-1)!()
+      await Bun.sleep(10)
+      expect(document.getElementById('nl-region')?.innerHTML).toBe('<p>new-nl</p>')
+
+      // 4. retargetClick clicks ancestor <a> when pointer hits an SVG <path> during a View Transition
+      let svgLinkClicks = 0
+      document.getElementById('svg-link')!.addEventListener('click', (e) => {
+        e.preventDefault()
+        svgLinkClicks++
+      })
+      const svgPath = document.getElementById('icon-path')!
+      Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => svgPath })
+      document.documentElement.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1, button: 0, clientX: 10, clientY: 10 }))
+      await Bun.sleep(10)
+      expect(svgLinkClicks).toBe(1)
+    }
+    finally {
+      globalThis.fetch = origFetch
+      await GlobalRegistrator.unregister()
+    }
+  })
+})

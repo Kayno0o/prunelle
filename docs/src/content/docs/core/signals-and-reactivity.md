@@ -70,6 +70,7 @@ export function Editor({ title }: { title: string }) {
 
 - **`linked(() => source, { equals? })`** returns a signal that starts as `source()`, takes your writes, and takes `source()` again when what it reads changes. Your own write wins until then; a prop that changes to the value it already had changes nothing.
 - **`persisted.local(key, initial)`** and **`persisted.session(key, initial)`** return a signal. The server render and the hydration use `initial`, so the markup matches; once the island mounts, the stored value applies. Values are JSON. Text that does not parse, a value of another JSON shape than `initial` (an array for an object, a string for a number), or storage the browser refuses leaves `initial`. Nothing is written until the value first differs from `initial`, and a write the browser refuses is dropped.
+- **`persisted.cookie(name, initial, options?)`** returns an SSR-safe cookie-backed signal. During SSR it reads the active request's cookie (isolated per request even when declared at module top level); in the browser it initializes synchronously from `document.cookie` so hydration matches with no flash. String values are stored raw (`theme=dark`, matching `cookies.get('theme')` in `_layout.tsx`); other types use JSON with the same shape check as `persisted.local`. Writes update `document.cookie` (`Path=/; Max-Age=31536000; SameSite=Lax` by default; `Secure` on HTTPS or `sameSite: 'none'`; options accept `maxAge`, `path`, `domain`, `sameSite`, `secure`, `encode`, and `decode`) and notify other islands reading the same cookie name on the page. Writing `undefined` expires the cookie.
 - **`listen(target, type, handler, options?)`** adds an event listener when the island mounts and removes it when the island is removed. The target is an `EventTarget` or a function returning one, so `() => window` is not read on the server.
 - **`every(ms, fn)`** runs `fn` on an interval from mount until the island is removed.
 
@@ -111,10 +112,11 @@ export function FieldHint({ text }: { text: string }) {
 A context provided on the server does not cross into an island — reading it inside an island throws during SSR. Pass server values into islands as props instead; contexts provided *inside* an island work on both sides.
 </Callout>
 
-## Tree-shakable helpers (`selector`, `store` & `resource`)
+## Tree-shakable helpers (`selector`, `store`, `searchParam` & `resource`)
 
 - **`selector(() => selectedId.value, fn?)`**: Turns O(N) row-highlight checks in large tables into **O(1)** updates. Only the previously selected and newly selected rows re-run. Pass a custom matcher `fn(key, value)` when matching is broader than `Object.is`.
 - **`store(initial)` + `snapshot(s)` + `reconcile(target, next)`**: Deep proxy store for nested objects and arrays. `reconcile(target, next)` structurally diffs a plain payload into a store inside `batch()`, updating only changed keys and leaving unchanged nested signals untouched. Costs 0 bytes if unimported.
+- **`searchParam(key, initial, options?)`** and **`patchSearchParams(patch, options?)`**: Reactive URL query parameters, costing 0 bytes if unimported. `searchParam` reads the active request's `ctx.url.searchParams` during SSR (per-request safe at module top level too) and `location.search` in the browser, parses strings, numbers, and booleans (or custom `{ parse, serialize }`), omits values equal to `initial` from the URL, and stays in sync across islands, `patchSearchParams()`, `popstate`, `pru:navigate`, and `pru:region`. Pass `{ mode: 'push' }` to push history entries instead of replacing them. `patchSearchParams(patch, { mode?, defaults? })` updates multiple query keys at once, removing `null`, `undefined`, `''`, and any key matching `defaults`.
 - **`resource(source, fetcher, { initial? })`**: Async data in an island. See below.
 
 ## Loading data in an island (`resource`)

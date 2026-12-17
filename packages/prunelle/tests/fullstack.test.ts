@@ -975,8 +975,8 @@ describe('zero-JS action deny flash, RGPD filtering, and cookie lifecycle (#3627
       expect(bounceRes.headers.get('location')).toBe('/target')
       expect(bounceRes.headers.getSetCookie().some(c => c.startsWith('__pru_action_err='))).toBe(false)
 
-      // 4. <Region> request to /target does NOT delete __pru_action_err either
-      const regionRes = await app.get('/target', { 'x-pru-region': 'side' })
+      // 4. A background <Region> refresh to /target does NOT delete __pru_action_err either (#572: active region swaps consume it)
+      const regionRes = await app.get('/target', { 'x-pru-region': 'side', 'x-pru-refresh': '1' })
       expect(regionRes.status).toBe(200)
       expect(await regionRes.text()).toBe('<aside>Sidebar</aside>')
       expect(regionRes.headers.getSetCookie().some(c => c.startsWith('__pru_action_err='))).toBe(false)

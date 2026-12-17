@@ -9,6 +9,10 @@ export interface CorsConfig {
   credentials?: boolean | undefined
   /** Response headers the calling script may read beyond the CORS-safelisted ones, e.g. `['x-request-id']`. */
   exposeHeaders?: readonly string[] | undefined
+  /** HTTP methods advertised on `Access-Control-Allow-Methods` during preflight (default: `GET, HEAD, POST, PUT, PATCH, DELETE` for listed origins, or `GET, HEAD` for `'*'`). */
+  methods?: readonly string[] | undefined
+  /** Request headers advertised on `Access-Control-Allow-Headers` during preflight (default: echoes `Access-Control-Request-Headers`). */
+  allowHeaders?: readonly string[] | undefined
 }
 
 /** Answers an allowed origin's preflight before `handler`, and adds the CORS headers to what `handler` answers. */
@@ -19,6 +23,10 @@ export interface Cors {
   trusted: readonly string[]
   /** The wrap of the app's handlers, `seal` adding to the preflight what the server adds to its other answers (security headers, HSTS). */
   wrapWith: (seal: (res: Response, request: Request) => Response) => CorsWrap
+  /** Answers a matching `OPTIONS` preflight with `204` and CORS headers, or `undefined` if not an allowed preflight. */
+  preflight: (request: Request) => Response | undefined
+  /** Decorates a response (including error responses) with this policy's CORS headers and `Vary: Origin`. */
+  apply: (res: Response, request: Request) => Response
 }
 
 const PREFLIGHT_METHODS = 'GET, HEAD, POST, PUT, PATCH, DELETE'
@@ -50,7 +58,13 @@ export function createCors(config: CorsConfig | undefined): Cors | undefined {
   for (const origin of trusted)
     assertOrigin(origin)
   const allowed = new Set(trusted)
-  const exposed = config.exposeHeaders?.join(', ')
+  const exposed = config.exposeHeaders !== undefined && config.exposeHeaders.length > 0 ? config.exposeHeaders.join(', ') : undefined
+  const allowedMethods = config.methods !== undefined && config.methods.length > 0
+    ? config.methods.map(m => m.toUpperCase()).join(', ')
+    : (anyOrigin ? READ_METHODS : PREFLIGHT_METHODS)
+  const configuredAllowHeaders = config.allowHeaders !== undefined && config.allowHeaders.length > 0
+    ? config.allowHeaders.join(', ')
+    : undefined
 
   const allowFor = (origin: string | null): string | undefined => {
     if (anyOrigin)
@@ -61,36 +75,47 @@ export function createCors(config: CorsConfig | undefined): Cors | undefined {
   const decorate = (headers: Headers, allow: string | undefined): void => {
     if (!anyOrigin)
       headers.set('vary', mergeVaryValue(headers.get('vary'), 'Origin'))
-    if (allow === undefined)
+    if (allow === undefined || headers.has('access-control-allow-origin'))
       return
     headers.set('access-control-allow-origin', allow)
     if (config.credentials === true)
       headers.set('access-control-allow-credentials', 'true')
   }
-  const preflight = (request: Request, allow: string): Response => {
-    const headers = new Headers({ 'access-control-allow-methods': anyOrigin ? READ_METHODS : PREFLIGHT_METHODS, 'access-control-max-age': PREFLIGHT_MAX_AGE })
-    const requested = request.headers.get('access-control-request-headers')
-    if (requested !== null)
-      headers.set('access-control-allow-headers', requested)
+  const buildPreflight = (request: Request, allow: string): Response => {
+    const headers = new Headers({ 'access-control-allow-methods': allowedMethods, 'access-control-max-age': PREFLIGHT_MAX_AGE })
+    const allowHeaders = configuredAllowHeaders ?? request.headers.get('access-control-request-headers')
+    if (allowHeaders !== null)
+      headers.set('access-control-allow-headers', allowHeaders)
     decorate(headers, allow)
     return new Response(null, { status: 204, headers })
   }
   // A copy, as a response may come with immutable headers (a fetched or a shared one).
   const withHeaders = (res: Response, allow: string | undefined): Response => {
+    const alreadyDecorated = res.headers.has('access-control-allow-origin')
     const out = new Response(res.body, res)
     decorate(out.headers, allow)
-    if (allow !== undefined && exposed !== undefined)
+    if (!alreadyDecorated && allow !== undefined && exposed !== undefined && !out.headers.has('access-control-expose-headers'))
       out.headers.set('access-control-expose-headers', exposed)
     return out
   }
   const answer = async (pending: Promise<Response>, allow: string | undefined): Promise<Response> => withHeaders(await pending, allow)
+  const preflight = (request: Request): Response | undefined => {
+    if (request.method !== 'OPTIONS' || !request.headers.has('access-control-request-method'))
+      return undefined
+    const allow = allowFor(request.headers.get('origin'))
+    return allow === undefined ? undefined : buildPreflight(request, allow)
+  }
+  const apply = (res: Response, request: Request): Response => withHeaders(res, allowFor(request.headers.get('origin')))
 
   return {
     trusted,
+    preflight,
+    apply,
     wrapWith: seal => handler => (request, ...args) => {
+      const pre = preflight(request)
+      if (pre !== undefined)
+        return seal(pre, request)
       const allow = allowFor(request.headers.get('origin'))
-      if (allow !== undefined && request.method === 'OPTIONS' && request.headers.has('access-control-request-method'))
-        return seal(preflight(request, allow), request)
       const res = handler(request, ...args)
       return res instanceof Response ? withHeaders(res, allow) : answer(res, allow)
     },

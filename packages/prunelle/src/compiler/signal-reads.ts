@@ -52,7 +52,7 @@ export function collectReactiveImportCallees(program: Program): ReactiveImportCa
         const imported = spec.imported.type === 'Identifier' ? spec.imported.name : spec.imported.value
         const local = spec.local.name
         if (isPrunelle) {
-          if (imported === 'signal' || imported === 'computed' || imported === 'resource')
+          if (imported === 'signal' || imported === 'computed' || imported === 'resource' || imported === 'searchParam')
             signalCallees.add(local)
           if (imported === 'resource')
             signalFieldCallees.set(local, RESOURCE_SIGNAL_FIELDS)
@@ -73,6 +73,7 @@ export function collectReactiveImportCallees(program: Program): ReactiveImportCa
           signalCallees.add(`${ns}.signal`)
           signalCallees.add(`${ns}.computed`)
           signalCallees.add(`${ns}.resource`)
+          signalCallees.add(`${ns}.searchParam`)
           signalFieldCallees.set(`${ns}.resource`, RESOURCE_SIGNAL_FIELDS)
           signalFieldCallees.set(`${ns}.useAction`, USE_ACTION_SIGNAL_FIELDS)
           storeCallees.add(`${ns}.store`)

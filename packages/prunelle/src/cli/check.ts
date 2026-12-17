@@ -3,7 +3,7 @@
 import type { IslandIssue, IslandPlan } from '../build/islands'
 import type { ModuleAnalysis } from '../compiler/analyze'
 import type { ComplianceConfig } from '../compiler/compliance'
-import type { CheckPluginContext, CheckRoute, PrunelleConfig, PrunellePlugin } from '../plugins/index'
+import type { AppSurface, CheckPluginContext, CheckRoute, PrunelleConfig, PrunellePlugin } from '../plugins/index'
 import { existsSync, readFileSync } from 'node:fs'
 import type { CompilerWarning } from '../compiler/mistakes'
 import { basename, join, relative, resolve } from 'node:path'
@@ -13,6 +13,7 @@ import { formatIslandValueWarnings } from '../build/island-promote'
 import { formatIslandSchemaWarnings } from '../build/island-validation-weight'
 import { nodeEnvWarning, renderProblems, serverNodeEnvReads } from '../build/render-rules'
 import { analyzeIslands } from '../build/islands'
+import { resolvePrunelleSpecifier } from '../build/resolve'
 import { discoverRouteMatchers, fileToRoutePath, hasRouteHandlerExport, missingPathsProblem, normalizeRoutePattern, pageLayoutFiles, routeExportProblemLocation, routeFileProblem, SPECIAL_ROUTE_FILES } from '../build/routes'
 import { writeRouteTypes } from '../build/route-types'
 import { findUnknownStatusPages } from '../build/status-pages'
@@ -24,7 +25,10 @@ import { collectMistakes, PrunelleMistake, serverOnlyTagError } from '../compile
 import { DIAGNOSTIC_PREFIX_RE, formatDiagnostic, formatLoc } from '../compiler/shared'
 import { createAppContext, loadConfig, resolvePlugins, runWithAppContext } from '../plugins/index'
 import { collectRequirements } from '../plugins/requires'
+import { actionHash } from '../server/action'
 import { normalizeConsentConfig } from '../server/consent'
+import { HTTP_METHOD_EXPORTS } from '../server/route-table'
+import { appSurface } from '../server/surface'
 import { cookieWarnings } from './check-consent'
 import { checkAppForms } from './check-forms'
 import { movedImportWarning, unresolvedImport } from './check-imports'
@@ -195,12 +199,83 @@ function formatIslandIssue(issue: IslandIssue, root: string, sources: Map<string
   }
 }
 
+const PRUNELLE_SPECIFIER_RE = /^prunelle(?:\/|$)/
+
+async function loadSurfaceModule(file: string, sources: Map<string, string>): Promise<Record<string, unknown> | undefined> {
+  const hash = Bun.hash(sourceOf(file, sources)).toString(36)
+  try {
+    return await import(`${file}?pru-surface=${hash}`) as Record<string, unknown>
+  }
+  catch {
+    try {
+      const built = await Bun.build({
+        entrypoints: [file],
+        target: 'bun',
+        plugins: [{
+          name: 'prunelle-surface-resolve',
+          setup(b) {
+            b.onResolve({ filter: PRUNELLE_SPECIFIER_RE }, (args) => {
+              const resolved = resolvePrunelleSpecifier(args.path)
+              return resolved !== undefined ? { path: resolved, external: true } : undefined
+            })
+          },
+        }],
+      })
+      const output = built.outputs[0]
+      if (!built.success || output === undefined)
+        return undefined
+      const js = await output.text()
+      return await import(`data:text/javascript;base64,${Buffer.from(js, 'utf8').toString('base64')}`) as Record<string, unknown>
+    }
+    catch {
+      return undefined
+    }
+  }
+}
+
+async function buildCheckSurface(
+  root: string,
+  assetPrefix: string,
+  routes: readonly CheckRoute[],
+  analyses: ReadonlyMap<string, ModuleAnalysis>,
+  sources: Map<string, string>,
+): Promise<AppSurface> {
+  const actionEntries: { file: string, exportName: string, url: string }[] = []
+  const routeEntries: { path: string, file: string }[] = []
+  const filesToLoad = new Set<string>()
+  for (const [file, analysis] of analyses) {
+    if (isInNodeModules(file) || analysis.exportedActions.length === 0)
+      continue
+    filesToLoad.add(file)
+    const rel = relPosix(root, file)
+    for (const exportName of analysis.exportedActions)
+      actionEntries.push({ file, exportName, url: `${assetPrefix}/action/${exportName}-${actionHash(rel, exportName)}` })
+  }
+  for (const r of routes) {
+    const analysis = analyses.get(r.file)
+    if (analysis === undefined || analysis.exportedNames.includes('default'))
+      continue
+    if (!analysis.exportedNames.some(name => HTTP_METHOD_EXPORTS.has(name)))
+      continue
+    filesToLoad.add(r.file)
+    routeEntries.push({ path: r.path, file: r.file })
+  }
+  const modules: Record<string, unknown> = {}
+  await Promise.all([...filesToLoad].map(async (file) => {
+    const mod = await loadSurfaceModule(file, sources)
+    if (mod !== undefined)
+      modules[file] = mod
+  }))
+  return appSurface({ actions: actionEntries, routes: routeEntries }, modules)
+}
+
 // Each plugin's check(ctx) runs inside a real AppRuntimeContext; what it reports without a place lands on prunelle.config.ts, and a warning whose `[ns/rule]` tag `compliance.ignore` lists is dropped.
-async function runPluginChecks(plugins: readonly PrunellePlugin[], paths: { root: string, routesDir: string, publicDir: string, outDir: string, assetPrefix: string, site: string | undefined, consentCategories: readonly string[], store: string | undefined, ignore: readonly string[], routes: readonly CheckRoute[] }, errors: string[], warnings: string[]): Promise<void> {
-  const { root, routesDir, publicDir, outDir, assetPrefix, site, consentCategories, store, ignore, routes } = paths
+async function runPluginChecks(plugins: readonly PrunellePlugin[], paths: { root: string, routesDir: string, publicDir: string, outDir: string, assetPrefix: string, site: string | undefined, consentCategories: readonly string[], store: string | undefined, ignore: readonly string[], routes: readonly CheckRoute[], analyses: ReadonlyMap<string, ModuleAnalysis>, sources: Map<string, string> }, errors: string[], warnings: string[]): Promise<void> {
+  const { root, routesDir, publicDir, outDir, assetPrefix, site, consentCategories, store, ignore, routes, analyses, sources } = paths
   const appCtx = createAppContext({ root, outDir, publicDir: join(outDir, 'public'), assetPrefix, site, dev: false })
   const placed = (message: string, severity: 'error' | 'warning'): string =>
     DIAGNOSTIC_PREFIX_RE.test(message) ? message : formatDiagnostic('prunelle.config.ts:1:1', message, severity)
+  let surfacePromise: Promise<AppSurface> | undefined
   const pluginCtx: CheckPluginContext = {
     root,
     routesDir,
@@ -215,6 +290,7 @@ async function runPluginChecks(plugins: readonly PrunellePlugin[], paths: { root
     },
     provide: appCtx.provide,
     inject: appCtx.inject,
+    surface: () => (surfacePromise ??= buildCheckSurface(root, assetPrefix, routes, analyses, sources)),
   }
   for (const plugin of plugins) {
     if (plugin.check === undefined)
@@ -481,7 +557,7 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
   errors.push(...checkRegionTargets({ graph, routesDir, pageFiles, locate: (file, offset) => locOf(root, file, sources, offset) }))
 
   // 3f. Plugin check(ctx) hooks
-  await runPluginChecks(plugins, { root, routesDir, publicDir, outDir, assetPrefix, site, consentCategories, store: loadedConfig.store, ignore: compliance?.ignore ?? [], routes: pageFiles.map(file => ({ path: fileToRoutePath(routesDir, file), file, layouts: pageLayoutFiles(routesDir, file, graph.analyses.get(file)) })) }, errors, warnings)
+  await runPluginChecks(plugins, { root, routesDir, publicDir, outDir, assetPrefix, site, consentCategories, store: loadedConfig.store, ignore: compliance?.ignore ?? [], routes: pageFiles.map(file => ({ path: fileToRoutePath(routesDir, file), file, layouts: pageLayoutFiles(routesDir, file, graph.analyses.get(file)) })), analyses, sources }, errors, warnings)
 
   const typecheck = await typecheckInto(root, options.skipTypecheck === true, errors)
 

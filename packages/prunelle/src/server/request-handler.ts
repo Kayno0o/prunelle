@@ -25,6 +25,7 @@ import { allowedPluginMethodsHeader, takesEncoded } from './plugin-host'
 import { hasRegionHeader } from './region'
 import { decodeRequestPath, literalPath } from './request-path'
 import { markUrlDerivedLocals } from './route-cache'
+import { fileRoutePreflightCors, resolveFileMethodContract } from './route-contract'
 import { routeMethodHandler } from './route-table'
 import { fastPathname, methodNotAllowed } from './routing'
 import { hasActionErrorCookie, isRead } from './serve-handlers'
@@ -89,22 +90,45 @@ function matchStaticOrPublic(
   return shadowedByPlugin ? undefined : pub
 }
 
-export function createRequestGuards(maxRequestBodySize: number, finish: Finish) {
+function matchPluginPreflight(pluginMatch: PluginMatch | undefined, request: Request): Response | undefined {
+  if (pluginMatch === undefined || request.method !== 'OPTIONS')
+    return undefined
+  const reqMethod = request.headers.get('access-control-request-method')
+  if (reqMethod === null)
+    return undefined
+  const upper = reqMethod.toUpperCase()
+  const target = pluginMatch.data.get(upper) ?? pluginMatch.data.get('ALL') ?? (upper === 'HEAD' ? pluginMatch.data.get('GET') : undefined)
+  return target?.cors?.preflight(request)
+}
+
+function mergeTrustedOrigins(
+  base: Set<string> | undefined,
+  extra?: readonly string[] | undefined,
+  corsTrusted?: readonly string[] | undefined,
+): Set<string> | undefined {
+  const hasExtra = extra !== undefined && extra.length > 0
+  const hasCors = corsTrusted !== undefined && corsTrusted.length > 0
+  if (!hasExtra && !hasCors)
+    return base
+  return new Set([...(base ?? []), ...(extra ?? []), ...(corsTrusted ?? [])])
+}
+
+export function createRequestGuards(maxRequestBodySize: number, serveBodyCap: number, finish: Finish) {
   const refuseCrossSite = (request: Request, check: OriginRefusal, cookieStore?: CookieStore, requestId?: string): Response => {
     logOriginHint(check.hint)
     return finish(Response.json({ ok: false, status: 403, error: check.reason }, { status: 403 }), request, cookieStore, requestId)
   }
 
-  // `bodyLimited`: Bun already refuses a body past the global cap, so only a lower cap needs checking here.
+  // `bodyLimited`: Bun already refuses a body past `serveBodyCap`, so only a cap lower than `serveBodyCap` needs checking here.
   const checkBodyLimit = async (request: Request, bodyLimited: boolean, cookieStore?: CookieStore, requestId?: string, limit = maxRequestBodySize): Promise<Request | Response> => {
-    if (bodyLimited && limit >= maxRequestBodySize)
+    if (bodyLimited && limit >= serveBodyCap)
       return request
     const bounded = await enforceRequestBodyLimit(request, limit)
     return bounded.ok ? bounded.request : finish(bodyRefusal(request, bounded.aborted), request, cookieStore, requestId)
   }
   // A request no handler checks: held to the global cap as it is read, so one answered without reading its body never pulls it.
   const holdToGlobalCap = (request: Request, bodyLimited: boolean, cookieStore?: CookieStore, requestId?: string): Request | Response => {
-    if (bodyLimited)
+    if (bodyLimited && maxRequestBodySize >= serveBodyCap)
       return request
     return capRequestBody(request, maxRequestBodySize) ?? finish(bodyRefusal(request), request, cookieStore, requestId)
   }
@@ -180,14 +204,15 @@ function createRouteServers(deps: RequestHandlerDeps) {
     requestId: string,
     timing: Timing,
   ): Promise<Response> {
+    const withCors = (res: Response): Response => routeDef.cors === undefined ? res : routeDef.cors.apply(res, ctx.request)
     if (routeDef.csrf) {
       const originCheck = verifyOrigin(request, routeDef.trustedOrigins, routeDef.trustProxy, url)
       if (!originCheck.ok)
-        return refuseCrossSite(request, originCheck, cookieStore, requestId)
+        return withCors(refuseCrossSite(request, originCheck, cookieStore, requestId))
     }
-    const checked = await checkBodyLimit(request, bodyLimited, cookieStore, requestId)
+    const checked = await checkBodyLimit(request, bodyLimited, cookieStore, requestId, routeDef.maxBodySize)
     if (checked instanceof Response)
-      return checked
+      return withCors(checked)
     ctx.request = checked
     ctx.params = pluginMatch.params
     const pluginMws = pluginMiddlewaresFor(effectiveScopedPath, scopedPath)
@@ -197,11 +222,11 @@ function createRouteServers(deps: RequestHandlerDeps) {
         res = stripHeadBody(res)
       else if (isEventStream(res))
         res = streams.track(res, setIdleTimeout)
-      return finish(await maybeCompressResponse(await withPluginHtmlCsp(res, htmlHeaders), ctx.request, compressCache), ctx.request, cookieStore, requestId, formatServerTiming(timing))
+      return withCors(finish(await maybeCompressResponse(await withPluginHtmlCsp(res, htmlHeaders), ctx.request, compressCache), ctx.request, cookieStore, requestId, formatServerTiming(timing)))
     }
     catch (error) {
       notifyError(error, ctx.request, 'plugin', requestId)
-      return renderError(error, cookieStore, ctx.url, ctx.request, ctx)
+      return withCors(await renderError(error, cookieStore, ctx.url, ctx.request, ctx))
     }
   }
 
@@ -259,17 +284,62 @@ function createRouteServers(deps: RequestHandlerDeps) {
     }
   }
 
-  return { servePluginRoute, pluginMethodNotAllowed, serveCompiledRoute }
+  async function serveMatchedFileRoute(
+    request: Request,
+    url: URL,
+    ctx: RequestContext,
+    cookieStore: CookieStore,
+    route: CompiledRoute,
+    method: string,
+    effectiveScopedPath: string,
+    scopedPath: string,
+    staticPath: string | undefined,
+    bodyLimited: boolean,
+    setIdleTimeout: SetIdleTimeout,
+    requestId: string,
+    timing: Timing,
+  ): Promise<Response> {
+    if (method === 'OPTIONS' && routeMethodHandler(route.mod, 'OPTIONS') === undefined) {
+      const reqMethod = request.headers.get('access-control-request-method')
+      const pre = reqMethod === null ? undefined : fileRoutePreflightCors(route.mod, reqMethod, route.cors)?.preflight(request)
+      if (pre !== undefined)
+        return finish(pre, request, cookieStore, requestId)
+    }
+    const contract = resolveFileMethodContract(route.mod, method, route.cors, route.maxBodySize)
+    const withCors = (res: Response): Response => contract.cors === undefined ? res : contract.cors.apply(res, ctx.request)
+    if (contract.csrf) {
+      const origins = mergeTrustedOrigins(deps.trustedOrigins, contract.trustedOrigins, contract.cors?.trusted)
+      const originCheck = verifyOrigin(request, origins, contract.trustProxy ?? deps.trustProxy, url)
+      if (!originCheck.ok)
+        return withCors(refuseCrossSite(request, originCheck, cookieStore, requestId))
+    }
+    if (contract.handler !== undefined) {
+      const checked = await checkBodyLimit(request, bodyLimited, cookieStore, requestId, contract.maxBodySize)
+      if (checked instanceof Response)
+        return withCors(checked)
+      ctx.request = checked
+    }
+    else {
+      const held = deps.holdToGlobalCap(request, bodyLimited, cookieStore, requestId)
+      if (held instanceof Response)
+        return withCors(held)
+      ctx.request = held
+    }
+    noteRoute(request, route.entry.path)
+    return withCors(await serveCompiledRoute(ctx, cookieStore, route, method, effectiveScopedPath, scopedPath, staticPath, setIdleTimeout, requestId, timing))
+  }
+
+  return { servePluginRoute, pluginMethodNotAllowed, serveMatchedFileRoute }
 }
 
 /** The function every request goes through. Everything it needs is read once from `deps`: a request allocates only what its own work needs. */
 export function createRequestHandler(deps: RequestHandlerDeps) {
   const {
     isDev, healthPath, healthHandler, resolveRequestId, finish, withHsts, serverError, assetMap, publicMap, serveFile, pluginHost, actions, dispatchAction,
-    fastPrerenderedMap, fastStaticPages, hasActions, regionPaths, router, trustProxy, httpsSite, consent, trustedOrigins, refuseCrossSite, checkBodyLimit, holdToGlobalCap, notifyError, renderNotFound,
+    fastPrerenderedMap, fastStaticPages, hasActions, regionPaths, router, trustProxy, httpsSite, consent, trustedOrigins, refuseCrossSite, holdToGlobalCap, notifyError, renderNotFound,
   } = deps
   const pluginRouter = pluginHost.router
-  const { servePluginRoute, pluginMethodNotAllowed, serveCompiledRoute } = createRouteServers(deps)
+  const { servePluginRoute, pluginMethodNotAllowed, serveMatchedFileRoute } = createRouteServers(deps)
 
   const matchFastRoute = (
     request: Request,
@@ -370,6 +440,9 @@ export function createRequestHandler(deps: RequestHandlerDeps) {
         noteRoute(request, routeDef.path)
         return await servePluginRoute(request, url, ctx, cookieStore, pluginMatch, routeDef, headFallbackPluginDef !== undefined, effectiveScopedPath, scopedPath, bodyLimited, setIdleTimeout, requestId, timing)
       }
+      const pluginPreflight = matchPluginPreflight(pluginMatch, request)
+      if (pluginPreflight !== undefined)
+        return finish(pluginPreflight, request, cookieStore, requestId)
 
       // Localized/rewritten public/ links (e.g. /fr/logo.png -> /logo.png)
       if (read && effectivePath !== rawPathname && effectiveStaticPath !== undefined) {
@@ -379,46 +452,21 @@ export function createRequestHandler(deps: RequestHandlerDeps) {
       }
 
       const matched = router.match(effective)
-      // Before any middleware: an unmatched path, a 405 and a route without a handler for the method are checked too, unless the route opts out.
-      if (matched?.data.mod.csrf !== false) {
+      if (matched === undefined) {
         const originCheck = verifyOrigin(request, trustedOrigins, trustProxy, url)
         if (!originCheck.ok)
           return refuseCrossSite(request, originCheck, cookieStore, requestId)
-      }
-      // No action targets this request, so a cap an action raised past the global one, or the dev server's wide limit, does not apply to what a middleware reads.
-      const holdBody = (): Response | undefined => {
         const held = holdToGlobalCap(request, bodyLimited, cookieStore, requestId)
         if (held instanceof Response)
           return held
         ctx.request = held
-        return undefined
-      }
-      if (matched === undefined) {
-        const oversized = holdBody()
-        if (oversized !== undefined)
-          return oversized
         if (pluginMatch !== undefined)
           return await pluginMethodNotAllowed(request, ctx, cookieStore, pluginMatch, effectiveScopedPath, scopedPath, requestId, timing)
         return renderNotFound(cookieStore, ctx.url, request, ctx, effective, scopedPath, timing)
       }
 
       ctx.params = matched.params
-      const route = matched.data
-
-      // Body limit for file-based API routes; the origin was checked above.
-      if (routeMethodHandler(route.mod, method) !== undefined) {
-        const checked = await checkBodyLimit(request, bodyLimited, cookieStore, requestId)
-        if (checked instanceof Response)
-          return checked
-        ctx.request = checked
-      }
-      else {
-        const oversized = holdBody()
-        if (oversized !== undefined)
-          return oversized
-      }
-      noteRoute(request, route.entry.path)
-      return await serveCompiledRoute(ctx, cookieStore, route, method, effectiveScopedPath, scopedPath, staticPath, setIdleTimeout, requestId, timing)
+      return await serveMatchedFileRoute(request, url, ctx, cookieStore, matched.data, method, effectiveScopedPath, scopedPath, staticPath, bodyLimited, setIdleTimeout, requestId, timing)
     }
     catch (error) {
       notifyError(error, request, 'route', requestId)

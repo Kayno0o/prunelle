@@ -4,7 +4,8 @@ import type { BuildManifest, StatusPageKind, StatusPageManifestEntry } from '../
 import type { Html } from '../jsx-runtime'
 import type { PrunellePlugin, ServerErrorInfo } from '../plugins/index'
 import type { DocumentOptions } from '../ssr/index'
-import type { CookieStore } from './cookies'
+import type { Cookies } from './cookies'
+import { CookieStore } from './cookies'
 import type { DocumentHooks, HtmlHeaders } from './document'
 import type { DeniedInfo, RequestContext } from './http'
 import type { ParamMatcherMap } from './param-matchers'
@@ -108,7 +109,7 @@ export function createErrorNotifier(onError: ((info: ServerErrorInfo) => void) |
 }
 
 interface LayoutModule {
-  default: (props: { children: Html, url?: URL, params?: Record<string, string>, locals?: object }) => Html | string | Promise<Html | string>
+  default: (props: { children: Html, url?: URL, params?: Record<string, string>, locals?: object, cookies?: Cookies }) => Html | string | Promise<Html | string>
 }
 
 interface StatusPageModule {
@@ -297,6 +298,23 @@ export interface FallbackPagesOptions {
   finish: (res: Response, request: Request, cookieStore?: CookieStore, requestId?: string, serverTiming?: string) => Response
 }
 
+async function wrapStatusLayouts(
+  layouts: readonly LayoutModule[],
+  inner: string,
+  url: URL,
+  params: Record<string, string>,
+  locals: object,
+  ctx: RequestContext | undefined,
+  req: Request | undefined,
+): Promise<string> {
+  let wrapped = inner
+  let jar = ctx?.cookies
+  const cookiesOf = (): Cookies => (jar ??= req !== undefined ? CookieStore.fromRequest(req, false, false) : new CookieStore(null))
+  for (let i = layouts.length - 1; i >= 0; i--)
+    wrapped = ssrChild(await layouts[i]!.default({ children: raw(wrapped), url, params, locals, get cookies() { return cookiesOf() } }) as Html)
+  return wrapped
+}
+
 export function createFallbackPages(options: FallbackPagesOptions) {
   const { manifest, modules, document, htmlHeaders, notifyError, finish } = options
   const routesPrefix = options.routesPrefix ?? (
@@ -332,17 +350,14 @@ export function createFallbackPages(options: FallbackPagesOptions) {
       const rctx = createRenderContext(undefined, undefined, ctx?.consent, req !== undefined ? error => notifyError(error, req, 'route', ctx?.requestId) : undefined)
       const body = await runWithRenderContext(rctx, async () => {
         const inner = ssrChild(await page.render(props) as Html)
-        let wrapped = inner
         try {
-          for (let i = page.layouts.length - 1; i >= 0; i--)
-            wrapped = ssrChild(await page.layouts[i]!.default({ children: raw(wrapped), url: effUrl, params, locals }) as Html)
+          return await wrapStatusLayouts(page.layouts, inner, effUrl, params, locals, ctx, req)
         }
         catch (layoutErr) {
           if (req !== undefined)
             notifyError(layoutErr, req, 'route', ctx?.requestId)
           return inner
         }
-        return wrapped
       })
       const { hasIslands, eagerChunks } = resolveRenderedIslands(rctx, body)
       const docHead = await document.resolveDocumentHead(rctx, manifest.headTags, effUrl, req, ctx, status)

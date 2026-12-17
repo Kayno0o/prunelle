@@ -120,10 +120,11 @@ const DEV_WEBSOCKET: WebSocketHandler<WebSocketHandlers> = {
 function startDevHttpServer(
   options: DevServerOptions,
   configPort: number | undefined,
+  serveBodyCap: number | undefined,
   onFetch: (request: Request, srv: Server<WebSocketHandlers>) => Promise<Response | undefined>,
 ): { server: Server<WebSocketHandlers>, url: string } {
   const hostname = options.hostname ?? '127.0.0.1'
-  const serveOptions = { maxRequestBodySize: DEV_SERVER_MAX_BODY, fetch: onFetch, websocket: DEV_WEBSOCKET }
+  const serveOptions = { maxRequestBodySize: Math.max(DEV_SERVER_MAX_BODY, options.maxRequestBodySize ?? 0, serveBodyCap ?? 0), fetch: onFetch, websocket: DEV_WEBSOCKET }
   const server = options.unix !== undefined
     ? Bun.serve({ ...serveOptions, unix: options.unix })
     : Bun.serve({ ...serveOptions, port: options.port ?? configPort ?? 3000, hostname, idleTimeout: 30 })
@@ -313,6 +314,7 @@ export async function devServer(options: DevServerOptions): Promise<{
   const { server, url } = startDevHttpServer(
     options,
     initialCfg.port,
+    current?.app.serveBodyCap,
     (request, srv) => handleAppFetch(request, srv, { root, unix: options.unix, checkHost, hub, reloadAssets, lastError, app: current?.app, trustedOrigins: activeCfg.trustedOrigins, trustProxy: activeCfg.trustProxy }),
   )
   let stopPromise: Promise<void> | undefined

@@ -9,6 +9,7 @@ import type { ServedFile } from './assets'
 import type { CompressionCache } from './compress'
 import type { NormalizedConsentConfig } from './consent'
 import type { CookieStore } from './cookies'
+import type { Cors } from './cors'
 import type { DocumentHooks, DynamicDocShell, HtmlHeaders } from './document'
 import type { NotifyError } from './errors'
 import type { PhaseTiming, RequestIdResolver } from './health'
@@ -26,6 +27,7 @@ import { raw, renderDocument, ssrChild, ssrIsland } from '../ssr/index'
 import { ACTION_ERROR_COOKIE, getActionError, hydrateActionErrorFlash } from './action'
 import { markFlashedFields } from './field-errors'
 import { compressedHtmlResponse, compressedHtmlStream, markCompressionHandled, mergeVaryValue } from './compress'
+import { createCors } from './cors'
 import { cancelQuietly, markHandled } from './discard'
 import { addedInlineStyleHashes, buildDynamicDocShell, headTagStyleHashes, mergeStyleHashes, renderFromDynamicShell, resolveRenderedIslands, revivePreload } from './document'
 import { endTimer, startTimer } from './health'
@@ -33,7 +35,9 @@ import { isNotFound, makeRequestContext, responseStatusOf, runChain } from './ht
 import { allowedMethodsHeader, hasPublicFavicon, mergedHeadTags, pickPageIslandProps, stripHeadBody } from './page'
 import { BUILTIN_PARAM_MATCHERS } from './param-matchers'
 import { hasRegionHeader, invalidRegionResponse, requestedRegion, respondRegion, withRegionVary } from './region'
+import { currentRequest, runInRequest } from './request-scope'
 import { GATED_ROUTE_CACHE_CONTROL, isCacheableRequest, markUrlDerivedLocals, parseCacheDuration, routeCacheKey, routeCacheKeyFromUrl, serveCachedHit, trackPrivateReads, withCacheControl } from './route-cache'
+import { fileRouteMaxBodySize, resolveFileMethodContract } from './route-contract'
 import { validateRouteInput, withQuerySchema } from './route-input'
 import { Router } from './router'
 import { createFastStaticPageHandler, methodNotAllowed } from './routing'
@@ -69,6 +73,10 @@ export interface CompiledRoute {
   headStyleHashes: string[]
   /** The route's `export const idleTimeout` in whole seconds, as `server.timeout()` takes it. */
   idleTimeout: number | undefined
+  /** File-level `export const cors`, precompiled once at startup. */
+  cors?: Cors | undefined
+  /** File-level `export const maxBodySize`, validated once at startup. */
+  maxBodySize?: number | undefined
 }
 
 function routeIdleTimeout(value: unknown): number | undefined {
@@ -112,12 +120,13 @@ export interface RouteTableOptions {
 
 export type FastCachedHitHandler = (request: Request, requestId?: string) => Response | undefined
 
-export function compileRouteTable(options: RouteTableOptions): { router: Router<CompiledRoute>, fastStaticPages: Map<string, FastHandler>, cacheableStaticRoutes: CompiledRoute[] } {
+export function compileRouteTable(options: RouteTableOptions): { router: Router<CompiledRoute>, fastStaticPages: Map<string, FastHandler>, cacheableStaticRoutes: CompiledRoute[], maxBodySize: number } {
   const { manifest, modules, paramMatchers, lang, alwaysLoadRuntime, navigation, middlewaresFor, isGatedByPlugin, pluginIntercepts, fast } = options
   const hasFavicon = options.hasFavicon ?? hasPublicFavicon(manifest)
   const router = new Router<CompiledRoute>(paramMatchers ?? BUILTIN_PARAM_MATCHERS)
   const fastStaticPages = new Map<string, FastHandler>()
   const cacheableStaticRoutes: CompiledRoute[] = []
+  let maxBodySize = 0
   for (const entry of manifest.routes) {
     const mod = withQuerySchema(modules[entry.file] as LoadedPageModule, entry.file)
     const layouts = entry.layouts.map(l => modules[l] as LoadedLayoutModule)
@@ -126,11 +135,15 @@ export function compileRouteTable(options: RouteTableOptions): { router: Router<
     const dynamic = entry.path.includes(':') || entry.path.includes('*')
     const doc = routeDocument(manifest, entry, mod, lang, alwaysLoadRuntime, navigation, hasFavicon)
     const idleTimeout = routeIdleTimeout(mod.idleTimeout)
+    const fileCors = createCors(mod.cors)
+    const fileMaxBody = fileRouteMaxBodySize(mod, entry.file)
+    if (fileMaxBody !== undefined && fileMaxBody > maxBodySize)
+      maxBodySize = fileMaxBody
 
     // Zero-overhead path for a static route with no middleware, no <Head>/<Suspense>, no route cache, and no intercepting plugin hook
     const ungatedStatic = middlewaresFor(entry.path, hasLoad ? 'dynamic' : 'static').length === 0
       && !pluginIntercepts(entry.path) && !dynamic && dirMiddlewares.length === 0
-      && typeof mod.default === 'function' && mod.GET === undefined && idleTimeout === undefined
+      && typeof mod.default === 'function' && mod.GET === undefined && idleTimeout === undefined && fileCors === undefined
     if (ungatedStatic && !entry.usesRenderContext && entry.cache === undefined)
       fastStaticPages.set(entry.path, createFastStaticPageHandler({ ...fast, entry, mod, layouts, doc, reviveScript: manifest.reviveScript, hasIslands: entry.islandChunks.length > 0, hasLoad }))
 
@@ -139,12 +152,12 @@ export function compileRouteTable(options: RouteTableOptions): { router: Router<
     const gated = dirMiddlewares.length > 0 || isGatedByPlugin(entry.path)
     const routeEntry = entry.cache !== undefined && gated ? { ...entry, cache: { ...entry.cache, cacheControl: GATED_ROUTE_CACHE_CONTROL } } : entry
     const dynamicShell = buildDynamicDocShell(doc, entry.islandChunks, entry.eagerIslandChunks, entry.usesKeepScroll === false)
-    const compiled: CompiledRoute = { entry: routeEntry, mod, layouts, dirMiddlewares, middlewares, gated, dynamic, doc, dynamicShell, headStyleHashes: headTagStyleHashes(doc.headTags), idleTimeout }
+    const compiled: CompiledRoute = { entry: routeEntry, mod, layouts, dirMiddlewares, middlewares, gated, dynamic, doc, dynamicShell, headStyleHashes: headTagStyleHashes(doc.headTags), idleTimeout, cors: fileCors, maxBodySize: typeof mod.maxBodySize === 'number' ? mod.maxBodySize : undefined }
     router.add(entry.path, compiled)
     if (ungatedStatic && entry.cache !== undefined && entry.prerender !== true && typeof mod.HEAD !== 'function')
       cacheableStaticRoutes.push(compiled)
   }
-  return { router, fastStaticPages, cacheableStaticRoutes }
+  return { router, fastStaticPages, cacheableStaticRoutes, maxBodySize }
 }
 
 /** Builds zero-ceremony hit handlers for ungated static cached routes; misses return `undefined` and fall through to the full pipeline. */
@@ -211,10 +224,19 @@ async function renderRouteBody(route: CompiledRoute, data: unknown, pageProps: R
   }
   for (let i = layouts.length - 1; i >= 0; i--) {
     const layoutFn = layouts[i]!.__pruSyncDefault ?? layouts[i]!.default
-    const wrapped = layoutFn({ children: raw(inner), url: ctx.url, params: ctx.params, locals: ctx.locals })
+    // Lazy getter so cached routes whose layouts ignore `cookies` do not trigger `privateTracker.ctx.cookies`.
+    const wrapped = layoutFn({ children: raw(inner), url: ctx.url, params: ctx.params, locals: ctx.locals, get cookies() { return ctx.cookies } })
     inner = ssrChild((wrapped instanceof Promise ? await wrapped : wrapped) as Html)
   }
   return inner
+}
+
+function runTrackedBody(route: CompiledRoute, data: unknown, pageProps: Record<string, unknown>, ctx: RequestContext, privateTracker?: PrivateReadTracker): Promise<string> {
+  const activeCtx = privateTracker?.ctx ?? ctx
+  const prevScope = privateTracker !== undefined ? currentRequest() : undefined
+  if (prevScope === undefined)
+    return renderRouteBody(route, data, pageProps, activeCtx)
+  return runInRequest({ ctx: activeCtx, actions: prevScope.actions, memo: (prevScope.memo ??= new Map()) }, () => renderRouteBody(route, data, pageProps, activeCtx))
 }
 
 export interface CompiledRouteRendererDeps {
@@ -245,6 +267,23 @@ type RenderedPageOutput =
   | { kind: 'stream', response: Response }
   | { kind: 'html', html: string, headers: Record<string, string>, status: number }
 
+async function consumeActionFlash(html: string, ctx: RequestContext, hasFlash: boolean): Promise<string> {
+  if (!hasFlash)
+    return html
+  ctx.cookies.delete(ACTION_ERROR_COOKIE)
+  return markFlashedFields(html, getActionError(ctx.locals))
+}
+
+function isPrefetchOrRefresh(request: Request): boolean {
+  if (request.headers.get('x-pru-refresh') === '1')
+    return true
+  const purpose = (request.headers.get('purpose') ?? '').toLowerCase()
+  if (purpose.includes('prefetch'))
+    return true
+  const secPurpose = (request.headers.get('sec-purpose') ?? '').toLowerCase()
+  return secPurpose.includes('prefetch') || secPurpose.includes('prerender')
+}
+
 async function renderPageDocument(
   deps: CompiledRouteRendererDeps,
   route: CompiledRoute,
@@ -260,11 +299,8 @@ async function renderPageDocument(
   const renderStart = startTimer(timing)
   const status = responseStatusOf(ctx) ?? 200
   const rctx = createRenderContext(undefined, undefined, privateTracker !== undefined ? privateTracker.consent : deps.consent !== undefined ? ctx.consent : undefined, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId))
-  let body = await runWithRenderContext(rctx, () => renderRouteBody(route, data, pageProps, privateTracker?.ctx ?? ctx))
-  if (hasFlash) {
-    ctx.cookies.delete(ACTION_ERROR_COOKIE)
-    body = await markFlashedFields(body, getActionError(ctx.locals))
-  }
+  let body = await runWithRenderContext(rctx, () => runTrackedBody(route, data, pageProps, ctx, privateTracker))
+  body = await consumeActionFlash(body, ctx, hasFlash)
   // A route's `export const lang` names the language it is written in, so a plugin head hook such as i18n's cannot replace it.
   const pageLang = typeof route.mod.lang === 'string' ? route.mod.lang : undefined
   // Plugin hooks get the tracked context too, so a head or transformHtml read of private request data keeps the page out of the cache.
@@ -432,12 +468,35 @@ async function resolvePrerenderedOrApi(
       return deps.buildNotFoundResponse(ctx.url, ctx.request, ctx, entry.file)
   }
   const method = ctx.request.method.toUpperCase()
-  const methodHandler = routeMethodHandler(mod, method)
-  if (methodHandler !== undefined)
-    return await validateRouteInput(mod.schema, ctx) ?? await methodHandler(ctx)
+  const contract = resolveFileMethodContract(mod, method, route.cors, route.maxBodySize)
+  if (contract.handler !== undefined)
+    return await validateRouteInput(contract.schema, ctx, { allowForm: contract.allowForm }) ?? await contract.handler(ctx)
   if (method === 'HEAD' && typeof mod.GET === 'function')
-    return await validateRouteInput(mod.schema, ctx) ?? stripHeadBody(await mod.GET(ctx))
+    return await validateRouteInput(contract.schema, ctx, { allowForm: contract.allowForm }) ?? stripHeadBody(await mod.GET(ctx))
   return undefined
+}
+
+async function renderRegionResponse(
+  deps: CompiledRouteRendererDeps,
+  route: CompiledRoute,
+  ctx: RequestContext,
+  pageProps: Record<string, unknown>,
+  hasFlash: boolean,
+): Promise<Response> {
+  const { entry, mod, doc } = route
+  const regionTransform = hasFlash || deps.hasHtmlTransformers
+    ? async (html: string) => {
+        const marked = await consumeActionFlash(html, ctx, hasFlash)
+        return deps.hasHtmlTransformers ? deps.applyHtmlTransforms(marked, ctx.url, ctx.request, ctx) : marked
+      }
+    : undefined
+  return respondRegion(
+    ctx.request, mod, pageProps, entry.path, deps.htmlHeaders,
+    rctx => deps.resolveDocumentHead(rctx, doc.headTags as readonly string[] | undefined, ctx.url, ctx.request, ctx, responseStatusOf(ctx) ?? 200),
+    deps.streamTimeout, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId),
+    regionTransform,
+    doc.buildId,
+  )
 }
 
 export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
@@ -450,7 +509,7 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
     timing?: PhaseTiming,
     middlewares: readonly Middleware[] = route.middlewares,
   ): Promise<Response> {
-    const { entry, mod, doc } = route
+    const { entry, mod } = route
     if (route.idleTimeout !== undefined)
       setIdleTimeout?.(route.idleTimeout)
     const isRegion = hasRegionHeader(ctx.request)
@@ -464,7 +523,7 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
     if (isRegion && requestedRegion(ctx.request) === undefined)
       return invalidRegionResponse(ctx.request)
 
-    const hasFlash = ctx.request.method === 'GET' && !isRegion && hasActionErrorCookie(ctx.request) && hydrateActionErrorFlash(ctx)
+    const hasFlash = ctx.request.method === 'GET' && !isPrefetchOrRefresh(ctx.request) && hasActionErrorCookie(ctx.request) && hydrateActionErrorFlash(ctx)
     const cacheSpec = deps.routeCache !== undefined && !isRegion && !hasFlash && isCacheableRequest(ctx.request) ? entry.cache : undefined
     const cacheKey = cacheSpec !== undefined ? routeCacheKey(ctx.url) : undefined
     let inflight: PromiseWithResolvers<RouteCacheSingleflightResult | undefined> | undefined
@@ -504,15 +563,8 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
         return loaded.response
       const pageProps: Record<string, unknown> = { params: ctx.params, locals: privateTracker?.locals ?? ctx.locals, url: ctx.url, ...(loaded.data !== undefined ? { data: loaded.data } : {}) }
 
-      if (isRegion) {
-        return respondRegion(
-          ctx.request, mod, pageProps, entry.path, deps.htmlHeaders,
-          rctx => deps.resolveDocumentHead(rctx, doc.headTags as readonly string[] | undefined, ctx.url, ctx.request, ctx, responseStatusOf(ctx) ?? 200),
-          deps.streamTimeout, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId),
-          deps.hasHtmlTransformers ? html => deps.applyHtmlTransforms(html, ctx.url, ctx.request, ctx) : undefined,
-          doc.buildId,
-        )
-      }
+      if (isRegion)
+        return renderRegionResponse(deps, route, ctx, pageProps, hasFlash)
 
       const rendered = await renderPageDocument(deps, route, loaded.data, pageProps, ctx, hasFlash, setIdleTimeout, timing, privateTracker)
       if (rendered.kind === 'stream')

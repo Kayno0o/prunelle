@@ -3,19 +3,25 @@
 import type { BuildManifest } from '../build/index'
 import type { AppRuntimeContext } from '../plugins/context'
 import type { PrunellePlugin, MiddlewareOptions, PluginRouteOptions, PluginWebSocketOptions, ServerPluginAPI, WebSocketUpgradeHandler } from '../plugins/index'
+import type { Cors } from './cors'
 import type { HealthCheckEntry } from './health'
 import type { RequestHook } from './request-log'
 import type { NotifyError } from './errors'
 import type { EmbeddedServerConfig, Middleware, RequestContext } from './http'
+import type { RouteResponseSchema, RouteSecurity } from './route-contract'
+import type { StandardSchemaV1 } from './standard-schema'
 
 import type { TrustProxy } from './security'
 import { DEFAULT_WS_IDLE_TIMEOUT, DEFAULT_WS_MAX_PAYLOAD_LENGTH } from './websocket'
 import { runWithAppContext } from '../plugins/context'
 import { enforceRequirements } from '../plugins/requires'
 import { normalizeConsentConfig, registerConsentRoute } from './consent'
+import { createCors } from './cors'
 import { registerCspReportRoute } from './csp-report'
 import { appSurface } from './surface'
 import { assertRateLimit, createServerRateLimitStore, hitFor, tooManyRequests } from './rate-limit'
+import { assertMaxBodySize, assertResponseSchema, assertStandardSchemaOption, normalizeSecurity } from './route-contract'
+import { validateRouteInput } from './route-input'
 import { openSharedStore, SHARED_STORE } from './shared-store'
 import type { RequestPath } from './request-path'
 import type { RouteMatch } from './router'
@@ -32,6 +38,12 @@ export interface PluginRouteDef {
   encodedSlashes: boolean
   /** The path as the plugin registered it (`/reset/:token`), told to `onRequestEnd` hooks as the route. */
   path: string
+  schema?: StandardSchemaV1 | undefined
+  response?: RouteResponseSchema | undefined
+  security?: readonly RouteSecurity[] | undefined
+  maxBodySize?: number | undefined
+  cors?: Cors | undefined
+  rateLimited: boolean
 }
 
 export interface PluginWebSocketDef {
@@ -177,51 +189,73 @@ function createRouteTables(
   let wsMaxPayloadLength = DEFAULT_WS_MAX_PAYLOAD_LENGTH
   let wsIdleTimeout = DEFAULT_WS_IDLE_TIMEOUT
 
-  const registerRouteFor = (pluginName: string) => (
-    method: string,
-    path: string,
-    handler: (ctx: RequestContext) => Response | Promise<Response>,
-    routeOptions?: PluginRouteOptions,
-  ): void => {
-    const upperMethod = method.toUpperCase()
-    const normPath = path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path
-    const encodedSlashes = routeOptions?.encodedSlashes === true
-    if (encodedSlashes && !normPath.split('/').some(seg => seg.startsWith('*')))
-      throw new Error(`prunelle: plugin "${pluginName}" set encodedSlashes on ${upperMethod} ${normPath}, which has no catch-all: only a \`*name\` segment takes an encoded /, so end the path with one, or drop the option.`)
-    let byMethod = routeEntries.get(normPath)
-    if (byMethod === undefined) {
-      byMethod = new Map()
-      routeEntries.set(normPath, byMethod)
-      router.add(normPath, byMethod, { encodedSlashes })
-    }
-    else {
-      assertRouteFree(pluginName, upperMethod, normPath, byMethod)
-      // The path matches encoded separators once any method takes them; takesEncoded still refuses them to the others.
-      if (encodedSlashes)
+  const registerRouteFor = (pluginName: string): ServerPluginAPI['route'] => {
+    const register = (
+      method: string,
+      path: string,
+      handler: (ctx: RequestContext) => Response | Promise<Response>,
+      routeOptions?: PluginRouteOptions,
+    ): void => {
+      const upperMethod = method.toUpperCase()
+      const normPath = path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path
+      const routeLabel = `${upperMethod} ${normPath} from "${pluginName}"`
+      const encodedSlashes = routeOptions?.encodedSlashes === true
+      if (encodedSlashes && !normPath.split('/').some(seg => seg.startsWith('*')))
+        throw new Error(`prunelle: plugin "${pluginName}" set encodedSlashes on ${upperMethod} ${normPath}, which has no catch-all: only a \`*name\` segment takes an encoded /, so end the path with one, or drop the option.`)
+      const schema = routeOptions?.schema === undefined ? undefined : assertStandardSchemaOption(routeOptions.schema, `${routeLabel} schema`)
+      if (routeOptions?.response !== undefined)
+        assertResponseSchema(routeOptions.response, routeLabel)
+      const security = normalizeSecurity(routeOptions?.security, routeLabel)
+      const maxBodySize = routeOptions?.maxBodySize === undefined ? undefined : assertMaxBodySize(routeOptions.maxBodySize, routeLabel)
+      const compiledCors = createCors(routeOptions?.cors)
+      let byMethod = routeEntries.get(normPath)
+      if (byMethod === undefined) {
+        byMethod = new Map()
+        routeEntries.set(normPath, byMethod)
         router.add(normPath, byMethod, { encodedSlashes })
-    }
-    let routeTrustedOrigins = trustedOrigins
-    if (routeOptions?.trustedOrigins !== undefined && routeOptions.trustedOrigins.length > 0)
-      routeTrustedOrigins = new Set([...(trustedOrigins ?? []), ...routeOptions.trustedOrigins])
-    const limit = routeOptions?.rateLimit
-    let limited = handler
-    if (limit !== undefined) {
-      assertRateLimit(limit, `${upperMethod} ${normPath} from "${pluginName}"`)
-      const limiter = rateLimits.limiter(limit, `route:${upperMethod} ${normPath}`)
-      limited = async (ctx) => {
-        const retryAfter = await hitFor(limiter, limit, ctx)
-        return retryAfter > 0 ? tooManyRequests(retryAfter) : handler(ctx)
       }
+      else {
+        assertRouteFree(pluginName, upperMethod, normPath, byMethod)
+        // The path matches encoded separators once any method takes them; takesEncoded still refuses them to the others.
+        if (encodedSlashes)
+          router.add(normPath, byMethod, { encodedSlashes })
+      }
+      const extraOrigins = [...(routeOptions?.trustedOrigins ?? []), ...(compiledCors?.trusted ?? [])]
+      const routeTrustedOrigins = extraOrigins.length > 0 ? new Set([...(trustedOrigins ?? []), ...extraOrigins]) : trustedOrigins
+      let validated: (ctx: RequestContext) => Response | Promise<Response> = handler
+      if (schema !== undefined) {
+        validated = async (ctx) => {
+          const invalid = await validateRouteInput(schema, ctx, { allowForm: true })
+          return invalid ?? handler(ctx)
+        }
+      }
+      const limit = routeOptions?.rateLimit
+      let limited = validated
+      if (limit !== undefined) {
+        assertRateLimit(limit, routeLabel)
+        const limiter = rateLimits.limiter(limit, `route:${upperMethod} ${normPath}`)
+        limited = async (ctx) => {
+          const retryAfter = await hitFor(limiter, limit, ctx)
+          return retryAfter > 0 ? tooManyRequests(retryAfter) : validated(ctx)
+        }
+      }
+      byMethod.set(upperMethod, {
+        plugin: pluginName,
+        handler: limited,
+        csrf: routeOptions?.csrf ?? true,
+        trustedOrigins: routeTrustedOrigins,
+        trustProxy: routeOptions?.trustProxy ?? trustProxy,
+        encodedSlashes,
+        path: normPath,
+        schema,
+        response: routeOptions?.response,
+        security,
+        maxBodySize,
+        cors: compiledCors,
+        rateLimited: limit !== undefined,
+      })
     }
-    byMethod.set(upperMethod, {
-      plugin: pluginName,
-      handler: limited,
-      csrf: routeOptions?.csrf ?? true,
-      trustedOrigins: routeTrustedOrigins,
-      trustProxy: routeOptions?.trustProxy ?? trustProxy,
-      encodedSlashes,
-      path: normPath,
-    })
+    return register as ServerPluginAPI['route']
   }
 
   const registerWsFor = (pluginName: string) => (
@@ -262,6 +296,17 @@ function createRouteTables(
     wsRouter.add(normPath, def)
   }
 
+  const maxBodySize = (floor: number): number => {
+    let max = floor
+    for (const byMethod of routeEntries.values()) {
+      for (const def of byMethod.values()) {
+        if (def.maxBodySize !== undefined && def.maxBodySize > max)
+          max = def.maxBodySize
+      }
+    }
+    return max
+  }
+
   return {
     router,
     wsRouter,
@@ -269,6 +314,7 @@ function createRouteTables(
     wsEntries,
     registerRouteFor,
     registerWsFor,
+    maxBodySize,
     getWsConfig: () => ({ hasWebSockets: wsEntries.size > 0, wsMaxPayloadLength, wsIdleTimeout }),
   }
 }
@@ -285,7 +331,7 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
   const shutdownHooks: { plugin: string, hook: () => void | Promise<void> }[] = []
   const requestHooks: RequestHook[] = []
   const rewrites: ((pathname: string, ctx: RequestContext) => string | undefined)[] = []
-  const { router, wsRouter, routeEntries, wsEntries, registerRouteFor, registerWsFor, getWsConfig } = createRouteTables(trustedOrigins, trustProxy, rateLimits)
+  const { router, wsRouter, routeEntries, wsEntries, registerRouteFor, registerWsFor, maxBodySize, getWsConfig } = createRouteTables(trustedOrigins, trustProxy, rateLimits)
 
   let disposed = false
   async function dispose(): Promise<void> {
@@ -366,7 +412,7 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
           onRequestEnd(fn) {
             requestHooks.push({ owner: plugin.name, hook: fn })
           },
-          surface: () => appSurface(manifest, config.modules),
+          surface: () => appSurface(manifest, config.modules, routeEntries),
         }
         await runWithAppContext(appCtx, () => plugin.server!(pluginApi))
       }
@@ -388,6 +434,7 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
     router,
     wsRouter,
     ...getWsConfig(),
+    maxBodySize,
     rewrites,
     healthChecks,
     requestHooks,

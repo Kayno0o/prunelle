@@ -175,6 +175,67 @@ beforeAll(async () => {
   `)
   // Pages with no region, and one whose region sits in a component: only the second kind loads the regions client (#3640).
   writeFileSync(join(dir, 'src/routes/plain.tsx'), `export default function Plain() { return <main><h1>Plain</h1><a href="/swap">Swap</a></main> }`)
+  writeFileSync(join(dir, 'src/routes/tall.tsx'), `export default function Tall() { return <main>{Array.from({ length: 80 }, (_, i) => <p id={'line-' + i}>line {i}</p>)}</main> }`)
+  writeFileSync(join(dir, 'src/actions.ts'), `
+    import { action } from 'prunelle/server'
+    const schema = {
+      '~standard': {
+        version: 1 as const,
+        vendor: 'test',
+        validate(raw: unknown) {
+          const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+          return { value: { email: String(o.email ?? '') } }
+        },
+      },
+    }
+    export const checkEmail = action(schema, async (input, ctx) => {
+      if (input.email === 'taken@example.com')
+        return ctx.deny(422, 'Email denied', { email: 'Already taken' })
+      return ctx.redirect('/action-region?ok=1', 303)
+    }, { flashFields: ['email'] })
+  `)
+  writeFileSync(join(dir, 'src/routes/action-region.tsx'), `
+    import { Region } from 'prunelle'
+    import { getActionError } from 'prunelle/server'
+    import { checkEmail } from '../actions'
+    export default function ActionRegion({ locals }: { locals: App.Locals }) {
+      const err = getActionError(locals)
+      return (
+        <main>
+          <Region name="form">
+            {err && <p id="flash-err" role="alert">{err.error}</p>}
+            <form id="act-form" method="post" action={checkEmail} data-pru-target="form">
+              <input id="act-email" name="email" value={err?.values?.email ?? 'taken@example.com'} />
+              {err?.fieldErrors?.email && <p id="field-err">{err.fieldErrors.email}</p>}
+              <button id="act-send" type="submit">Send</button>
+            </form>
+          </Region>
+        </main>
+      )
+    }
+  `)
+  writeFileSync(join(dir, 'src/persist.css'), '#pbox { height: 100px; overflow: auto; } #sframe { height: 120px; width: 300px; }\n')
+  writeFileSync(join(dir, 'src/routes/persist-scroll.tsx'), `
+    import '../persist.css'
+    import { Region } from 'prunelle'
+    import type { RequestContext } from 'prunelle/server'
+    export function load(ctx: RequestContext) {
+      return { tab: ctx.url.searchParams.get('tab') ?? '1' }
+    }
+    const lines = (count: number) => Array.from({ length: count }, (_, i) => <p>row {i}</p>)
+    export default function PersistScroll({ data }: { data: { tab: string } }) {
+      return (
+        <main>
+          <a id="swap-tab" href="/persist-scroll?tab=2" data-pru-target="view">Tab 2</a>
+          <Region name="view" id="view">
+            <p id="tab-state">tab={data.tab}</p>
+            <div id="pbox" data-persist="box">{lines(40)}</div>
+            <iframe id="sframe" title="Tall" src="/tall" data-persist="tall-frame" />
+          </Region>
+        </main>
+      )
+    }
+  `)
   writeFileSync(join(dir, 'src/components/Panel.tsx'), `
     import { Region } from 'prunelle'
     export function Panel() { return <Region name="panel"><p>panel</p></Region> }
@@ -610,6 +671,64 @@ describe('a region swap keeps the [data-persist] elements the user is in (#327)'
     await click(page, 'dup')
     await page.waitFor(() => location.search === '?dup=1' && (window as { __marker?: number }).__marker === undefined)
     expect(page.errors.some(e => e.includes('data-persist="d"'))).toBe(true)
+  }, 30_000)
+
+  it('keeps a persisted iframe and scrollable box scroll position and focus across a region swap (#390)', async () => {
+    const page = await open('/persist-scroll?tab=1')
+    await page.waitFor(() => (document.getElementById('sframe') as HTMLIFrameElement | null)?.contentDocument?.readyState === 'complete')
+    await page.evaluate(`(() => {
+      document.getElementById('pbox').scrollTop = 180
+      const frame = document.getElementById('sframe')
+      frame.contentWindow.scrollTo(0, 320)
+      frame.focus()
+    })()`)
+    expect(await page.evaluate('document.getElementById("pbox").scrollTop')).toBe(180)
+    expect(await page.evaluate('Math.round(document.getElementById("sframe").contentWindow.scrollY)')).toBe(320)
+    expect(await page.evaluate('document.activeElement?.id')).toBe('sframe')
+
+    // Also test without moveBefore (fallback insertBefore resets scroll to 0 unless captured & restored)
+    await page.evaluate('delete Element.prototype.moveBefore')
+    await click(page, 'swap-tab')
+    await page.waitFor(() => document.getElementById('tab-state')?.textContent === 'tab=2')
+    await Bun.sleep(100)
+    expect(await page.evaluate('document.getElementById("pbox").scrollTop')).toBe(180)
+    expect(await page.evaluate('document.activeElement?.id')).toBe('sframe')
+    expect(await marker(page)).toBe(true)
+  }, 30_000)
+
+  it('keeps a persisted iframe scroll offset with moveBefore and View Transitions across a region swap (#390)', async () => {
+    const page = await open('/persist-scroll?tab=1')
+    await page.waitFor(() => (document.getElementById('sframe') as HTMLIFrameElement | null)?.contentDocument?.readyState === 'complete')
+    await page.evaluate(`(() => {
+      const frame = document.getElementById('sframe')
+      frame.contentWindow.scrollTo(0, 320)
+      frame.focus()
+    })()`)
+    expect(await page.evaluate('Math.round(document.getElementById("sframe").contentWindow.scrollY)')).toBe(320)
+
+    await click(page, 'swap-tab')
+    await page.waitFor(() => document.getElementById('tab-state')?.textContent === 'tab=2')
+    await Bun.sleep(150)
+    expect(await page.evaluate('Math.round(document.getElementById("sframe").contentWindow.scrollY)')).toBe(320)
+    expect(await page.evaluate('document.activeElement?.id')).toBe('sframe')
+    expect(await marker(page)).toBe(true)
+  }, 30_000)
+
+  it('flashes a denied server action error inside a swapped region without duplicating history or leaking to a later full load (#572)', async () => {
+    const page = await open('/action-region#top')
+    const histBefore = await page.evaluate<number>('history.length')
+    await page.click('#act-send')
+    await page.waitFor(() => document.getElementById('flash-err')?.textContent === 'Email denied')
+    expect(await marker(page)).toBe(true)
+    expect(await page.evaluate('document.getElementById("field-err")?.textContent')).toBe('Already taken')
+    expect(await page.evaluate('document.getElementById("act-email")?.getAttribute("aria-invalid")')).toBe('true')
+    expect(await page.evaluate('document.getElementById("act-email")?.getAttribute("aria-describedby")')).toBe('field-err')
+    expect(await page.evaluate('history.length')).toBe(histBefore)
+
+    // Full page load after the region swap must NOT show the error again (cookie was deleted).
+    const fresh = await open('/action-region')
+    expect(await fresh.evaluate('document.getElementById("flash-err")')).toBe(null)
+    expect(await fresh.evaluate('document.getElementById("act-email")?.hasAttribute("aria-invalid")')).toBe(false)
   }, 30_000)
 })
 

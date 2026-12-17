@@ -121,7 +121,8 @@ export interface RouteEntries {
 }
 
 const RAW_SPECIFIERS = new Set(['raw', '*'])
-const REQUEST_SCOPE_SPECIFIERS = new Set(['currentRequest', 'action', 'getActionError', 'getLocale', 'ConsentBanner', 'ConsentPreferences', 'CookieTable', '*'])
+const REQUEST_SCOPE_SPECIFIERS = new Set(['currentRequest', 'perRequest', 'persisted', 'searchParam', 'action', 'getActionError', 'getLocale', 'ConsentBanner', 'ConsentPreferences', 'CookieTable', '*'])
+const LAYOUT_FILE_RE = /(?:^|[/\\])_layout\.[cm]?[jt]sx?$/
 
 function isKnownSafeExternal(source: string): boolean {
   return source === 'prunelle' || source.startsWith('prunelle/') || source.startsWith('node:') || source === 'bun' || source.endsWith('.css')
@@ -148,7 +149,9 @@ function createRouteFlagScanner(graph: ModuleGraph): (file: string) => { keepScr
       || analysis.hasJsxSpread
       || analysis.dynamicImports.length > 0
     let requestScope = code.includes('currentRequest')
+      || code.includes('perRequest')
       || code.includes('pru.request')
+      || (LAYOUT_FILE_RE.test(file) && code.includes('cookies'))
       || code.includes('require(')
       || analysis.dynamicImports.length > 0
 

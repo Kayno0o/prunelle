@@ -9,7 +9,7 @@ interface TrustedGlobal { __pruTT?: HtmlPolicy, trustedTypes?: { createPolicy: (
 
 export function trustedHtml(html: string): string {
   const g = globalThis as TrustedGlobal
-  if (g.__pruTT === undefined) {
+  if (!g.__pruTT) {
     const pass: HtmlPolicy = { createHTML: s => s }
     try {
       g.__pruTT = g.trustedTypes?.createPolicy('prunelle', pass) ?? pass
@@ -47,7 +47,7 @@ export function writeScrolls(offsets: Record<string, number>): void {
 }
 
 export function entryScroll(state: unknown): EntryScroll | undefined {
-  const saved = typeof state === 'object' && state !== null ? (state as { __pruScroll?: EntryScroll }).__pruScroll : undefined
+  const saved = (state as { __pruScroll?: EntryScroll } | null)?.__pruScroll
   return typeof saved?.y === 'number' ? saved : undefined
 }
 
@@ -84,30 +84,24 @@ export function trackScroll(): void {
 
 export const ANNOUNCER_ID = '__pru-spa-announcer'
 
-function applySrOnlyStyle(el: HTMLElement): void {
-  const s = el.style
-  s.position = 'absolute'
-  s.width = '1px'
-  s.height = '1px'
-  s.padding = '0'
-  s.margin = '-1px'
-  s.overflow = 'hidden'
-  s.clip = 'rect(0,0,0,0)'
-  s.whiteSpace = 'nowrap'
-  s.border = '0'
-}
-
 // A screen reader speaks a live region's change only once the region is in the page, and only when its text differs:
 // the region is emptied now and filled on the next frame, so a new region, a moved one and a repeated title are all heard.
 export function announce(text: string): void {
   let region = document.getElementById(ANNOUNCER_ID)
-  if (region === null) {
+  if (!region) {
     region = document.createElement('div')
     region.id = ANNOUNCER_ID
     region.setAttribute('role', 'status')
     region.setAttribute('aria-live', 'polite')
     region.setAttribute('aria-atomic', 'true')
-    applySrOnlyStyle(region)
+    const s = region.style
+    s.position = 'absolute'
+    s.width = s.height = '1px'
+    s.padding = s.border = '0'
+    s.margin = '-1px'
+    s.overflow = 'hidden'
+    s.clip = 'rect(0,0,0,0)'
+    s.whiteSpace = 'nowrap'
     document.body.appendChild(region)
   }
   region.textContent = ''
@@ -123,7 +117,7 @@ export function persistedIn(root: ParentNode & Node): { byKey: Map<string, Eleme
   for (const el of root.querySelectorAll(PERSIST)) {
     const outer = el.parentElement?.closest(PERSIST)
     const key = el.getAttribute('data-persist')
-    if (key === null || key === '' || (outer !== null && outer !== undefined && root.contains(outer)))
+    if (!key || (outer && root.contains(outer)))
       continue
     if (byKey.has(key))
       twice ??= key
@@ -133,11 +127,12 @@ export function persistedIn(root: ParentNode & Node): { byKey: Map<string, Eleme
 }
 
 type Movable = ParentNode & { moveBefore?: (node: Node, child: Node | null) => void }
+let onVtEnd: (() => void) | undefined
 
 /**
  * Replaces `container`'s children with `content`, preserving each live `[data-persist]` element in the place of
  * the incoming element with the same key. Uses `Element.moveBefore` when available so focused fields keep focus/caret
- * and iframes/media keep state; falls back to `insertBefore` with focus and selection restoration.
+ * and iframes/media keep state; falls back to `insertBefore` with focus, selection, and scroll restoration.
  */
 export function replaceKeeping(container: HTMLElement, content: DocumentFragment, keep?: ReadonlySet<Node>): void {
   const incoming = persistedIn(content).byKey
@@ -145,10 +140,23 @@ export function replaceKeeping(container: HTMLElement, content: DocumentFragment
   const old = [...container.childNodes]
   // A marker takes each incoming placeholder's place before the content connects, so a placeholder island never runs; `moveBefore` needs the marker's parent connected, so the kept node goes in right after.
   const marks = new Map<Element, Comment>()
+  const scrolls: [Element | Window, number, number][] = []
   for (const [key, el] of live) {
     const slot = incoming.get(key)
-    if (slot === undefined || slot.parentNode === null)
+    if (!slot?.parentNode)
       continue
+    if (el.scrollLeft || el.scrollTop)
+      scrolls.push([el, el.scrollLeft, el.scrollTop])
+    for (const f of el.matches('iframe') ? [el] : el.querySelectorAll('iframe')) {
+      try {
+        const w = (f as HTMLIFrameElement).contentWindow
+        if (w && (w.scrollX || w.scrollY))
+          scrolls.push([w, w.scrollX, w.scrollY])
+      }
+      catch {
+        continue
+      }
+    }
     const mark = document.createComment('')
     slot.replaceWith(mark)
     marks.set(el, mark)
@@ -162,11 +170,11 @@ export function replaceKeeping(container: HTMLElement, content: DocumentFragment
   for (const [el, mark] of marks) {
     const parent = mark.parentNode as Movable
     preserved.add(el)
-    if (typeof parent.moveBefore === 'function') {
+    if (parent.moveBefore) {
       parent.moveBefore(el, mark)
     }
     else {
-      refocus ||= focused !== null && el.contains(focused)
+      refocus ||= !!focused && el.contains(focused)
       parent.insertBefore(el, mark)
     }
     mark.remove()
@@ -177,8 +185,34 @@ export function replaceKeeping(container: HTMLElement, content: DocumentFragment
   }
   if (refocus && focused instanceof HTMLElement && document.activeElement !== focused) {
     focused.focus({ preventScroll: true })
-    if (field !== undefined && selection !== undefined)
-      field.setSelectionRange(...selection)
+    if (selection)
+      field!.setSelectionRange(...selection)
+  }
+  if (scrolls[0]) {
+    const restore = (zero: boolean): void => {
+      for (const [t, x, y] of scrolls) {
+        try {
+          if (t instanceof Element) {
+            if (!zero || (!t.scrollLeft && !t.scrollTop)) {
+              t.scrollLeft = x
+              t.scrollTop = y
+            }
+          }
+          else if (!zero || (!t.scrollX && !t.scrollY)) {
+            t.scrollTo(x, y)
+          }
+        }
+        catch {
+          continue
+        }
+      }
+    }
+    restore(false)
+    const again = () => restore(true)
+    if (running)
+      onVtEnd = again
+    else
+      requestAnimationFrame(again)
   }
 }
 
@@ -203,7 +237,7 @@ const transitionDocs = new WeakSet<Document>()
 // While a view transition runs, Chrome hit-tests every click to <html>: the click skips the transition and goes to what is under the pointer once it ends.
 function retargetClick(event: MouseEvent): void {
   const transition = running
-  if (transition === undefined || event.target !== document.documentElement || event.detail === 0 || event.button !== 0)
+  if (!transition || event.target !== document.documentElement || !event.detail || event.button)
     return
   event.preventDefault()
   event.stopImmediatePropagation()
@@ -216,8 +250,9 @@ function retargetClick(event: MouseEvent): void {
   transition.skipTransition()
   const resend = (): void => {
     const under = document.elementFromPoint(clientX, clientY)
-    if (under instanceof HTMLElement && under !== document.documentElement)
-      under.click()
+    const target = under instanceof HTMLElement ? under : under?.closest<HTMLElement>('a,button,[tabindex]')
+    if (target instanceof HTMLElement && target !== document.documentElement)
+      target.click()
   }
   void transition.finished.then(resend, resend)
 }
@@ -242,11 +277,14 @@ export async function swapInTransition(update: () => void, animate = true): Prom
     transitionDocs.add(document)
     document.addEventListener('click', retargetClick, true)
   }
+  onVtEnd = undefined
   const transition = doc.startViewTransition(update)
   running = transition
   const done = (): void => {
     if (running === transition)
       running = undefined
+    onVtEnd?.()
+    onVtEnd = undefined
   }
   void transition.finished.then(done, done)
   await transition.updateCallbackDone

@@ -189,7 +189,7 @@ export async function devSupervisor(options: DevSupervisorOptions): Promise<{ ur
     port: options.port ?? 3000,
     hostname: options.hostname ?? '127.0.0.1',
     idleTimeout: 30,
-    maxRequestBodySize: DEV_SERVER_MAX_BODY,
+    maxRequestBodySize: Math.max(DEV_SERVER_MAX_BODY, options.maxRequestBodySize ?? 0),
     async fetch(request, srv) {
       const refused = checkHost(request)
       if (refused !== undefined)

@@ -5,6 +5,7 @@ import type { Cookies } from './cookies'
 import type { RequestContext } from './http'
 import type { PrunelleLocals } from './public'
 import type { RateLimit, RateLimiter } from './rate-limit'
+import type { RouteSecurity } from './route-contract'
 import type { TrustProxy } from './security'
 import type { InferInput, InferOutput, StandardSchemaIssue, StandardSchemaV1, ValidationFailure, ValidationResult } from './standard-schema'
 import { ACTION_ERROR_COOKIE, ACTION_ERROR_MAX_AGE, buildActionErrorFlash, flashAllowlist } from './action-flash'
@@ -13,6 +14,7 @@ import { extractFormSchema } from './form-schema'
 import { isExternalRedirect, wantsJson } from './http'
 import { assertRateLimit, hitFor, tooManyRequests } from './rate-limit'
 import { currentRequest } from './request-scope'
+import { assertMaxBodySize, assertStandardSchemaOption, normalizeSecurity } from './route-contract'
 import { isTrustedOrigin } from './security'
 import { validateSchema } from './standard-schema'
 
@@ -51,6 +53,10 @@ export interface ActionOptions {
   protect?: ActionProtectOptions | undefined
   /** The largest body, in bytes, this action accepts, above or below the global `maxRequestBodySize`; a body past it gets a 413 before it is read whole. It never changes what any other route accepts. */
   maxBodySize?: number | undefined
+  /** Standard Schema describing the action's return value (`data` inside `{ ok: true, data }`), for `api.surface()` and `@prunellejs/openapi`. */
+  response?: StandardSchemaV1 | undefined
+  /** Auth/security requirement metadata for `api.surface()` and `@prunellejs/openapi`. */
+  security?: RouteSecurity | readonly RouteSecurity[] | undefined
 }
 
 export interface ActionErrorFlash {
@@ -87,6 +93,8 @@ export interface ServerAction<Input, Output> {
   readonly rateLimit: RateLimit<ActionContext> | undefined
   readonly protect: ActionProtectOptions | undefined
   readonly maxBodySize: number | undefined
+  readonly response: StandardSchemaV1 | undefined
+  readonly security: readonly RouteSecurity[] | undefined
   readonly handler: (input: never, ctx: ActionContext) => Output | Response | Promise<Output | Response>
   toString(): string
 }
@@ -115,8 +123,10 @@ export function action(
   const options = hasSchema ? maybeOpts : (maybeHandlerOrOpts as ActionOptions | undefined)
   if (options?.protect !== undefined)
     assertActionProtect(options.protect)
-  if (options?.maxBodySize !== undefined && !(Number.isSafeInteger(options.maxBodySize) && options.maxBodySize > 0))
-    throw new Error(`prunelle: an action's maxBodySize must be a positive whole number of bytes, got ${String(options.maxBodySize)}: pass for example 10 * 1024 * 1024.`)
+  if (options?.maxBodySize !== undefined)
+    assertMaxBodySize(options.maxBodySize, 'an action\'s')
+  const responseSchema = options?.response === undefined ? undefined : assertStandardSchemaOption(options.response, 'an action\'s response')
+  const security = normalizeSecurity(options?.security, 'an action\'s')
   const effectiveRateLimit = options?.protect?.rateLimit ?? options?.rateLimit
   if (effectiveRateLimit !== undefined && options?.protect?.rateLimit === undefined)
     assertRateLimit(effectiveRateLimit, 'an action')
@@ -137,6 +147,8 @@ export function action(
     rateLimit: { value: effectiveRateLimit, enumerable: false },
     protect: { value: options?.protect, enumerable: false },
     maxBodySize: { value: options?.maxBodySize, enumerable: false },
+    response: { value: responseSchema, enumerable: false },
+    security: { value: security, enumerable: false },
     handler: { value: handler, enumerable: false },
     url: { value: '', writable: true, enumerable: true },
     toString: {
@@ -162,7 +174,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** A form field whose name both holds a value and nests dotted fields (`a` and `a.b`): the body has no shape that keeps both. */
-class FormFieldConflict extends Error {
+export class FormFieldConflict extends Error {
   constructor(readonly field: string) {
     super(`form field "${field}" conflicts with another field`)
   }

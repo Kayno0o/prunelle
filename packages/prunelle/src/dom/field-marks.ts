@@ -13,7 +13,8 @@ export function markFields(form: HTMLFormElement, errors: Record<string, string>
     const message = Object.hasOwn(errors, field.name) && errors[field.name]
     if (!message || field.hasAttribute('aria-invalid'))
       continue
-    const shows = (el: Element) => el.textContent!.trim() === message
+    const matches = (el: Element) => el.textContent!.trim() === message
+    const shows = (el: Element) => matches(el) && ![...el.children].some(matches)
     const shown = all.find(el => shows(el) && field.compareDocumentPosition(el) & 4) ?? all.findLast(shows)
     const before = field.getAttribute('aria-describedby') || ''
     field.setAttribute('data-pru-err', before)

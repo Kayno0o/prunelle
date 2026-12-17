@@ -9,7 +9,7 @@
 
 import type { PrefetchEntry } from './prefetch'
 import type { EntryScroll } from './swap'
-import { countView, fetchKeyOf, getCachedHtml, getDocId, HTML_ACCEPT, inflightPrefetch, isSameDocRegionState, listenIntent, prefetch, prefetchCache } from './prefetch'
+import { clearPrefetchCache, countView, fetchKeyOf, getCachedHtml, getDocId, HTML_ACCEPT, inflightPrefetch, isSameDocRegionState, listenIntent, prefetch, prefetchCache, readEntry } from './prefetch'
 import { announce, entryScroll, persistedIn, readScrolls, replaceKeeping, restoreScroll, saveScroll, swapInTransition, syncElementAttrs, trackScroll, trustedHtml, writeScrolls } from './swap'
 
 const BUSY_DELAY = 150
@@ -42,7 +42,7 @@ interface Swap {
   fresh?: boolean
   /** A form posted to `url`: the swap shows the page its redirect lands on, or swaps 4xx validation HTML in place. */
   post?: { form: HTMLFormElement, body: FormData }
-  /** Where the post's redirect ended, once it redirected. */
+  /** Where the post's redirect ended, or `''` once a non-redirected response arrived (so 4xx/5xx never triggers a second native submit). */
   landed?: string
   /** The scroll a back or forward entry had, put back after the swap. */
   restore?: EntryScroll
@@ -52,15 +52,15 @@ interface Swap {
   from?: string
 }
 
-function stateOf(state: unknown): RegionState | undefined {
-  return typeof state === 'object' && state !== null && typeof (state as RegionState).__pruIdx === 'number' ? state as RegionState : undefined
-}
+const stateOf = (state: unknown): RegionState | undefined =>
+  typeof (state as RegionState | null)?.__pruIdx === 'number' ? state as RegionState : undefined
 
-const controllers = new Map<string, AbortController>()
-let idx = stateOf(typeof history === 'undefined' ? undefined : history.state)?.__pruIdx ?? 0
-let lastRegion = stateOf(typeof history === 'undefined' ? undefined : history.state)?.__pruRegion
+const locPath = (u: { pathname: string, search: string } = location): string => u.pathname + u.search
+const controllers = new Map<string, AbortController & { p?: boolean }>()
+let idx = 0
+let lastRegion: string | undefined
 // The page and query the document shows: an entry that differs from it only in its hash needs no fetch.
-let shown = typeof location === 'undefined' ? '' : location.pathname + location.search
+let shown = ''
 // The pages Load more added to the document since its last swap, beside the one it shows: their #hash links scroll too.
 const appended = new Set<string>()
 let burstOpen = false
@@ -68,8 +68,21 @@ let burstTimer: ReturnType<typeof setTimeout> | undefined
 let liveTimer: ReturnType<typeof setTimeout> | undefined
 const loadedRuntimes = new Set<string>()
 
+function syncDocState(): void {
+  const s = stateOf(typeof history === 'undefined' ? undefined : history.state)
+  idx = s?.__pruIdx ?? 0
+  lastRegion = s?.__pruRegion
+  shown = typeof location === 'undefined' ? '' : locPath()
+  appended.clear()
+  burstOpen = false
+}
+
+syncDocState()
+
+const regionSelector = (name: string): string => `[data-pru-region="${CSS.escape(name)}"]`
+
 function findRegion(name: string): HTMLElement | null {
-  return document.querySelector<HTMLElement>(`[data-pru-region="${name.replace(/["\\]/g, '\\$&')}"]`)
+  return document.querySelector<HTMLElement>(regionSelector(name))
 }
 
 // A region's path from the outermost one around it: `results/sets` for `sets` inside `results`. The server renders through the outer ones.
@@ -107,9 +120,11 @@ async function load(swap: Swap, region: string, signal: AbortSignal): Promise<Pr
     prefetchCache.delete(key)
     return ready
   }
-  const res = await fetch(fetchKeyOf(url), { headers: { 'x-pru-region': region, 'accept': HTML_ACCEPT }, signal, ...(post === undefined ? {} : { method: 'POST', body: post.body }) })
-  if (post !== undefined && res.redirected)
-    swap.landed = res.url
+  const res = await fetch(fetchKeyOf(url), { headers: { 'x-pru-region': region, 'accept': HTML_ACCEPT, ...(swap.fresh ? { 'x-pru-refresh': '1' } : {}) }, signal, ...(post && { method: 'POST', body: post.body }) })
+  if (post !== undefined) {
+    swap.landed = res.redirected ? res.url : ''
+    clearPrefetchCache()
+  }
   const isHtml = (res.headers.get('content-type') ?? '').includes('text/html')
   const isValidationHtml = post !== undefined && !res.ok && res.status >= 400 && res.status < 500 && isHtml
   if ((!res.ok && !isValidationHtml) || !isHtml) {
@@ -118,7 +133,7 @@ async function load(swap: Swap, region: string, signal: AbortSignal): Promise<Pr
   }
   if (isValidationHtml && !res.redirected)
     swap.history = 'none'
-  return { html: await res.text(), url: res.url || fetchKeyOf(url), ts: Date.now(), region: res.headers.get('x-pru-region'), title: res.headers.get('x-pru-title'), icon: res.headers.get('x-pru-icon'), attrs: res.headers.get('x-pru-attrs'), build: res.headers.get('x-pru-build'), view: res.headers.get('x-pru-view') }
+  return readEntry(res, fetchKeyOf(url))
 }
 
 // A page and an answer that both name their build and name different ones: the tab was opened before a deploy.
@@ -145,7 +160,7 @@ function contentOf(entry: PrefetchEntry, path: string): Found | undefined {
     return { content: template.content, title: entry.title === null ? undefined : unescape.value, icon: entry.icon ?? undefined, attrs: tag.content.firstElementChild ?? undefined, build: entry.build }
   }
   const page = new DOMParser().parseFromString(trustedHtml(entry.html), 'text/html')
-  const found = page.querySelector(`[data-pru-region="${leaf.replace(/["\\]/g, '\\$&')}"]`)
+  const found = page.querySelector(regionSelector(leaf))
   if (found === null)
     return undefined
   template.innerHTML = trustedHtml(found.innerHTML)
@@ -165,22 +180,20 @@ function record(url: URL, name: string, mode: 'push' | 'replace' | 'burst'): voi
   else {
     burstOpen = false
   }
-  const next = `${url.pathname}${url.search}${url.hash}`
-  if (next === `${location.pathname}${location.search}${location.hash}`)
+  const next = `${locPath(url)}${url.hash}`
+  if (next === `${locPath()}${location.hash}`)
     push = false
-  const prev = (typeof history.state === 'object' && history.state !== null ? history.state : {}) as Record<string, unknown>
-  const docId = getDocId()
+  const base = { ...(typeof history.state === 'object' && history.state !== null ? history.state : {}), __pruDoc: getDocId(), __pruIdx: idx }
   if (push) {
     // The entry left behind is stamped first, so back and forward can tell it from a page of another document.
-    history.replaceState({ ...prev, __pruDoc: docId, __pruIdx: idx }, '')
-    idx++
-    history.pushState({ __pruDoc: docId, __pruIdx: idx, __pruRegion: around }, '', next)
+    history.replaceState(base, '')
+    history.pushState({ __pruDoc: base.__pruDoc, __pruIdx: ++idx, __pruRegion: around }, '', next)
   }
   else {
-    history.replaceState({ ...prev, __pruDoc: docId, __pruIdx: idx, __pruRegion: around }, '', next)
+    history.replaceState({ ...base, __pruRegion: around }, '', next)
   }
   lastRegion = around
-  shown = url.pathname + url.search
+  shown = locPath(url)
 }
 
 function focusNode(el: Element | null | undefined): void {
@@ -196,6 +209,9 @@ function syncParams(): void {
   const params = new URL(location.href).searchParams
   for (const el of document.querySelectorAll<HTMLElement>('[data-pru-sync]')) {
     if (el instanceof HTMLAnchorElement) {
+      const raw = el.getAttribute('href')
+      if (!raw || raw[0] === '#')
+        continue
       const url = new URL(el.href, location.href)
       if (url.origin !== location.origin)
         continue
@@ -207,15 +223,19 @@ function syncParams(): void {
       el.setAttribute('href', `${url.pathname}${url.search}${url.hash}`)
     }
     else if ((el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) && el !== document.activeElement) {
-      el.value = params.get(el.name) ?? ''
+      if (el.type === 'checkbox' || el.type === 'radio')
+        (el as HTMLInputElement).checked = params.getAll(el.name).includes(el.value)
+      else
+        el.value = params.get(el.name) ?? ''
     }
   }
 }
 
 // The links that point at the page the swap landed on say so; the ones that did and no longer do stop.
 function syncCurrent(): void {
+  const cur = locPath()
   for (const link of document.querySelectorAll<HTMLAnchorElement>('a[href]')) {
-    if (link.origin === location.origin && link.hash === '' && link.pathname + link.search === location.pathname + location.search)
+    if (link.origin === location.origin && link.hash === '' && locPath(link) === cur)
       link.setAttribute('aria-current', 'page')
     else if (link.getAttribute('aria-current') === 'page')
       link.removeAttribute('aria-current')
@@ -223,22 +243,23 @@ function syncCurrent(): void {
 }
 
 function elementOfHash(hash: string): HTMLElement | null {
-  const raw = hash.slice(1)
-  let id: string
+  let id = hash.slice(1)
   try {
-    id = decodeURIComponent(raw)
+    id = decodeURIComponent(id)
   }
   catch {
-    id = raw
+    return id ? document.getElementById(id) : null
   }
-  return id === '' ? null : document.getElementById(id)
+  return id ? document.getElementById(id) : null
 }
 
-async function apply(region: HTMLElement, found: Found, swap: Swap, finalUrl: URL): Promise<void> {
+async function apply(region: HTMLElement, found: Found, swap: Swap, finalUrl: URL, signal: AbortSignal): Promise<void> {
   const { content, title, icon, attrs } = found
   // A typing burst and an append stay put: a transition freezes the page, and the field being typed in with it.
   const animate = !swap.append && swap.history !== 'burst' && swap.fresh !== true
   await swapInTransition(() => {
+    if (signal.aborted || !region.isConnected)
+      return
     if (swap.append)
       appended.add(shown)
     else
@@ -278,7 +299,7 @@ async function apply(region: HTMLElement, found: Found, swap: Swap, finalUrl: UR
       restoreScroll(swap.restore)
     else if (!swap.append && swap.history !== 'none')
       elementOfHash(finalUrl.hash)?.scrollIntoView()
-    if (swap.focus === true)
+    if (swap.focus && !document.activeElement?.closest?.('[data-persist]'))
       focusNode(swap.append ? first : region)
     const label = region.getAttribute('aria-label')
     if (label !== null)
@@ -292,8 +313,12 @@ async function swapRegion(swap: Swap): Promise<boolean> {
   const name = swap.region
   if (findRegion(name) === null)
     return false
+  if (swap.post && controllers.get(name)?.p)
+    return true
   controllers.get(name)?.abort()
-  const controller = new AbortController()
+  const controller: AbortController & { p?: boolean } = new AbortController()
+  if (swap.post)
+    controller.p = true
   controllers.set(name, controller)
   const path = pathOf(findRegion(name)!)
   const busy = setTimeout(() => findRegion(name)?.setAttribute('aria-busy', 'true'), BUSY_DELAY)
@@ -314,6 +339,8 @@ async function swapRegion(swap: Swap): Promise<boolean> {
       return false
     if (swap.url.hash && !finalUrl.hash)
       finalUrl.hash = swap.url.hash
+    else if (swap.post && !finalUrl.hash && locPath(finalUrl) === locPath())
+      finalUrl.hash = location.hash
     const twice = swap.append === true ? undefined : persistedIn(content.content).twice
     if (twice !== undefined) {
       console.error(`prunelle: data-persist="${twice}" is on two elements of the region "${name}" that ${finalUrl.pathname}${finalUrl.search} answers: give each its own key. The page loads whole instead.`)
@@ -322,7 +349,7 @@ async function swapRegion(swap: Swap): Promise<boolean> {
     // A swap that keeps the path (a filter, a tab, a form result) is not a page view.
     if (finalUrl.pathname !== (swap.from ?? shown).split('?')[0])
       countView(entry.view, finalUrl)
-    await apply(region, content, swap, finalUrl)
+    await apply(region, content, swap, finalUrl, controller.signal)
     return true
   }
   catch (err) {
@@ -337,7 +364,7 @@ async function swapRegion(swap: Swap): Promise<boolean> {
   }
 }
 
-// A swap a link, a form or history asked for: what cannot be swapped loads the whole page. A form already posted and redirected loads the page its redirect reached, never posts twice; one whose post never got a redirect posts the plain way.
+// A swap a link, a form or history asked for: what cannot be swapped loads the whole page. A form already posted and redirected loads the page its redirect reached, never posts twice; one whose post never got a response posts the plain way.
 async function navigate(swap: Swap): Promise<void> {
   if (await swapRegion(swap))
     return
@@ -345,7 +372,7 @@ async function navigate(swap: Swap): Promise<void> {
     location.assign(swap.url.href)
   else if (swap.landed)
     location.assign(swap.landed)
-  else
+  else if (swap.landed === undefined)
     swap.post.form.submit()
 }
 
@@ -360,20 +387,15 @@ export async function refreshRegion(name: string): Promise<void> {
     throw new Error(`prunelle: region "${name}" could not be redrawn from ${location.href}: render a <Region name="${name}"> on this page, and check the server answers it.`)
 }
 
-function formMethod(form: HTMLFormElement, submitter?: HTMLElement | null): string {
-  const rawMethod = (submitter !== null && submitter !== undefined ? safeGetAttribute(submitter, 'formmethod') : null)
-    ?? safeGetAttribute(form, 'method')
-    ?? 'get'
-  return rawMethod.toLowerCase()
-}
+// Read raw attributes via Element.prototype.getAttribute so <input name="action"> cannot DOM-clobber form.action.
+const formAttr = (form: HTMLFormElement, name: string, submitter?: HTMLElement | null): string | null =>
+  (submitter ? safeGetAttribute(submitter, `form${name}`) : null) ?? safeGetAttribute(form, name)
 
-function formAction(form: HTMLFormElement, submitter?: HTMLElement | null): URL {
-  // Read raw attributes via Element.prototype.getAttribute so <input name="action"> cannot DOM-clobber form.action.
-  const rawAction = (submitter !== null && submitter !== undefined ? safeGetAttribute(submitter, 'formaction') : null)
-    ?? safeGetAttribute(form, 'action')
-    ?? ''
-  return new URL(rawAction, location.href)
-}
+const formMethod = (form: HTMLFormElement, submitter?: HTMLElement | null): string =>
+  (formAttr(form, 'method', submitter) ?? 'get').toLowerCase()
+
+const formAction = (form: HTMLFormElement, submitter?: HTMLElement | null): URL =>
+  new URL(formAttr(form, 'action', submitter) ?? '', location.href)
 
 /** The live form on the page that an element is, or belongs to by `form="<id>"` or as a descendant. */
 function liveForm(el: Element | null): HTMLFormElement | null {
@@ -402,7 +424,8 @@ function missingRegion(name: string, element: string): boolean {
 }
 
 function linkOf(event: Event): HTMLAnchorElement | null {
-  return (event.target as Element | null)?.closest?.<HTMLAnchorElement>('a[href][data-pru-target]') ?? null
+  const link = (event.target as Element | null)?.closest?.<HTMLAnchorElement>('a[href][data-pru-target]') ?? null
+  return link === null || link.target !== '' || link.hasAttribute('download') ? null : link
 }
 
 const initializedDocs = new WeakSet<Document>()
@@ -412,18 +435,13 @@ export function initRegions(): void {
   if (typeof document === 'undefined' || initializedDocs.has(document))
     return
   initializedDocs.add(document)
-  const initialState = stateOf(typeof history === 'undefined' ? undefined : history.state)
-  idx = initialState?.__pruIdx ?? 0
-  lastRegion = initialState?.__pruRegion
-  shown = typeof location === 'undefined' ? '' : location.pathname + location.search
-  appended.clear()
-  burstOpen = false
+  syncDocState()
 
   document.addEventListener('click', (event) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
       return
     const link = linkOf(event)
-    if (link === null || link.target !== '' || link.hasAttribute('download'))
+    if (link === null)
       return
     const url = new URL(link.href, location.href)
     const name = link.getAttribute('data-pru-target')!
@@ -432,7 +450,7 @@ export function initRegions(): void {
       return
     event.preventDefault()
     // A hash already on the page is a scroll when the document holds the page the link names, with the address keeping its page.
-    const page = url.pathname + url.search
+    const page = locPath(url)
     if (!append && (page === shown || appended.has(page)) && elementOfHash(url.hash) !== null) {
       location.hash = url.hash
       return
@@ -477,7 +495,7 @@ export function initRegions(): void {
     if (link === null || link.hasAttribute('data-no-prefetch') || link.closest('[data-pru-prefetch]') === null)
       return
     const url = new URL(link.href, location.href)
-    if (url.origin === location.origin && `${url.pathname}${url.search}` !== `${location.pathname}${location.search}`) {
+    if (url.origin === location.origin && locPath(url) !== locPath()) {
       const region = findRegion(link.getAttribute('data-pru-target')!)
       if (region !== null)
         void prefetch(url.href, pathOf(region))
@@ -486,21 +504,15 @@ export function initRegions(): void {
   listenIntent(onIntent)
 
   // Keep region state aligned when spa() swaps to another document (including popstate back to a document with prior region entries).
-  window.addEventListener('pru:navigate', () => {
-    shown = location.pathname + location.search
-    appended.clear()
-    const st = stateOf(history.state)
-    idx = st?.__pruIdx ?? 0
-    lastRegion = st?.__pruRegion
-    burstOpen = false
-  })
+  window.addEventListener('pru:navigate', syncDocState)
   window.addEventListener('popstate', (event) => {
     if (!isSameDocRegionState(event.state))
       return
     const state = stateOf(event.state)
     const before = shown
-    const sameDocument = location.pathname + location.search === before
-    shown = location.pathname + location.search
+    const cur = locPath()
+    const sameDocument = cur === before
+    shown = cur
     if (state === undefined)
       return
     const name = state.__pruIdx < idx ? lastRegion : state.__pruRegion

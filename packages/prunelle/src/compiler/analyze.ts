@@ -25,9 +25,9 @@ import { checkBareSignals } from './signal-reads'
 import type { BindingUnit } from './spread-handlers'
 import { bindingUnits, checkStaticSpreadHandlers, collectUnitInits, findSpreadInteractiveAttr } from './spread-handlers'
 
-const REACTIVE_IMPORTS = new Set(['signal', 'computed', 'effect', 'onMount', 'onCleanup', 'linked', 'persisted', 'listen', 'every', 'selector', 'store', 'useAction', 'resource'])
+const REACTIVE_IMPORTS = new Set(['signal', 'computed', 'effect', 'onMount', 'onCleanup', 'linked', 'persisted', 'listen', 'every', 'selector', 'store', 'useAction', 'resource', 'searchParam', 'patchSearchParams'])
 // Primitives whose result is reactive state another module can import and read.
-const STATE_PRIMITIVES = new Set(['signal', 'computed', 'selector', 'store', 'resource'])
+const STATE_PRIMITIVES = new Set(['signal', 'computed', 'selector', 'store', 'resource', 'searchParam'])
 const PRUNELLE_SOURCES = new Set(['prunelle', 'prunelle/reactivity'])
 const PRUNELLE_SSR_SOURCES = new Set(['prunelle', 'prunelle/internal/ssr'])
 const PRUNELLE_SERVER_SOURCES = new Set(['prunelle/server'])
@@ -268,8 +268,14 @@ function scanPrunelleImport(scan: ImportScan, source: string, imported: string, 
       guarded(start, () => { throw islandRemoved(filename, start) })
     if (STATE_PRIMITIVES.has(imported))
       scan.stateCallees.add(local)
-    if (imported === 'signal' || imported === 'computed' || imported === 'resource')
+    if (imported === 'signal' || imported === 'computed' || imported === 'resource' || imported === 'searchParam')
       scan.signalCallees.add(local)
+    if (imported === 'persisted') {
+      for (const method of ['local', 'session', 'cookie']) {
+        scan.stateCallees.add(`${local}.${method}`)
+        scan.signalCallees.add(`${local}.${method}`)
+      }
+    }
     if (imported === 'effect')
       scan.effectCallees.add(local)
     if (SERVER_ONLY_TAGS.has(imported))
@@ -563,7 +569,7 @@ function scanPrunelleMember(node: Extract<Node, { type: 'MemberExpression' }>, b
     binding.fact ??= { reason: `calls ${callee}`, offset: node.start }
   if (STATE_PRIMITIVES.has(member))
     imports.stateCallees.add(callee)
-  if (member === 'signal' || member === 'computed' || member === 'resource')
+  if (member === 'signal' || member === 'computed' || member === 'resource' || member === 'searchParam')
     imports.signalCallees.add(callee)
   if (RENDER_CONTEXT_IMPORTS.has(member))
     body.usesRenderContext = true

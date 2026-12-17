@@ -27,6 +27,15 @@ const PREFETCH_PARALLEL = 3
 const HOVER_INTENT = 80
 export const prefetchCache = new Map<string, PrefetchEntry>()
 export const inflightPrefetch = new Map<string, Promise<PrefetchEntry | undefined>>()
+let gen = 0
+
+export function clearPrefetchCache(): void {
+  gen++
+  prefetchCache.clear()
+  inflightPrefetch.clear()
+}
+
+;(globalThis as { __pruCP?: () => void }).__pruCP = clearPrefetchCache
 
 // Document generation counter shared by core `<Region>` swaps and `spa()` so popstate separates same-doc region swaps from cross-doc page navigations.
 function initialDocId(): number {
@@ -52,10 +61,8 @@ export function nextDocId(): number {
 }
 
 export function isSameDocRegionState(state: unknown): boolean {
-  if (typeof state !== 'object' || state === null)
-    return false
-  const s = state as { __pruIdx?: unknown, __pruDoc?: unknown }
-  return typeof s.__pruIdx === 'number' && (s.__pruDoc === undefined || s.__pruDoc === currentDocId)
+  const s = state as { __pruIdx?: unknown, __pruDoc?: unknown } | null
+  return typeof s?.__pruIdx === 'number' && (s.__pruDoc === undefined || s.__pruDoc === currentDocId)
 }
 
 /** The cache key of a page, or of one region of it, given by its path from the outermost region (`results/sets`). */
@@ -78,11 +85,8 @@ export function getCachedHtml(href: string): PrefetchEntry | undefined {
 function putCachedHtml(href: string, entry: PrefetchEntry): void {
   prefetchCache.delete(href)
   prefetchCache.set(href, entry)
-  if (prefetchCache.size > PREFETCH_MAX) {
-    const oldest = prefetchCache.keys().next()
-    if (!oldest.done)
-      prefetchCache.delete(oldest.value)
-  }
+  if (prefetchCache.size > PREFETCH_MAX)
+    prefetchCache.delete(prefetchCache.keys().next().value!)
 }
 
 /** Tells the server a page was opened from the cache, when it asked to be told. */
@@ -91,16 +95,22 @@ export function countView(view: string | null | undefined, url: URL): void {
     navigator.sendBeacon(view, `${url.pathname}${url.search}`)
 }
 
+/** Reads a `PrefetchEntry` from an HTML `Response`. */
+export async function readEntry(res: Response, fallbackUrl: string): Promise<PrefetchEntry> {
+  const g = (k: string) => res.headers.get(k)
+  return { html: await res.text(), url: res.url || fallbackUrl, ts: Date.now(), region: g('x-pru-region'), title: g('x-pru-title'), icon: g('x-pru-icon'), attrs: g('x-pru-attrs'), build: g('x-pru-build'), csp: g('content-security-policy'), view: g('x-pru-view') }
+}
+
 export async function prefetch(url: string, region?: string): Promise<void> {
   const clean = new URL(url, location.href)
   clean.hash = ''
   const key = fetchKeyOf(clean, region)
-  if (getCachedHtml(key) !== undefined || inflightPrefetch.has(key) || inflightPrefetch.size >= PREFETCH_PARALLEL)
+  if (getCachedHtml(key) || inflightPrefetch.has(key) || inflightPrefetch.size >= PREFETCH_PARALLEL)
     return
-  const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection
-  if (conn?.saveData)
+  if ((navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData)
     return
 
+  const g = gen
   const task = (async (): Promise<PrefetchEntry | undefined> => {
     try {
       const res = await fetch(clean.href, { headers: { ...(region === undefined ? { 'x-pru-spa': '1' } : { 'x-pru-region': region }), 'accept': HTML_ACCEPT, 'purpose': 'prefetch' } })
@@ -108,15 +118,17 @@ export async function prefetch(url: string, region?: string): Promise<void> {
         void res.body?.cancel()
         return undefined
       }
-      const entry: PrefetchEntry = { html: await res.text(), url: res.url || clean.href, ts: Date.now(), region: res.headers.get('x-pru-region'), title: res.headers.get('x-pru-title'), icon: res.headers.get('x-pru-icon'), attrs: res.headers.get('x-pru-attrs'), build: res.headers.get('x-pru-build'), csp: res.headers.get('content-security-policy'), view: res.headers.get('x-pru-view') }
-      putCachedHtml(key, entry)
+      const entry = await readEntry(res, clean.href)
+      if (g === gen)
+        putCachedHtml(key, entry)
       return entry
     }
     catch {
       return undefined
     }
     finally {
-      inflightPrefetch.delete(key)
+      if (g === gen)
+        inflightPrefetch.delete(key)
     }
   })()
   inflightPrefetch.set(key, task)

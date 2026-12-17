@@ -16,7 +16,7 @@ export type { ActiveI18nConfig, ContentCollectionDescriptor, ContentCollectionEn
 export type { RouteManifestEntry } from '../build/manifest'
 export type { ComplianceConfig, ComplianceRule } from '../compiler/compliance'
 export type { ConsentConfig } from '../server/consent'
-export type { AppSurface, BudgetConfig, BuildPluginContext, BuildPluginTarget, CheckPluginContext, CheckRoute, CookieDeclaration, DocumentHeadContext, FinalizeBuildContext, PluginWebSocketOptions, ProcessingDeclaration, PrunelleConfig, PrunellePlugin, MiddlewareOptions, PluginRouteOptions, RequestPhase, RequestRecord, RequiresPluginContext, ServerErrorInfo, ServerPluginAPI, ServerRuntimeConfig, SurfaceAction, SurfaceInput, SurfaceRoute, LogConfig, WebSocketConnection, WebSocketHandlers, WebSocketUpgradeHandler, WebSocketUpgradeResult } from './types'
+export type { AppSurface, BudgetConfig, BuildPluginContext, BuildPluginTarget, CheckPluginContext, CheckRoute, CookieDeclaration, CorsConfig, DocumentHeadContext, FinalizeBuildContext, PluginWebSocketOptions, ProcessingDeclaration, PrunelleConfig, PrunellePlugin, MiddlewareOptions, PluginRouteOptions, RequestPhase, RequestRecord, RequiresPluginContext, RouteHandlerContext, RouteResponseSchema, RouteSecurity, RouteSecurityObject, ServerErrorInfo, ServerPluginAPI, ServerRuntimeConfig, SurfaceAction, SurfaceInput, SurfaceMethod, SurfaceRoute, LogConfig, WebSocketConnection, WebSocketHandlers, WebSocketUpgradeHandler, WebSocketUpgradeResult } from './types'
 
 // Heavy build/a11y/cron helpers are loaded on first call so importing `defineConfig` from `prunelle/config` in `prunelle.config.ts` never pulls in Playwright/axe, CSS/HTML parsers, or zlib.
 type A11yMod = typeof import('../a11y/index')
