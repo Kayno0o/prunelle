@@ -1,9 +1,10 @@
-// Warns on a list key reading a row binding whose default is computed: the key evaluates that default on its own, apart from the row, on every update (#463).
+// Warns on a list key reading a row binding whose default is computed (#463), or keying a reactive list on the array index parameter.
 
-import type { Node, Program } from 'oxc-parser'
+import type { ArrowFunctionExpression, Function as OxcFunction, Node, Program } from 'oxc-parser'
 import type { CompilerWarning } from './mistakes'
 import { walk } from './ast'
-import { staticLiteral } from './shared'
+import { literalArrayConsts, referencesAny } from './scope'
+import { collectPatternNames, staticLiteral, unwrapTsExpr } from './shared'
 
 // The names a row pattern binds under a default that is not a literal, each with that default.
 function collectComputedDefaults(pattern: Node | null | undefined, inherited: Node | undefined, out: Map<string, Node>): void {
@@ -47,7 +48,68 @@ function firstRead(expr: Node, names: Map<string, Node>): string | undefined {
   return found
 }
 
-export function checkKeyDefaults(program: Program, code: string, filename: string, warnings: CompilerWarning[]): void {
+function readsValueMember(expr: Node): boolean {
+  let found = false
+  walk(expr, (node) => {
+    if (found)
+      return false
+    if (node.type === 'MemberExpression' && !node.computed && node.property.type === 'Identifier' && node.property.name === 'value') {
+      found = true
+      return false
+    }
+    return undefined
+  })
+  return found
+}
+
+function checkIndexKey(
+  node: Extract<Node, { type: 'CallExpression' }>,
+  row: ArrowFunctionExpression | OxcFunction,
+  idxName: string,
+  literalArrays: ReadonlySet<string>,
+  browserSpans: readonly [number, number][],
+  hasReactiveHooks: boolean,
+  code: string,
+  filename: string,
+  warnings: CompilerWarning[],
+): void {
+  const target = unwrapTsExpr((node.callee as Extract<Node, { type: 'MemberExpression' }>).object)
+  if (target.type === 'ArrayExpression' || (target.type === 'Identifier' && literalArrays.has(target.name)))
+    return
+  const inBrowser = hasReactiveHooks || browserSpans.some(([s, e]) => node.start >= s && node.end <= e) || readsValueMember(target)
+  if (!inBrowser)
+    return
+  const idxSet = new Set([idxName])
+  const itemNames = new Set<string>()
+  if (row.params[0] !== undefined)
+    collectPatternNames(row.params[0], itemNames)
+  if (row.body === null)
+    return
+  walk(row.body, (inner) => {
+    if (inner !== row.body && (inner.type === 'ArrowFunctionExpression' || inner.type === 'FunctionExpression' || inner.type === 'FunctionDeclaration'))
+      return false
+    if (inner.type !== 'JSXAttribute' || inner.name.type !== 'JSXIdentifier' || inner.name.name !== 'key' || inner.value?.type !== 'JSXExpressionContainer' || inner.value.expression.type === 'JSXEmptyExpression')
+      return undefined
+    const expr = inner.value.expression
+    if (referencesAny(expr, idxSet) && !referencesAny(expr, itemNames)) {
+      warnings.push({
+        start: inner.start,
+        message: `prunelle compiler: ${code.slice(inner.start, inner.end)} in ${filename} keys a reactive list on the array index \`${idxName}\`, which breaks DOM identity and focus when items change: key on a stable item ID, such as key={item.id}.`,
+      })
+    }
+    return undefined
+  })
+}
+
+export function checkKeyDefaults(
+  program: Program,
+  code: string,
+  filename: string,
+  warnings: CompilerWarning[],
+  browserSpans: readonly [number, number][] = [],
+  hasReactiveHooks = false,
+): void {
+  let literalArrays: Set<string> | undefined
   walk(program, (node) => {
     if (node.type !== 'CallExpression' || node.callee.type !== 'MemberExpression' || node.callee.computed || node.callee.property.type !== 'Identifier' || node.callee.property.name !== 'map')
       return
@@ -56,19 +118,25 @@ export function checkKeyDefaults(program: Program, code: string, filename: strin
       return
     const defaults = new Map<string, Node>()
     collectComputedDefaults(row.params[0], undefined, defaults)
-    if (defaults.size === 0)
-      return
-    walk(row.body, (inner) => {
-      if (inner.type !== 'JSXAttribute' || inner.name.type !== 'JSXIdentifier' || inner.name.name !== 'key' || inner.value?.type !== 'JSXExpressionContainer' || inner.value.expression.type === 'JSXEmptyExpression')
-        return
-      const name = firstRead(inner.value.expression, defaults)
-      if (name === undefined)
-        return
-      const fallback = defaults.get(name)!
-      warnings.push({
-        start: inner.start,
-        message: `prunelle compiler: ${code.slice(inner.start, inner.end)} in ${filename} reads \`${name}\`, whose default \`${code.slice(fallback.start, fallback.end)}\` the key evaluates again on every update, apart from the row: key on a field of the item itself, such as key={item.id}.`,
+    if (defaults.size > 0) {
+      if (row.body === null)
+    return
+  walk(row.body, (inner) => {
+        if (inner.type !== 'JSXAttribute' || inner.name.type !== 'JSXIdentifier' || inner.name.name !== 'key' || inner.value?.type !== 'JSXExpressionContainer' || inner.value.expression.type === 'JSXEmptyExpression')
+          return
+        const name = firstRead(inner.value.expression, defaults)
+        if (name === undefined)
+          return
+        const fallback = defaults.get(name)!
+        warnings.push({
+          start: inner.start,
+          message: `prunelle compiler: ${code.slice(inner.start, inner.end)} in ${filename} reads \`${name}\`, whose default \`${code.slice(fallback.start, fallback.end)}\` the key evaluates again on every update, apart from the row: key on a field of the item itself, such as key={item.id}.`,
+        })
       })
-    })
+    }
+    if (row.params[1]?.type === 'Identifier') {
+      literalArrays ??= literalArrayConsts(program)
+      checkIndexKey(node, row, row.params[1].name, literalArrays, browserSpans, hasReactiveHooks, code, filename, warnings)
+    }
   })
 }

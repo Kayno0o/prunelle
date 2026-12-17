@@ -1,7 +1,7 @@
 // Static detection of event handlers and refs passed through JSX spread attributes (`{...props}`, `{...rest}`, `{...{ onClick }}`).
 
 import type { Function as OxcFunction, Node, Program } from 'oxc-parser'
-import type { Interactivity } from './interactivity'
+import type { BindingFacts, Interactivity } from './interactivity'
 import type { CompilerWarning } from './mistakes'
 import { walk } from './ast'
 import { collectPatternNames, EVENT_ATTR, isComponentTag, jsxTagName, unwrapTsExpr } from './shared'
@@ -310,4 +310,29 @@ export function checkStaticSpreadHandlers(
       }
     })
   }
+}
+
+const STATIC_SPREAD_WARNING_RE = /will not bind because <([^>]+)> is static and its caller is not an island:/
+
+/** Drops pre-promotion static spread-handler warnings whose caller or target component became an island after cross-file promotion. */
+export function filterPromotedSpreadWarnings(
+  warnings: readonly CompilerWarning[],
+  promoted: Interactivity,
+  bindings: readonly BindingFacts[],
+): CompilerWarning[] {
+  if (warnings.length === 0)
+    return []
+  const inIsland = (offset: number): boolean => promoted.islandSpans.some(([s, e]) => offset >= s && offset < e)
+  return warnings.filter((w) => {
+    const match = STATIC_SPREAD_WARNING_RE.exec(w.message)
+    if (match === null)
+      return true
+    if (inIsland(w.start))
+      return false
+    const tag = match[1]!
+    if (promoted.localIslands.has(tag))
+      return false
+    const targetBinding = bindings.find(b => b.name === tag)
+    return targetBinding === undefined || !inIsland(targetBinding.start)
+  })
 }

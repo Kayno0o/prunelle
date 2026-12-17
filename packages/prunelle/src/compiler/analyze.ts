@@ -20,6 +20,7 @@ import { walkScoped } from './scope'
 import { calleeName, decodeHtmlEntities, EVENT_ATTR, formatCodeFrame, formatDiagnostic, formatLoc, isComponentTag, isJsxNode, jsxTagName, resolvePrunelleTag, unwrapTsExpr } from './shared'
 import { checkKeyDefaults } from './key-defaults'
 import { checkBodyPropsDestructure } from './props-body'
+import { checkReactiveCallbacks } from './callback-mistakes'
 import { checkBareSignals } from './signal-reads'
 import type { BindingUnit } from './spread-handlers'
 import { bindingUnits, checkStaticSpreadHandlers, collectUnitInits, findSpreadInteractiveAttr } from './spread-handlers'
@@ -27,7 +28,7 @@ import { bindingUnits, checkStaticSpreadHandlers, collectUnitInits, findSpreadIn
 const REACTIVE_IMPORTS = new Set(['signal', 'computed', 'effect', 'onMount', 'onCleanup', 'linked', 'persisted', 'listen', 'every', 'selector', 'store', 'useAction', 'resource'])
 // Primitives whose result is reactive state another module can import and read.
 const STATE_PRIMITIVES = new Set(['signal', 'computed', 'selector', 'store', 'resource'])
-const PRUNELLE_SOURCES = new Set(['prunelle'])
+const PRUNELLE_SOURCES = new Set(['prunelle', 'prunelle/reactivity'])
 const PRUNELLE_SSR_SOURCES = new Set(['prunelle', 'prunelle/internal/ssr'])
 const PRUNELLE_SERVER_SOURCES = new Set(['prunelle/server'])
 const RENDER_CONTEXT_IMPORTS = new Set(['Head', 'Region', 'Suspense', 'ConsentGate', 'ConsentBanner', 'ConsentPreferences', 'createContext', 'provideContext', 'useContext', 'useId'])
@@ -111,12 +112,9 @@ export function loadDeclarations(program: Program): Node[] {
   const localNames = new Set<string>()
   const found: Node[] = []
   const collect = (stmt: Statement | ExportNamedDeclaration['declaration'], names: Set<string>): void => {
-    if (stmt === null)
-      return
-    if (stmt.type === 'FunctionDeclaration' && stmt.id !== null && names.has(stmt.id.name)) {
+    if (stmt?.type === 'FunctionDeclaration' && stmt.id !== null && names.has(stmt.id.name))
       found.push(stmt)
-    }
-    else if (stmt.type === 'VariableDeclaration') {
+    else if (stmt?.type === 'VariableDeclaration') {
       for (const d of stmt.declarations) {
         if (d.id.type === 'Identifier' && names.has(d.id.name) && d.init !== null)
           found.push(d.init)
@@ -333,17 +331,12 @@ function scanDeclarations(program: Program, filename: string, imports: ImportSca
       scan.hasPaths = true
   }
   for (const stmt of program.body) {
-    if (stmt.type === 'VariableDeclaration') {
+    if (stmt.type === 'VariableDeclaration')
       collectInits(stmt)
-    }
-    else if (stmt.type === 'FunctionDeclaration') {
-      if (stmt.async === true && stmt.id !== null)
-        scan.asyncLocals.add(stmt.id.name)
-    }
-    else if (stmt.type === 'ExportAllDeclaration') {
-      if (stmt.exportKind !== 'type')
-        scan.reexports.push({ exported: (stmt.exported === null ? undefined : exportedName(stmt.exported)) ?? '*', local: '*', source: stmt.source.value, start: stmt.start })
-    }
+    else if (stmt.type === 'FunctionDeclaration' && stmt.async === true && stmt.id !== null)
+      scan.asyncLocals.add(stmt.id.name)
+    else if (stmt.type === 'ExportAllDeclaration' && stmt.exportKind !== 'type')
+      scan.reexports.push({ exported: (stmt.exported === null ? undefined : exportedName(stmt.exported)) ?? '*', local: '*', source: stmt.source.value, start: stmt.start })
     else if (stmt.type === 'ExportDefaultDeclaration') {
       const decl = unwrapTsExpr(stmt.declaration)
       const named = (decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration') ? decl.id?.name : undefined
@@ -400,10 +393,8 @@ function scanExportedDeclaration(scan: DeclarationScan, decl: NonNullable<Export
       if (d.init?.type === 'Identifier')
         reexportImported(name, d.init.name, d.start)
       if (name === 'prerender' && d.init?.type === 'Literal') {
-        if (d.init.value === true)
-          scan.hasPrerender = true
-        else if (d.init.value === false)
-          scan.prerenderFalse = true
+        if (d.init.value === true) scan.hasPrerender = true
+        else if (d.init.value === false) scan.prerenderFalse = true
       }
       if (name === 'lang' && d.init?.type === 'Literal' && typeof d.init.value === 'string')
         scan.lang = d.init.value
@@ -463,6 +454,7 @@ function scanBody(program: Program, filename: string, code: string, imports: Imp
     body.bindings.push(binding)
     const freeIds = new Map<number, string>()
     const memberObjStarts = new Set<number>()
+    const isLoadUnit = loadCode.has(unit.node) || (unit.node.type === 'VariableDeclarator' && unit.node.init !== null && loadCode.has(unit.node.init))
     walkScoped(unit.node, {
       onIdentifier(id) {
         if (tracked.has(id.name)) {
@@ -472,12 +464,13 @@ function scanBody(program: Program, filename: string, code: string, imports: Imp
           if (!binding.valueRefs.has(id.name))
             binding.valueRefs.set(id.name, id.start)
         }
-        const reason = imports.reactiveLocals.get(id.name)
-        if (reason !== undefined)
-          binding.fact ??= { reason, offset: id.start }
+        if (!isLoadUnit) {
+          const reason = imports.reactiveLocals.get(id.name)
+          if (reason !== undefined)
+            binding.fact ??= { reason, offset: id.start }
+        }
       },
     })
-    const isLoadUnit = loadCode.has(unit.node) || (unit.node.type === 'VariableDeclarator' && unit.node.init !== null && loadCode.has(unit.node.init))
     let unitInits: ReadonlyMap<string, Node> | undefined
     walk(unit.node, (node): boolean | void => {
       if (node.type.startsWith('TS') && !TS_EXPR_WRAPPERS.has(node.type))
@@ -504,7 +497,7 @@ function scanBody(program: Program, filename: string, code: string, imports: Imp
       else if (node.type === 'MemberExpression' && !node.computed && node.object.type === 'Identifier' && freeIds.has(node.object.start) && node.property.type === 'Identifier') {
         memberObjStarts.add(node.object.start)
         addMember(binding, node.object.name, node.property.name)
-        scanPrunelleMember(node, binding, body, imports, filename)
+        scanPrunelleMember(node, binding, body, imports, filename, isLoadUnit)
       }
     })
     for (const [start, name] of freeIds) {
@@ -559,14 +552,14 @@ function scanOpeningElement(node: Extract<Node, { type: 'JSXOpeningElement' }>, 
 }
 
 // `prunelle.signal(...)`, `prunelle.Head` and the like, through a namespace import of prunelle.
-function scanPrunelleMember(node: Extract<Node, { type: 'MemberExpression' }>, binding: BindingFacts, body: BodyScan, imports: ImportScan, filename: string): void {
+function scanPrunelleMember(node: Extract<Node, { type: 'MemberExpression' }>, binding: BindingFacts, body: BodyScan, imports: ImportScan, filename: string, isLoadUnit = false): void {
   if (node.computed || node.object.type !== 'Identifier' || !imports.prunelleNamespaces.has(node.object.name) || node.property.type !== 'Identifier')
     return
   const member = node.property.name
   const callee = `${node.object.name}.${member}`
   if (member === 'island')
     guarded(node.start, () => { throw islandRemoved(filename, node.start) })
-  if (REACTIVE_IMPORTS.has(member))
+  if (!isLoadUnit && REACTIVE_IMPORTS.has(member))
     binding.fact ??= { reason: `calls ${callee}`, offset: node.start }
   if (STATE_PRIMITIVES.has(member))
     imports.stateCallees.add(callee)
@@ -604,6 +597,7 @@ export function analyzeModule(filename: string, code: string, program: Program =
   checkBareSignals(program, imports.signalCallees, filename)
   checkMissingImports(program, filename)
   const jsxNodes = body.hasJsx ? computeJsxNodes(program) : new WeakSet<Node>()
+  checkReactiveCallbacks(program, code, jsxNodes, filename, warnings)
   if (body.hasJsx) {
     checkCompliance(program, filename, code, warnings, tag => resolvePrunelleTag(tag, imports.imports), jsxNodes)
     checkBrowserGlobals(program, code, filename, warnings, jsxNodes)
@@ -618,7 +612,7 @@ export function analyzeModule(filename: string, code: string, program: Program =
   if (body.hasJsx) {
     checkBodyPropsDestructure(program, code, interactivity.browserSpans, jsxNodes, filename, warnings)
     if (code.includes('.map('))
-      checkKeyDefaults(program, code, filename, warnings)
+      checkKeyDefaults(program, code, filename, warnings, interactivity.browserSpans, imports.reactiveLocals.size > 0 || imports.prunelleNamespaces.size > 0)
     if (body.hasJsxSpread)
       checkStaticSpreadHandlers(body.units, decls.localInits, interactivity, filename, warnings)
   }

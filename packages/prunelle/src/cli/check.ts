@@ -150,8 +150,9 @@ interface GraphWarnings {
 
 // The per-file warnings but those for a component call whose component renders that URL only inside its own gate, then the ones only the whole graph shows: promoted ones and a component's forwarded `src`.
 function pushGraphWarnings({ graph, fileWarnings, promoted, unparsable, root, sources, compliance, site }: GraphWarnings, warnings: string[]): void {
+  const liveFileWarnings = fileWarnings.filter(({ file, warning }) => graph.analyses.get(file)?.warnings.includes(warning) ?? true)
   const graphWide = [...promoted, ...graphForwardedSrcWarnings(graph, unparsable)].filter(({ file, warning }) => !isInNodeModules(file) && shouldEmitWarning(warning, compliance, site))
-  for (const { file, warning } of [...withoutGatedForwardLoads(fileWarnings, graph, unparsable), ...graphWide])
+  for (const { file, warning } of [...withoutGatedForwardLoads(liveFileWarnings, graph, unparsable), ...graphWide])
     warnings.push(formatDiagnostic(locOf(root, file, sources, warning.start), warning.message.replaceAll(file, relPosix(root, file)), 'warning'))
 }
 

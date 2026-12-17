@@ -5,11 +5,13 @@ import type { ComplianceConfig } from '../compiler/compliance'
 import type { CompilerWarning } from '../compiler/mistakes'
 import type { IslandIssue } from './islands'
 import type { ModuleGraph } from './graph'
+import { realpathSync } from 'node:fs'
 import { wholeLoadShippedWarning } from '../compiler/mistakes'
 import { isIgnoredAt, isRuleIgnored, parsePrunelleIgnores } from '../compiler/compliance'
 import { withStateReads } from '../compiler/interactivity'
 import { walkScoped } from '../compiler/scope'
 import { formatDiagnostic, formatLoc } from '../compiler/shared'
+import { filterPromotedSpreadWarnings } from '../compiler/spread-handlers'
 import { isInNodeModules, isTsFile, relPosix } from './files'
 
 export type LoadModule = (file: string) => ModuleAnalysis | undefined
@@ -155,6 +157,20 @@ export interface IslandValueUse { file: string, offset: number, offsets?: readon
 export interface PromotedWarning { file: string, warning: CompilerWarning }
 
 const COMPONENT_NAME_RE = /^[A-Z]/
+const PRUNELLE_NODE_MODULES_RE = /[\\/]node_modules[\\/]@prunellejs[\\/]/
+
+function isPromotableFile(file: string): boolean {
+  if (!isTsFile(file) || file.endsWith('.d.ts'))
+    return false
+  if (!isInNodeModules(file) || PRUNELLE_NODE_MODULES_RE.test(file))
+    return true
+  try {
+    return !isInNodeModules(realpathSync(file))
+  }
+  catch {
+    return false
+  }
+}
 
 // Every binding's value read of `local`, in source order.
 const allValueReads = (analysis: ModuleAnalysis, local: string): number[] =>
@@ -284,7 +300,7 @@ export function createPromoter(
   }
 
   const promoteOne = (file: string): boolean => {
-    if (isInNodeModules(file) || !isTsFile(file))
+    if (!isPromotableFile(file))
       return false
     const analysis = graph.analyses.get(file)
     if (analysis === undefined)
@@ -310,14 +326,14 @@ export function createPromoter(
     if (!interactivityChanged(analysis, promoted))
       return false
     recordValueUses(file, analysis)
-    let nextWarnings = analysis.warnings
+    let nextWarnings = filterPromotedSpreadWarnings(analysis.warnings, promoted, analysis.bindings)
     if (analysis.exports.get('default')?.interactive !== true && page?.interactive === true && analysis.hasLoadExport && analysis.defaultDataKeys === undefined && !analysis.exportedNames.includes('clientData') && !reportedWholeLoad.has(file)) {
       reportedWholeLoad.add(file)
       const defaultName = analysis.exportLocals.get('default')
       const start = analysis.bindings.find(b => b.name === defaultName)?.start ?? page.offset ?? 0
       const warning = wholeLoadShippedWarning(file, start)
       promotedWarnings.push({ file, warning })
-      nextWarnings = [...analysis.warnings, warning]
+      nextWarnings = [...nextWarnings, warning]
     }
     Object.assign(analysis, promoted, { warnings: nextWarnings })
     return true

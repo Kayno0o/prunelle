@@ -627,3 +627,421 @@ describe('Track C.3: safe same-dependency DOM effect coalescing', () => {
     }
   })
 })
+
+describe('#576 compiler warns on snapshotting reactive state inside .map() JSX callbacks', () => {
+  const warned = (src: string): string[] => analyzeModule('Board.tsx', src).warnings.map(w => w.message)
+
+  test('warns on const and let snapshots of signal .value inside static and keyed reactive .map() callbacks', () => {
+    const staticMap = `
+      import { signal } from 'prunelle'
+      const TYPES = [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }]
+      export default function Picker() {
+        const selected = signal('a')
+        return (
+          <div>
+            {TYPES.map((item) => {
+              const active = selected.value === item.id
+              return <button type="button" class={active ? 'on' : ''} onClick={() => { selected.value = item.id }}>{item.label}</button>
+            })}
+          </div>
+        )
+      }
+    `
+    expect(warned(staticMap)).toEqual([expect.stringMatching(/`const active = selected\.value === item\.id` in Board\.tsx snapshots `selected\.value`/)])
+
+    const keyedReactiveMap = `
+      import { signal } from 'prunelle'
+      function cellClass(on: boolean) { return on ? 'luma' : 'plain' }
+      export default function Grid() {
+        const items = signal([1, 2, 3])
+        const marks = signal(new Set<number>())
+        return (
+          <div>
+            {items.value.map((n) => {
+              const isLuma = marks.value.has(n)
+              const cls = cellClass(isLuma)
+              return <div key={n} class={cls}>{n}</div>
+            })}
+          </div>
+        )
+      }
+    `
+    expect(warned(keyedReactiveMap)).toEqual([expect.stringMatching(/`const cls = cellClass\(isLuma\)` in Board\.tsx snapshots `marks\.value`/)])
+
+    const letMap = `
+      import { signal } from 'prunelle'
+      const TYPES = [{ id: 'a', label: 'A' }]
+      export default function Picker() {
+        const selected = signal('a')
+        return (
+          <div>
+            {TYPES.map((item) => {
+              let cls = 'off'
+              if (selected.value === item.id) cls = 'on'
+              return <button type="button" class={cls} onClick={() => { selected.value = item.id }}>{item.label}</button>
+            })}
+          </div>
+        )
+      }
+    `
+    expect(warned(letMap)).toEqual([expect.stringMatching(/snapshots `selected\.value`/)])
+  })
+
+  test('warns on store property and reactive prop snapshots inside .map() callbacks', () => {
+    const storeMap = `
+      import { store } from 'prunelle'
+      const TYPES = [{ id: 'a', label: 'A' }]
+      export default function Picker() {
+        const state = store({ selected: 'a' })
+        return (
+          <div>
+            {TYPES.map((item) => {
+              const active = state.selected === item.id
+              return <button type="button" class={active ? 'on' : ''} onClick={() => { state.selected = item.id }}>{item.label}</button>
+            })}
+          </div>
+        )
+      }
+    `
+    expect(warned(storeMap)).toEqual([expect.stringMatching(/snapshots `state\.selected`/)])
+
+    const propMap = `
+      const TYPES = [{ id: 'a', label: 'A' }]
+      export default function Picker({ selected, onPick }: { selected: string, onPick: (id: string) => void }) {
+        return (
+          <div>
+            {TYPES.map((item) => {
+              const active = selected === item.id
+              return <button type="button" class={active ? 'on' : ''} onClick={() => onPick(item.id)}>{item.label}</button>
+            })}
+          </div>
+        )
+      }
+    `
+    expect(warned(propMap)).toEqual([expect.stringMatching(/snapshots `selected`/)])
+  })
+
+  test('does not warn on pure row-item locals, handlers, computed/effect/onMount, or static SSR components', () => {
+    const safeMap = `
+      import { computed, effect, onMount, signal } from 'prunelle'
+      const areaKey = (a: { id: string }) => a.id
+      const TYPES = [{ id: 'a', label: 'A' }]
+      export default function Picker({ selected }: { selected: string }) {
+        const current = signal(selected)
+        return (
+          <div>
+            {TYPES.map((area) => {
+              const key = areaKey(area)
+              const init = current.value
+              const live = computed(() => current.value === area.id)
+              effect(() => { void current.value })
+              onMount(() => { void current.value })
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  class={live.value ? 'on' : ''}
+                  onClick={() => console.log(init, current.value)}
+                >
+                  {area.label}
+                </button>
+              )
+            })}
+          </div>
+        )
+      }
+    `
+    // Note: computed/effect inside .map() have their own warning; check pure item local + handler snapshot separately.
+    const pureItemAndHandler = `
+      import { signal } from 'prunelle'
+      const areaKey = (a: { id: string }) => a.id
+      const TYPES = [{ id: 'a', label: 'A' }]
+      export default function Picker() {
+        const current = signal('a')
+        return (
+          <div>
+            {TYPES.map((area) => {
+              const key = areaKey(area)
+              const init = current.value
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  class={current.value === area.id ? 'on' : ''}
+                  onClick={() => console.log(init, current.value)}
+                >
+                  {area.label}
+                </button>
+              )
+            })}
+          </div>
+        )
+      }
+    `
+    expect(warned(pureItemAndHandler)).toEqual([])
+    expect(warned(safeMap).filter(w => w.includes('snapshots'))).toEqual([])
+
+    const staticSsrMap = `
+      const TYPES = [{ id: 'a', label: 'A' }]
+      export default function StaticPicker({ selected }: { selected: string }) {
+        return (
+          <ul>
+            {TYPES.map((item) => {
+              const active = selected === item.id
+              return <li class={active ? 'on' : ''}>{item.label}</li>
+            })}
+          </ul>
+        )
+      }
+    `
+    expect(warned(staticSsrMap)).toEqual([])
+  })
+})
+
+describe('#586 lexical-scope stale reads in component bodies (let, if, switch, destructuring, chains, stores, props)', () => {
+  const warned = (src: string): string[] => analyzeModule('Panel.tsx', src).warnings.map(w => w.message)
+
+  test('warns on top-level if/early-return and switch branching on .value, store property, or browser prop', () => {
+    const ifEarly = `
+      import { signal } from 'prunelle'
+      export default function Panel() {
+        const open = signal(false)
+        if (!open.value) return null
+        return <button type="button" onClick={() => { open.value = false }}>Close</button>
+      }
+    `
+    expect(warned(ifEarly)).toEqual([expect.stringMatching(/`if \(!open\.value\)` in Panel\.tsx evaluates `open\.value` once at mount/)])
+
+    const switchVal = `
+      import { signal } from 'prunelle'
+      export default function Tabs() {
+        const tab = signal('a')
+        switch (tab.value) {
+          case 'a': return <p>A</p>
+          default: return <p>B</p>
+        }
+      }
+    `
+    expect(warned(switchVal)).toEqual([expect.stringMatching(/`switch \(tab\.value\)` in Panel\.tsx evaluates `tab\.value` once at mount/)])
+
+    const propEarlyBrowser = `
+      export default function Panel({ open, onClose }: { open: boolean, onClose: () => void }) {
+        if (!open) return null
+        return <button type="button" onClick={onClose}>Close</button>
+      }
+    `
+    expect(warned(propEarlyBrowser)).toEqual([expect.stringMatching(/`if \(!open\)` in Panel\.tsx evaluates `open` once at mount/)])
+
+    const staticSsrEarly = `
+      export default function StaticPanel({ open }: { open: boolean }) {
+        if (!open) return null
+        return <p>Static</p>
+      }
+    `
+    expect(warned(staticSsrEarly)).toEqual([])
+
+    const typeofGuard = `
+      import { signal } from 'prunelle'
+      export default function Guarded() {
+        const n = signal(0)
+        if (typeof window === 'undefined') return <p>SSR</p>
+        return <button type="button" onClick={() => n.value++}>{n.value}</button>
+      }
+    `
+    expect(warned(typeofGuard)).toEqual([])
+  })
+
+  test('warns on let snapshots, conditional let assignment, chained const/let, destructuring .value, and store property snapshots', () => {
+    const letDirect = `
+      import { signal } from 'prunelle'
+      export default function Counter() {
+        const count = signal(0)
+        let doubled = count.value * 2
+        return <button type="button" onClick={() => count.value++}>{doubled}</button>
+      }
+    `
+    expect(warned(letDirect)).toEqual([expect.stringMatching(/`let doubled = count\.value \* 2` in Panel\.tsx snapshots `count\.value` once at mount/)])
+
+    const letIfAssign = `
+      import { signal } from 'prunelle'
+      export default function Drawer() {
+        const open = signal(false)
+        let panel = null
+        if (open.value) panel = <p>Open</p>
+        return <div><button type="button" onClick={() => { open.value = !open.value }}>Toggle</button>{panel}</div>
+      }
+    `
+    expect(warned(letIfAssign)).toEqual([expect.stringMatching(/snapshots `open\.value` once at mount/)])
+
+    const chained = `
+      import { signal } from 'prunelle'
+      export default function List() {
+        const items = signal<string[]>([])
+        const raw = items.value
+        const empty = raw.length === 0
+        return <>{empty && <p>Empty</p>}</>
+      }
+    `
+    expect(warned(chained)).toEqual([expect.stringMatching(/`const empty = raw\.length === 0` in Panel\.tsx snapshots `items\.value` once at mount/)])
+
+    const destructureArrObj = `
+      import { signal } from 'prunelle'
+      export default function Profile() {
+        const pair = signal([1, 2])
+        const user = signal({ name: 'Ada' })
+        const [a, b] = pair.value
+        const { name } = user.value
+        return <p>{a} {b} {name}</p>
+      }
+    `
+    const msgs = warned(destructureArrObj)
+    expect(msgs).toHaveLength(2)
+    expect(msgs[0]).toMatch(/`const \[a, b\] = pair\.value` in Panel\.tsx snapshots `pair\.value` once at mount/)
+    expect(msgs[1]).toMatch(/`const \{ name \} = user\.value` in Panel\.tsx snapshots `user\.value` once at mount/)
+
+    const storePropSnap = `
+      import { store } from 'prunelle'
+      export default function Counter() {
+        const state = store({ count: 0, user: { name: 'Ada' } })
+        const c = state.count
+        const { name } = state.user
+        return <button type="button" onClick={() => state.count++}>{c} {name}</button>
+      }
+    `
+    const storeMsgs = warned(storePropSnap)
+    expect(storeMsgs).toHaveLength(2)
+    expect(storeMsgs[0]).toMatch(/`const c = state\.count` in Panel\.tsx snapshots `state\.count` once at mount/)
+    expect(storeMsgs[1]).toMatch(/`const \{ name \} = state\.user` in Panel\.tsx snapshots `state\.user` once at mount/)
+  })
+
+  test('warns on derived reactive prop snapshots in browser components without false positives on static SSR or setup defaults', () => {
+    const derivedPropsObj = `
+      export default function Counter(props: { count: number }) {
+        const doubled = props.count * 2
+        return <button type="button" onClick={() => {}}>{doubled}</button>
+      }
+    `
+    expect(warned(derivedPropsObj)).toEqual([expect.stringMatching(/`const doubled = props\.count \* 2` in Panel\.tsx snapshots `props\.count` once at mount/)])
+
+    const derivedDestructuredProp = `
+      export default function Counter({ count }: { count: number }) {
+        const doubled = count * 2
+        return <button type="button" onClick={() => {}}>{doubled}</button>
+      }
+    `
+    expect(warned(derivedDestructuredProp)).toEqual([expect.stringMatching(/`const doubled = count \* 2` in Panel\.tsx snapshots `count` once at mount/)])
+
+    const staticSsrDerived = `
+      export default function StaticCounter({ count }: { count: number }) {
+        const doubled = count * 2
+        return <p>{doubled}</p>
+      }
+    `
+    expect(warned(staticSsrDerived)).toEqual([])
+
+    const safeSetup = `
+      import { signal, useId } from 'prunelle'
+      export default function Widget(props: { id?: string, initial: number }) {
+        const id = props.id ?? useId('w')
+        const count = signal(props.initial)
+        return <button id={id} type="button" onClick={() => count.value++}>{count.value}</button>
+      }
+    `
+    expect(warned(safeSetup)).toEqual([])
+  })
+
+  test('checks rebuilding calls inside expression-body arrow components', () => {
+    const exprArrow = `
+      import { signal } from 'prunelle'
+      const count = signal(0)
+      function Other(v: number) { return <span>{v}</span> }
+      export const B = () => <div>{Other(count.value)}</div>
+    `
+    expect(warned(exprArrow)).toEqual([expect.stringMatching(/Other\(\.\.\.\) in Panel\.tsx runs again each time `count\.value` changes/)])
+  })
+})
+
+describe('reactive callback mistakes and index keys in reactive .map()', () => {
+  const warned = (src: string): string[] => analyzeModule('App.tsx', src).warnings.map(w => w.message)
+
+  test('warns on creating signal/computed/effect inside computed() or JSX .map() callbacks and mutating .value inside computed()', () => {
+    const insideComputed = `
+      import { computed, effect, signal } from 'prunelle'
+      export function store() {
+        const a = signal(1)
+        const b = signal(0)
+        const c = computed(() => {
+          const inner = signal(a.value)
+          effect(() => { void inner.value })
+          b.value = a.value * 2
+          return inner.value
+        })
+        return c
+      }
+    `
+    const msgs = warned(insideComputed)
+    expect(msgs.some(m => m.includes('signal() inside computed()'))).toBe(true)
+    expect(msgs.some(m => m.includes('effect() inside computed()'))).toBe(true)
+    expect(msgs.some(m => m.includes('mutating `b.value` inside computed()'))).toBe(true)
+
+    const insideMap = `
+      import { signal } from 'prunelle'
+      export default function List() {
+        const items = signal([{ id: 1, name: 'A' }])
+        return (
+          <ul>
+            {items.value.map((item) => {
+              const open = signal(false)
+              return <li key={item.id}><button type="button" onClick={() => { open.value = !open.value }}>{item.name}</button></li>
+            })}
+          </ul>
+        )
+      }
+    `
+    expect(warned(insideMap)).toEqual([expect.stringMatching(/signal\(\) inside \.map\(\) in App\.tsx/)])
+
+    // Local plain object accumulator inside computed() and non-JSX .map(x => signal(x)) must NOT warn.
+    const safeLocalAcc = `
+      import { computed, signal } from 'prunelle'
+      export function ok() {
+        const list = signal([1, 2])
+        const sigs = [1, 2].map(n => signal(n))
+        const sum = computed(() => {
+          const acc = { value: 0 }
+          for (const n of list.value) acc.value += n
+          return acc.value
+        })
+        return { sigs, sum }
+      }
+    `
+    expect(warned(safeLocalAcc)).toEqual([])
+  })
+
+  test('warns on reactive .map((item, idx) => <li key={idx}>) and stays quiet on static lists or stable keys', () => {
+    const reactiveIdx = `
+      import { signal } from 'prunelle'
+      export default function List() {
+        const items = signal([{ id: 'a', name: 'A' }])
+        return <ul>{items.value.map((item, idx) => <li key={idx}>{item.name}</li>)}</ul>
+      }
+    `
+    expect(warned(reactiveIdx)).toEqual([expect.stringMatching(/key=\{idx\} in App\.tsx keys a reactive list on the array index `idx`.*stable item ID/)])
+
+    const staticListIdx = `
+      const ITEMS = ['a', 'b']
+      export default function List() {
+        return <ul>{ITEMS.map((item, idx) => <li key={idx}>{item}</li>)}</ul>
+      }
+    `
+    expect(warned(staticListIdx)).toEqual([])
+
+    const stableKeyWithIdx = `
+      import { signal } from 'prunelle'
+      export default function List() {
+        const items = signal([{ id: 'a', name: 'A' }])
+        return <ul>{items.value.map((item, idx) => <li key={\`\${item.id}-\${idx}\`}>{item.name}</li>)}</ul>
+      }
+    `
+    expect(warned(stableKeyWithIdx)).toEqual([])
+  })
+})

@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ModuleGraph } from '../src/build/graph'
+import { analyzeIslands } from '../src/build/islands'
+import { renderProblems } from '../src/build/render-rules'
 import { assertPathUrls, routeExportProblem } from '../src/build/routes'
 import { checkProject } from '../src/cli/check'
 import { analyzeModule, compileDom, compileSsr } from '../src/compiler/index'
@@ -642,5 +644,160 @@ describe('#492 prunelle refuses a component or a prunelle function the file neve
     expect(() => compileSsr('Page.tsx', 'export default function Page() { return <Card /> }\nfunction Card() { return <p>x</p> }')).not.toThrow()
     expect(() => compileSsr('Page.tsx', 'export default function Page() { return <Card /> }\nconst Card = () => <p>x</p>')).not.toThrow()
     expect(() => compileSsr('Page.tsx', 'export default function List({ Item }) { return <Item /> }')).not.toThrow()
+  })
+})
+
+describe('extended bare signal detection and prunelle/reactivity source', () => {
+  test('recognizes prunelle/reactivity imports for interactivity and bare signal checks', () => {
+    const src = `import { signal } from 'prunelle/reactivity'\nexport default function Page() { const count = signal(0); return <p>{count}</p> }`
+    expect(() => compileSsr('Page.tsx', src)).toThrow(/count without \.value in Page\.tsx: write count\.value/)
+    const ok = `import { signal } from 'prunelle/reactivity'\nexport default function Page() { const count = signal(0); return <p>{count.value}</p> }`
+    expect(analyzeModule('Page.tsx', ok).isInteractive).toBe(true)
+  })
+
+  test('catches bare signals in binary expressions, style objects, String/Number/Boolean calls, key={}, aliases, and props.s destructuring', () => {
+    const page = (body: string, ret = '<p>{count.value}</p>'): string =>
+      `import { signal } from 'prunelle'\nimport type { Signal } from 'prunelle'\nexport default function Page() { const count = signal(0); ${body} return ${ret} }`
+
+    expect(() => compileSsr('Page.tsx', page('const isZero = count === 0; void isZero;'))).toThrow(/count without \.value/)
+    expect(() => compileDom('Page.tsx', page('const isZero = count === 0; void isZero;'))).toThrow(/count without \.value/)
+    expect(() => compileSsr('Page.tsx', page('', '<div style={{ opacity: count }} />'))).toThrow(/count without \.value/)
+    expect(() => compileSsr('Page.tsx', page('const s = String(count); void s;'))).toThrow(/count without \.value/)
+    expect(() => compileSsr('Page.tsx', page('', '<p>{String(count)}</p>'))).toThrow(/count without \.value/)
+    expect(() => compileSsr('Page.tsx', page('', '<li key={count}>x</li>'))).toThrow(/count without \.value/)
+    expect(() => compileSsr('Page.tsx', page('const alias = count;', '<p>{alias}</p>'))).toThrow(/alias without \.value/)
+    expect(() => compileSsr('Page.tsx', `
+      import type { Signal } from 'prunelle'
+      export function Child(props: { s: Signal<number> }) {
+        const { value } = props.s
+        return <p>{value}</p>
+      }
+    `)).toThrow(/\{ value \} = props\.s in Page\.tsx: read props\.s\.value/)
+
+    // Safe patterns stay accepted: returning { count } from a hook, comparing signal !== undefined, passing signal to user helper.
+    expect(() => compileSsr('Page.tsx', `
+      import { signal } from 'prunelle'
+      import type { Signal } from 'prunelle'
+      export function useCounter() { const count = signal(0); return { count } }
+      function sync(s: Signal<number>) { void s }
+      export function Opt(props: { s?: Signal<number> }) {
+        if (props.s !== undefined) sync(props.s)
+        const local = props.s ?? signal(0)
+        return <p>{local.value}</p>
+      }
+    `)).not.toThrow()
+  })
+})
+
+describe('island boundary and static prop validation hardening', () => {
+  test('load() and clientData() using signal/computed do not falsely mark a static route file interactive', () => {
+    const src = `
+      import { computed, signal } from 'prunelle'
+      export async function load() {
+        const n = signal(1)
+        const d = computed(() => n.value * 2)
+        return { total: d.value }
+      }
+      export const clientData = (data: { total: number }) => {
+        const s = signal(data.total)
+        return { total: s.value }
+      }
+      export default function Page({ data }: { data: { total: number } }) {
+        return <main><p>{data.total}</p></main>
+      }
+    `
+    const analysis = analyzeModule('routes/index.tsx', src)
+    expect(analysis.isInteractive).toBe(false)
+    expect(analysis.exports.get('default')?.interactive).toBe(false)
+  })
+
+  test('render-rules refuses ref, imported/member handlers on static components, dynamic tag handlers, and nested JSX in island props', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-render-rules-'))
+    try {
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      mkdirSync(join(dir, 'src/ui'), { recursive: true })
+      writeFileSync(join(dir, 'src/ui/handlers.ts'), 'export function save() {}\nexport const handlers = { save }\n')
+      writeFileSync(join(dir, 'src/ui/Button.tsx'), 'export function Button(props: Record<string, unknown>) { return <button type="button" {...props} /> }\n')
+      writeFileSync(join(dir, 'src/ui/Tabs.tsx'), 'import { signal } from \'prunelle\'\nexport function Tabs(props: { items: { id: string, content: unknown }[] }) { const active = signal(0); return <div onClick={() => active.value++}>{props.items.length}</div> }\n')
+      const pageFile = join(dir, 'src/routes/index.tsx')
+      writeFileSync(pageFile, [
+        'import { handlers, save } from \'../ui/handlers\'',
+        'import { Button } from \'../ui/Button\'',
+        'import { Tabs } from \'../ui/Tabs\'',
+        'export default function Home({ kind }: { kind?: string }) {',
+        '  const Tag = kind === \'a\' ? \'a\' : \'button\'',
+        '  return (',
+        '    <main>',
+        '      <Button ref={(el: Element) => void el} />',
+        '      <Button onClick={save} />',
+        '      <Button onClick={handlers.save} />',
+        '      <Tag onClick={() => 1}>Go</Tag>',
+        '      <Tabs items={[{ id: \'a\', content: <p>Hi</p> }]} />',
+        '    </main>',
+        '  )',
+        '}',
+      ].join('\n'))
+
+      const graph = new ModuleGraph(dir)
+      graph.load(pageFile)
+      const plan = analyzeIslands({ graph, root: dir, pageFiles: [pageFile], specialFiles: [] })
+      const problems = renderProblems(graph.analyses.get(pageFile)!, plan, pageFile, 'src/routes/index.tsx', 'prunelle check').map(p => p.message)
+      expect(problems.some(m => m.includes('cannot pass a ref to <Button>'))).toBe(true)
+      expect(problems.some(m => m.includes('cannot pass event handler "onClick" to <Button>') && problems.filter(x => x.includes('to <Button>')).length >= 3)).toBe(true)
+      expect(problems.some(m => m.includes('cannot pass event handler "onClick" to <Tag>'))).toBe(true)
+      expect(problems.some(m => m.includes('cannot pass JSX at "items[0].content" from a server component into island <Tabs>'))).toBe(true)
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('island-promote promotes @prunellejs/* and linked workspace components under node_modules and drops stale spread-handler warnings after promotion', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-promote-nm-'))
+    try {
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      mkdirSync(join(dir, 'src/components'), { recursive: true })
+      mkdirSync(join(dir, 'node_modules/@prunellejs/test-kit/src'), { recursive: true })
+      mkdirSync(join(dir, 'workspace-pkg/src'), { recursive: true })
+      mkdirSync(join(dir, 'node_modules/@ws'), { recursive: true })
+      symlinkSync('../../workspace-pkg', join(dir, 'node_modules/@ws/kit'))
+
+      writeFileSync(join(dir, 'node_modules/@prunellejs/test-kit/package.json'), JSON.stringify({ name: '@prunellejs/test-kit', type: 'module', exports: { '.': './src/Badge.tsx' } }))
+      writeFileSync(join(dir, 'node_modules/@prunellejs/test-kit/src/state.ts'), 'import { signal } from \'prunelle\'\nexport const count = signal(0)\n')
+      writeFileSync(join(dir, 'node_modules/@prunellejs/test-kit/src/Badge.tsx'), 'import { count } from \'./state\'\nexport function Badge() { return <output>{count.value}</output> }\n')
+
+      writeFileSync(join(dir, 'workspace-pkg/package.json'), JSON.stringify({ name: '@ws/kit', type: 'module', exports: { '.': './src/Meter.tsx' } }))
+      writeFileSync(join(dir, 'workspace-pkg/src/state.ts'), 'import { signal } from \'prunelle\'\nexport const level = signal(1)\n')
+      writeFileSync(join(dir, 'workspace-pkg/src/Meter.tsx'), 'import { level } from \'./state\'\nexport function Meter() { return <output>{level.value}</output> }\n')
+
+      writeFileSync(join(dir, 'src/state.ts'), 'import { signal } from \'prunelle\'\nexport const shared = signal(0)\n')
+      const panelFile = join(dir, 'src/components/Panel.tsx')
+      writeFileSync(panelFile, [
+        'import { shared } from \'../state\'',
+        'function Btn(props: Record<string, unknown>) { return <button type="button" {...props} /> }',
+        'export function Panel() { return <div>{shared.value}<Btn onClick={() => shared.value++} /></div> }',
+      ].join('\n'))
+      const pageFile = join(dir, 'src/routes/index.tsx')
+      writeFileSync(pageFile, [
+        'import { Badge } from \'@prunellejs/test-kit\'',
+        'import { Meter } from \'@ws/kit\'',
+        'import { Panel } from \'../components/Panel\'',
+        'export default function Home() { return <main><Badge /><Meter /><Panel /></main> }',
+      ].join('\n'))
+
+      const graph = new ModuleGraph(dir)
+      graph.load(pageFile)
+      // Before promotion, Panel had a stale static spread-handler warning.
+      expect(graph.analyses.get(panelFile)!.warnings.some(w => w.message.includes('will not bind because <Btn> is static'))).toBe(true)
+
+      const plan = analyzeIslands({ graph, root: dir, pageFiles: [pageFile], specialFiles: [] })
+      const islandNames = [...plan.targets.values()].map(t => t.exportName).sort()
+      expect(islandNames).toEqual(['Badge', 'Meter', 'Panel'])
+      // After promotion, Panel's stale static spread-handler warning must be filtered out!
+      expect(graph.analyses.get(panelFile)!.warnings.some(w => w.message.includes('will not bind because <Btn> is static'))).toBe(false)
+    }
+    finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
