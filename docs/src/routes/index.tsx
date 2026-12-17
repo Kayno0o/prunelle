@@ -45,15 +45,15 @@ const HIGHLIGHTS = [
 
 // bench:start
 const BENCH = [
-  { name: 'prunelle', kind: 'full framework', products: '3.4 KB', table: '6.2 KB', ssr: '8,752', rows: '226.5 ms', build: '74.5 ms' },
-  { name: 'kay v1', kind: 'full framework', products: '10.0 KB', table: '12.1 KB', ssr: '3,556', rows: '245.7 ms', build: '432 ms' },
-  { name: 'Solid', kind: 'bare library', products: '7.4 KB', table: '7.4 KB', ssr: '1,574', rows: '238.5 ms', build: '144 ms' },
-  { name: 'SolidStart', kind: 'full framework', products: '30.6 KB', table: '15.3 KB', ssr: '407', rows: '239.9 ms', build: '2,678 ms' },
-  { name: 'Svelte', kind: 'bare library', products: '20.0 KB', table: '20.0 KB', ssr: '3,568', rows: '244.6 ms', build: '97.3 ms' },
-  { name: 'SvelteKit', kind: 'full framework', products: '33.7 KB', table: '33.9 KB', ssr: '943', rows: '249.7 ms', build: '736 ms' },
-  { name: 'Astro', kind: 'full framework', products: '7.8 KB', table: '8.7 KB', ssr: '1,774', rows: '228.6 ms', build: '578 ms' },
-  { name: 'Next.js', kind: 'full framework', products: '112.5 KB', table: '113.4 KB', ssr: 'not measured', rows: '362.0 ms', build: '2,118 ms' },
-  { name: 'Nuxt', kind: 'full framework', products: '68.7 KB', table: '64.9 KB', ssr: '533', rows: '260.1 ms', build: '1,920 ms' },
+  { name: 'prunelle', kind: 'full framework', products: '3.5 KB', table: '6.4 KB', ssr: '7,215', rows: '278.1 ms', build: '117 ms' },
+  { name: 'kay v1', kind: 'full framework', products: '10.0 KB', table: '12.1 KB', ssr: '2,883', rows: '312.2 ms', build: '745 ms' },
+  { name: 'Solid', kind: 'bare library', products: '7.4 KB', table: '7.4 KB', ssr: '1,347', rows: '287.5 ms', build: '242 ms' },
+  { name: 'SolidStart', kind: 'full framework', products: '30.6 KB', table: '15.3 KB', ssr: '331', rows: '280.9 ms', build: '2,931 ms' },
+  { name: 'Svelte', kind: 'bare library', products: '20.0 KB', table: '20.0 KB', ssr: '2,798', rows: '294.7 ms', build: '132 ms' },
+  { name: 'SvelteKit', kind: 'full framework', products: '33.7 KB', table: '33.9 KB', ssr: '745', rows: '322.2 ms', build: '1,119 ms' },
+  { name: 'Astro', kind: 'full framework', products: '7.8 KB', table: '8.7 KB', ssr: '1,373', rows: '301.3 ms', build: '891 ms' },
+  { name: 'Next.js', kind: 'full framework', products: '112.5 KB', table: '113.4 KB', ssr: 'not measured', rows: '428.6 ms', build: '2,935 ms' },
+  { name: 'Nuxt', kind: 'full framework', products: '68.7 KB', table: '64.9 KB', ssr: '427', rows: '314.7 ms', build: '2,663 ms' },
 ]
 // bench:end
 
