@@ -159,7 +159,8 @@ function dispatchDep(dep: DepNode): void {
   else if (propagate(dep, q, (typeof PRUNELLE_COMPUTED === 'undefined' || PRUNELLE_COMPUTED) ? propWave : 0)) {
     hasQueuedParent = true
   }
-  flush()
+  if (batchDepth === 0)
+    flush()
 }
 
 export interface SignalOptions<T> {
@@ -460,18 +461,21 @@ export function domEffect(fn: () => void): void {
     node.e = ++globalEpoch
     currentSub = node
     currentOwner = node
-    let threw = true
     try {
       fn()
-      threw = false
     }
-    finally {
+    catch (err) {
       node.f &= ~F.RUNNING
       currentSub = prevSub
       currentOwner = parent
-      if (threw) disposeOwner(node)
-      if (!nested) flushAfterBatch(threw)
+      disposeOwner(node)
+      if (!nested) flushAfterBatch(true)
+      throw err
     }
+    node.f &= ~F.RUNNING
+    currentSub = prevSub
+    currentOwner = parent
+    if (!nested) flushAfterBatch(false)
   }
   if (!node.d && !(node.f & (F.PARENT | F.KEPT))) unadopt(node)
 }

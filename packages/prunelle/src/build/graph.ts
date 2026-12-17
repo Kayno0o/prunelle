@@ -33,6 +33,7 @@ export interface CachedClientBuild {
   regionScript: string | undefined
   reviveScript: string | undefined
   chunkImports: Record<string, string[]>
+  directEagerIslands?: boolean | undefined
 }
 
 export interface CachedServerBuild {

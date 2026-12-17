@@ -139,12 +139,17 @@ export function analyzeBundleWeights(
   }
 
   const routes: RouteBundleMetrics[] = manifest.routes.map((r) => {
+    const eager = r.eagerIslandChunks ?? r.islandChunks
+    const directRoute = manifest.directEagerIslands === true
+      && manifest.runtimeOnEveryPage !== true
+      && r.usesRegion !== true
+      && r.islandChunks.length > 0
+      && eager.length === r.islandChunks.length
     const eagerJsRoots: string[] = []
-    if ((r.islandChunks.length > 0 || manifest.runtimeOnEveryPage === true) && manifest.runtimeScript !== undefined)
+    if (((r.islandChunks.length > 0 && !directRoute) || manifest.runtimeOnEveryPage === true) && manifest.runtimeScript !== undefined)
       eagerJsRoots.push(manifest.runtimeScript)
     if (r.usesRegion === true && manifest.regionScript !== undefined)
       eagerJsRoots.push(manifest.regionScript)
-    const eager = r.eagerIslandChunks ?? r.islandChunks
     for (const c of eager)
       eagerJsRoots.push(c)
     const islands: RouteIsland[] = []

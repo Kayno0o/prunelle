@@ -2,9 +2,9 @@
 // Accessible Tabs primitive with rich labels, controlled/uncontrolled/signal state, optional decoupled panels, and roving keyboard navigation.
 
 import type { PrunelleChild, Signal } from 'prunelle'
-import { computed } from 'prunelle'
+import { computed, selector, signal } from 'prunelle'
 import { nextUiId } from './behaviors'
-import { createTabs } from './tabs-state'
+import { handleTabKeyDown } from './tabs-state'
 
 export interface TabDef {
   id: string
@@ -33,7 +33,8 @@ function isSignal(value: unknown): value is Signal<string> {
 
 export function Tabs(props: TabsProps) {
   const baseId = props.id ?? nextUiId('pru-tabs')
-  const uncontrolled = createTabs(props.defaultValue ?? '')
+  const uncontrolled = signal(props.defaultValue ?? '')
+  const uncontrolledSel = selector(() => uncontrolled.value)
   // Lazy computed evaluates `props.items` once per update inside JSX so JSX labels/content are never constructed before hydration enters the list or duplicated across triggers and panels.
   const items = computed(() => props.items)
   const itemIds = computed(() => items.value.map(i => i.id))
@@ -46,13 +47,13 @@ export function Tabs(props: TabsProps) {
       return props.value.value
     if (props.value !== undefined)
       return props.value
-    return uncontrolled.active.value || firstId()
+    return uncontrolled.value || firstId()
   }
 
   const isActive = (id: string): boolean => {
     if (props.active === undefined && props.value === undefined) {
-      const cur = uncontrolled.active.value
-      return cur ? uncontrolled.isActive(id) : id === firstId()
+      const cur = uncontrolled.value
+      return cur ? uncontrolledSel.is(id) : id === firstId()
     }
     return activeId() === id
   }
@@ -63,27 +64,12 @@ export function Tabs(props: TabsProps) {
     else if (isSignal(props.value))
       props.value.value = id
     else if (props.value === undefined)
-      uncontrolled.select(id)
+      uncontrolled.value = id
     props.onChange?.(id)
   }
 
   const onKeyDown = (e: KeyboardEvent) => {
-    const ids = itemIds.peek()
-    const idx = ids.indexOf(activeId())
-    if (idx === -1 || ids.length === 0)
-      return
-    let next = -1
-    if (e.key === 'ArrowRight') next = (idx + 1) % ids.length
-    else if (e.key === 'ArrowLeft') next = (idx - 1 + ids.length) % ids.length
-    else if (e.key === 'Home') next = 0
-    else if (e.key === 'End') next = ids.length - 1
-    if (next === -1)
-      return
-    e.preventDefault()
-    select(ids[next]!)
-    const tablist = (e.currentTarget as HTMLElement | null)?.closest('[role="tablist"]')
-    const buttons = tablist?.querySelectorAll<HTMLElement>('[role="tab"]')
-    buttons?.[next]?.focus()
+    handleTabKeyDown(e, itemIds.peek(), activeId(), select)
   }
 
   return (

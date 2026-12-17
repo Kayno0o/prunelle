@@ -467,7 +467,7 @@ async function runBuild(run: BuildRun, bundleModPromise: Promise<typeof import('
   await host.precompressOutput(client.emittedBytes)
 
   const manifest: BuildManifest = {
-    runtimeScript: client.runtimeScript, regionScript: client.regionScript, reviveScript: client.reviveScript, chunkImports: client.chunkImports, runtimeOnEveryPage: plugins.some(p => Boolean(p.clientEntry)),
+    runtimeScript: client.runtimeScript, regionScript: client.regionScript, reviveScript: client.reviveScript, chunkImports: client.chunkImports, runtimeOnEveryPage: plugins.some(p => Boolean(p.clientEntry)), directEagerIslands: client.directEagerIslands,
     styles: client.styleUrls,
     globalStyles,
     ...(host.headTags.length > 0 ? { headTags: host.headTags } : {}),

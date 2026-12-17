@@ -170,6 +170,8 @@ export interface ClientBuild {
   reviveScript: string | undefined
   /** Entry URL to the chunks it imports statically, transitively, for the page's preloads. */
   chunkImports: Record<string, string[]>
+  /** True when eager-only routes can load island chunks directly as `<script type="module">` without `runtime.js` (#362). */
+  directEagerIslands?: boolean | undefined
   metafile: Bun.BuildOutput['metafile']
   /** Already-read client JS output bytes, reused by precompression to avoid a second disk read. */
   emittedBytes?: Map<string, Uint8Array<ArrayBuffer>> | undefined
@@ -265,8 +267,11 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[], preco
     return reused
 
   // Bun hashes an entry's path into its chunk name, so the entries use one stable virtual path per app: a dev rebuild or a static stage keeps every unchanged chunk name without touching disk.
+  const directEagerIslands = !env.isDev && islands.targets.size > 0 && pluginClientEntries.length === 0 && !runtimeFeatures.hasDynamicIslands && !loaderFeatures.hasSlots && !loaderFeatures.hasScriptProps
+  if (directEagerIslands)
+    result.directEagerIslands = true
   const entriesDir = join(root, '.prunelle-cache/entries')
-  const { entryPoints, files: entryFiles, islandEntryToKey, runtimeEntryPath, regionEntryPath } = writeClientEntries(env, entriesDir, { pluginClientEntries, hasRegions, hasClientOnlyHydrate, standaloneCss, publicEnvUrl: runtimeFeatures.hasPublicEnv ? `${env.assetPrefix}/${PUBLIC_ENV_FILE}` : undefined })
+  const { entryPoints, files: entryFiles, islandEntryToKey, runtimeEntryPath, regionEntryPath } = writeClientEntries(env, entriesDir, { pluginClientEntries, hasRegions, hasClientOnlyHydrate, directEager: directEagerIslands, standaloneCss, publicEnvUrl: runtimeFeatures.hasPublicEnv ? `${env.assetPrefix}/${PUBLIC_ENV_FILE}` : undefined })
 
   const clientLeaks = new Set<string>()
   const inlinedEnvKey = (key: string): boolean => key === 'NODE_ENV' || `process.env.${key}` in envDefines
@@ -385,6 +390,7 @@ function reuseClientBuild(env: BundleEnv, clientSignature: string): ClientBuild 
     regionScript: cache.lastClient.regionScript,
     reviveScript: cache.lastClient.reviveScript,
     chunkImports: cache.lastClient.chunkImports,
+    directEagerIslands: cache.lastClient.directEagerIslands,
     metafile: undefined,
   }
 }
@@ -434,6 +440,7 @@ function rememberClientBuild(
     regionScript: result.regionScript,
     reviveScript: result.reviveScript,
     chunkImports: result.chunkImports,
+    directEagerIslands: result.directEagerIslands,
   }
 }
 

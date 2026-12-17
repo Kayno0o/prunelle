@@ -551,8 +551,8 @@ export interface ClientEntryFiles {
   regionEntryPath: string | undefined
 }
 
-export function writeClientEntries(env: BundleEnv, entriesDir: string, options: { pluginClientEntries: string[], hasRegions: boolean, hasClientOnlyHydrate: boolean, standaloneCss: string[], publicEnvUrl?: string | undefined }): ClientEntryFiles {
-  const { pluginClientEntries, hasRegions, hasClientOnlyHydrate, publicEnvUrl } = options
+export function writeClientEntries(env: BundleEnv, entriesDir: string, options: { pluginClientEntries: string[], hasRegions: boolean, hasClientOnlyHydrate: boolean, directEager?: boolean | undefined, standaloneCss: string[], publicEnvUrl?: string | undefined }): ClientEntryFiles {
+  const { pluginClientEntries, hasRegions, hasClientOnlyHydrate, directEager, publicEnvUrl } = options
   const out: ClientEntryFiles = { entryPoints: [], files: {}, islandEntryToKey: new Map(), runtimeEntryPath: undefined, regionEntryPath: undefined }
   if (env.islands.targets.size > 0 || pluginClientEntries.length > 0) {
     const runtimeLines: string[] = []
@@ -578,11 +578,20 @@ export function writeClientEntries(env: BundleEnv, entriesDir: string, options: 
   const domExports = `export { hydrate${hasClientOnlyHydrate ? ', mount' : ''} } from 'prunelle/internal/dom';\n${env.isDev ? `export { hotMount } from 'prunelle/internal/hot';\n` : ''}`
   for (const [key, target] of env.islands.targets) {
     const entryPath = join(entriesDir, `${target.id}.ts`)
-    const exportStmt = target.exportName === 'default'
-      ? `export { default } from ${JSON.stringify(target.file)};\n`
-      : `export { ${target.exportName} as default } from ${JSON.stringify(target.file)};\n`
-    // Imported first, so the global it sets exists before any island code runs.
-    out.files[entryPath] = (publicEnvUrl === undefined ? '' : `import ${JSON.stringify(publicEnvUrl)};\n`) + exportStmt + domExports
+    const prefix = publicEnvUrl === undefined ? '' : `import ${JSON.stringify(publicEnvUrl)};\n`
+    if (directEager === true) {
+      const importComp = target.exportName === 'default'
+        ? `import _d from ${JSON.stringify(target.file)};\n`
+        : `import { ${target.exportName} as _d } from ${JSON.stringify(target.file)};\n`
+      out.files[entryPath] = `${prefix}${importComp}import { hydrate, hydrateEager${hasClientOnlyHydrate ? ', mount' : ''} } from 'prunelle/internal/dom';\nexport { _d as default, hydrate${hasClientOnlyHydrate ? ', mount' : ''} };\nhydrateEager(import.meta.url, _d);\n`
+    }
+    else {
+      const exportStmt = target.exportName === 'default'
+        ? `export { default } from ${JSON.stringify(target.file)};\n`
+        : `export { ${target.exportName} as default } from ${JSON.stringify(target.file)};\n`
+      // Imported first, so the global it sets exists before any island code runs.
+      out.files[entryPath] = prefix + exportStmt + domExports
+    }
     out.entryPoints.push(entryPath)
     out.islandEntryToKey.set(entryPath, key)
   }

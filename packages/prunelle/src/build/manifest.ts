@@ -79,6 +79,8 @@ export interface BuildManifest {
   chunkImports?: Record<string, string[]> | undefined
   /** A plugin's `clientEntry` is in the runtime, so every page loads it, islands or not. */
   runtimeOnEveryPage?: boolean | undefined
+  /** True when island chunks self-hydrate eager `<pru-island>` elements so eager-only routes skip `runtime.js` (#362). */
+  directEagerIslands?: boolean | undefined
   styles: string[]
   /** Stylesheets applied globally (plugin CSS, ctx.addStyle, and root layout CSS) — used by _error/_404. */
   globalStyles?: string[] | undefined

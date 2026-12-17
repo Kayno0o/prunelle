@@ -595,6 +595,8 @@ export interface DocumentOptions {
   navigation?: string | undefined
   /** True when build analysis proved no element in the route carries `data-pru-keep-scroll`. */
   skipKeepScroll?: boolean | undefined
+  /** True when eager-only islands self-hydrate as `<script type="module">` without loading `runtime.js` (#362). */
+  directIslands?: boolean | undefined
 }
 
 // A tab icon link (`icon`, `shortcut icon`); an `apple-touch-icon` alone still leaves the browser asking for /favicon.ico.
@@ -602,8 +604,54 @@ export const TAB_ICON_RE = /<link\b[^>]*\brel=["']?(?:[^"'>]*\s)?icon(?=[\s"'>])
 // Named in a page with no icon of its own: the browser takes it as the icon and never requests /favicon.ico, which most apps answer with a 404.
 export const EMPTY_ICON = '<link rel="icon" href="data:,">'
 
+function renderDocumentScripts(options: DocumentOptions, hasCombinedIslandStyle: boolean): string {
+  const { runtimeScript, alwaysLoadRuntime, regionScript, buildId, preloadChunks, chunkImports, hasIslands, hasSuspense, directIslands } = options
+  const directList = directIslands === true && hasIslands && !hasSuspense && regionScript === undefined && !alwaysLoadRuntime
+    ? [...preloadChunks ?? []]
+    : undefined
+  const useDirect = directList !== undefined && directList.length > 0
+  const loadsRuntime = !useDirect && runtimeScript !== undefined && (hasIslands || alwaysLoadRuntime)
+  const preloads = new Set<string>()
+  const preload = (script: string, self: boolean): void => {
+    if (self)
+      preloads.add(script)
+    for (const dep of chunkImports?.[script] ?? [])
+      preloads.add(dep)
+  }
+  let out = ''
+  if (!hasCombinedIslandStyle && (hasIslands || (regionScript !== undefined && runtimeScript !== undefined)))
+    out += `<style>${PRUNELLE_ISLAND_STYLE}</style>`
+  if (useDirect) {
+    for (const chunk of directList)
+      preload(chunk, false)
+  }
+  else if (hasIslands) {
+    for (const chunk of preloadChunks ?? [])
+      preload(chunk, true)
+  }
+  if (loadsRuntime)
+    preload(runtimeScript, false)
+  for (const href of preloads)
+    out += `<link rel="modulepreload" href="${escAttr(href)}">`
+  if (hasSuspense)
+    out += `${hasCombinedIslandStyle ? '' : `<style>${PRUNELLE_SUSPENSE_STYLE}</style>`}<script>${PRUNELLE_STREAM_SCRIPT}</script>`
+  if (useDirect) {
+    for (const chunk of directList)
+      out += `<script type="module" src="${escAttr(chunk)}"></script>`
+  }
+  else if (loadsRuntime) {
+    out += `<script type="module" src="${escAttr(runtimeScript)}"></script>`
+  }
+  if (regionScript !== undefined) {
+    const buildAttr = buildId === undefined ? '' : ` data-pru-build="${escAttr(buildId)}"`
+    const runtimeAttr = !loadsRuntime && runtimeScript !== undefined ? ` data-pru-runtime="${escAttr(runtimeScript)}"` : ''
+    out += `<script type="module" src="${escAttr(regionScript)}"${buildAttr}${runtimeAttr}></script>`
+  }
+  return out
+}
+
 export function renderDocument(options: DocumentOptions): string {
-  const { body, head = '', headTags, lang = 'en', htmlAttrs, runtimeScript, alwaysLoadRuntime, regionScript, buildId, preloadChunks, chunkImports, styles, hasIslands, hasSuspense, hasFavicon, navigation, skipKeepScroll } = options
+  const { body, head = '', headTags, lang = 'en', htmlAttrs, styles, hasSuspense, hasFavicon, navigation, skipKeepScroll } = options
   let headExtra = head
 
   if (headTags !== undefined) {
@@ -622,36 +670,8 @@ export function renderDocument(options: DocumentOptions): string {
   if (navigation !== undefined)
     headExtra += navigation
 
-  const loadsRuntime = runtimeScript !== undefined && (hasIslands || alwaysLoadRuntime)
-  const preloads = new Set<string>()
-  const preload = (script: string, self: boolean): void => {
-    if (self)
-      preloads.add(script)
-    for (const dep of chunkImports?.[script] ?? [])
-      preloads.add(dep)
-  }
   const hasCombinedIslandStyle = headExtra.includes('pru-island,pru-slot,pru-s{display:contents}')
-  if (!hasCombinedIslandStyle && (hasIslands || (regionScript !== undefined && runtimeScript !== undefined)))
-    headExtra += `<style>${PRUNELLE_ISLAND_STYLE}</style>`
-  if (hasIslands) {
-    for (const chunk of preloadChunks ?? [])
-      preload(chunk, true)
-  }
-  if (loadsRuntime)
-    preload(runtimeScript, false)
-  for (const href of preloads)
-    headExtra += `<link rel="modulepreload" href="${escAttr(href)}">`
-
-  if (hasSuspense)
-    headExtra += `${hasCombinedIslandStyle ? '' : `<style>${PRUNELLE_SUSPENSE_STYLE}</style>`}<script>${PRUNELLE_STREAM_SCRIPT}</script>`
-
-  if (loadsRuntime)
-    headExtra += `<script type="module" src="${escAttr(runtimeScript)}"></script>`
-  if (regionScript !== undefined) {
-    const buildAttr = buildId === undefined ? '' : ` data-pru-build="${escAttr(buildId)}"`
-    const runtimeAttr = !loadsRuntime && runtimeScript !== undefined ? ` data-pru-runtime="${escAttr(runtimeScript)}"` : ''
-    headExtra += `<script type="module" src="${escAttr(regionScript)}"${buildAttr}${runtimeAttr}></script>`
-  }
+  headExtra += renderDocumentScripts(options, hasCombinedIslandStyle)
 
   let attrStr = ''
   const effectiveLang = htmlAttrs?.lang ?? lang

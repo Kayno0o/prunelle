@@ -82,6 +82,39 @@ export function hydrate(container: Element, render: () => Node | DocumentFragmen
   return process.env.NODE_ENV !== 'production' ? (globalThis as HmrHost).__pruHmr?.keep(dispose) ?? dispose : dispose
 }
 
+let eagerIdSeq = 0
+
+// Hydrates static eager `<pru-island>` elements for this chunk directly when a route skips `runtime.js` (#362).
+// Islands already claimed by `runtime.js` (`_s`) or carrying a non-load strategy (`h`) are skipped.
+export function hydrateEager(url: string, Comp: (props: Record<string, unknown>) => Node | DocumentFragment | null): void {
+  if (typeof document === 'undefined')
+    return
+  const proto = url.indexOf('://')
+  const slash = proto >= 0 ? url.indexOf('/', proto + 3) : -1
+  const path = slash >= 0 ? url.slice(slash) : url
+  const list = document.getElementsByTagName('pru-island')
+  for (let i = 0; i < list.length; i++) {
+    const el = list[i]!
+    const ie = el as HTMLElement & { _s?: boolean, _d?: () => void }
+    if (ie._s || el.hasAttribute('h'))
+      continue
+    const c = el.getAttribute('c')
+    if (c !== path && c !== url)
+      continue
+    ie._s = true
+    try {
+      const raw = el.getAttribute('p')
+      const props = (raw ? JSON.parse(raw) : {}) as Record<string, unknown>
+      const idPrefix = (typeof PRUNELLE_USE_ID === 'undefined' || PRUNELLE_USE_ID) ? (el.getAttribute('i') ?? `c${eagerIdSeq++}-`) : undefined
+      ie._d = hydrate(el, () => Comp(props), idPrefix)
+      el.setAttribute('data-hydrated', '')
+    }
+    catch (err) {
+      console.error(`[pru-island] failed to hydrate ${c}:`, err)
+    }
+  }
+}
+
 export function mount(container: Element, render: () => Node | DocumentFragment | null, idPrefix?: string): () => void {
   const owner = createOwner(undefined)
   if ((typeof PRUNELLE_USE_ID === 'undefined' || PRUNELLE_USE_ID) && idPrefix !== undefined)

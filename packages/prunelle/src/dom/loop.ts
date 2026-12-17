@@ -456,21 +456,16 @@ function runLoop<T>(
       row.index = new SignalNode(idx)
     setOwner(row)
     let raw: ReturnType<RenderRow<T>>
-    let ok = false
     try {
       raw = (typeof PRUNELLE_LOOP_INDEX === 'undefined' || PRUNELLE_LOOP_INDEX) ? renderRow(row, row.index) : renderRow(row)
-      ok = true
+      setOwner(undefined)
     }
     catch (err) {
+      setOwner(undefined)
       if (!failed) {
         failed = true
         ;(dropErrors ??= []).push(err)
       }
-    }
-    finally {
-      setOwner(undefined)
-    }
-    if (!ok) {
       dropRow(row)
       row.key = Symbol()
       return row

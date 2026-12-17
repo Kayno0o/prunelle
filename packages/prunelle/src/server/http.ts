@@ -261,18 +261,21 @@ export const MIME: Record<string, string> = {
 
 const ISLAND_TAG_RE = /<pru-island c="([^"]+)"([^>]*)>/g
 
-export function extractRenderedIslands(html: string): { hasIslands: boolean, eagerChunks: string[] } {
+export function extractRenderedIslands(html: string): { hasIslands: boolean, eagerChunks: string[], hasDeferred: boolean } {
   let hasIslands = false
+  let hasDeferred = false
   const eager = new Set<string>()
   ISLAND_TAG_RE.lastIndex = 0
   let m: RegExpExecArray | null
   while ((m = ISLAND_TAG_RE.exec(html)) !== null) {
     hasIslands = true
     const attrs = m[2] ?? ''
-    if (!attrs.includes(' h="'))
+    if (attrs.includes(' h="'))
+      hasDeferred = true
+    else
       eager.add(m[1]!)
   }
-  return { hasIslands, eagerChunks: [...eager] }
+  return { hasIslands, eagerChunks: [...eager], hasDeferred }
 }
 
 export interface RequestContextOptions {

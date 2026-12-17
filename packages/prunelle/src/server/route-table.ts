@@ -85,6 +85,11 @@ function routeIdleTimeout(value: unknown): number | undefined {
 }
 
 function routeDocument(manifest: BuildManifest, entry: RouteManifestEntry, mod: LoadedPageModule, lang: string, alwaysLoadRuntime: boolean, navigation: DocumentOptions['navigation'], hasFavicon: boolean): DocumentOptions {
+  const directIslands = manifest.directEagerIslands === true
+    && !alwaysLoadRuntime
+    && entry.usesRegion !== true
+    && entry.islandChunks.length > 0
+    && (entry.eagerIslandChunks === undefined || entry.eagerIslandChunks.length === entry.islandChunks.length)
   return {
     body: '',
     headTags: mergedHeadTags(manifest, entry),
@@ -97,6 +102,7 @@ function routeDocument(manifest: BuildManifest, entry: RouteManifestEntry, mod: 
     regionScript: entry.usesRegion === true ? manifest.regionScript : undefined,
     buildId: manifest.buildId,
     styles: entry.styles ?? manifest.styles,
+    ...(directIslands ? { directIslands: true } : {}),
   }
 }
 
@@ -343,8 +349,9 @@ async function renderPageDocument(
     return { kind: 'stream', response }
   }
 
-  const docHtml = renderFromDynamicShell(route.dynamicShell, body, docHead.head, docHead.lang, docHead.htmlAttrs, hasIslands, preloadChunks)
-    ?? renderDocument({ ...doc, body, head: docHead.head, lang: docHead.lang, htmlAttrs: docHead.htmlAttrs, preloadChunks, hasIslands, skipKeepScroll: entry.usesKeepScroll === false })
+  const disableDirect = rctx.revives || renderedIslands.hasDeferred
+  const docHtml = (disableDirect ? undefined : renderFromDynamicShell(route.dynamicShell, body, docHead.head, docHead.lang, docHead.htmlAttrs, hasIslands, preloadChunks))
+    ?? renderDocument({ ...doc, ...(disableDirect ? { directIslands: false } : {}), body, head: docHead.head, lang: docHead.lang, htmlAttrs: docHead.htmlAttrs, preloadChunks, hasIslands, skipKeepScroll: entry.usesKeepScroll === false })
   const html = deps.hasHtmlTransformers ? await deps.applyHtmlTransforms(docHtml, ctx.url, ctx.request, hookCtx) : docHtml
   const finalStyleHashes = deps.hasHtmlTransformers ? mergeStyleHashes(trustedStyleHashes, addedInlineStyleHashes(docHtml, html)) : trustedStyleHashes
   endTimer(timing, 'render', renderStart)

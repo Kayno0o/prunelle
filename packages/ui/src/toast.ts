@@ -141,8 +141,7 @@ export const toast = {
     const s = getToastStore()
     if (!s)
       return
-    clearTimeout(s.t.get(id)?.h)
-    s.t.delete(id)
+    cancelToastTimer(id)
     s.i.value = s.i.value.filter(x => x.id !== id)
   },
   clear() {

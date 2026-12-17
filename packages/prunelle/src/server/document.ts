@@ -155,19 +155,22 @@ export function revivePreload(rctx: RenderContext, reviveScript: string | undefi
   return rctx.revives && reviveScript !== undefined ? [reviveScript] : []
 }
 
-export function resolveRenderedIslands(rctx: RenderContext, body: string): { hasIslands: boolean, eagerChunks: string[] } {
+export function resolveRenderedIslands(rctx: RenderContext, body: string): { hasIslands: boolean, eagerChunks: string[], hasDeferred: boolean } {
   if (rctx.hasIslands) {
     const eagerChunks: string[] = []
+    let hasDeferred = false
     for (const [chunk, eager] of rctx.renderedIslands) {
       if (eager)
         eagerChunks.push(chunk)
+      else
+        hasDeferred = true
     }
-    return { hasIslands: true, eagerChunks }
+    return { hasIslands: true, eagerChunks, hasDeferred }
   }
   // Fallback only if raw HTML injected a <pru-island> without going through ssrIsland/ssrIslandStatic.
   if (body.includes('<pru-island'))
     return extractRenderedIslands(body)
-  return { hasIslands: false, eagerChunks: [] }
+  return { hasIslands: false, eagerChunks: [], hasDeferred: false }
 }
 
 export interface DynamicDocShell {

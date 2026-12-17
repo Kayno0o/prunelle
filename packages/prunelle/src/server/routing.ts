@@ -252,13 +252,13 @@ export interface FastStaticPageOptions {
 }
 
 function buildFastDocShell(doc: DocumentOptions, eagerChunks: string[], reviveScript: string | undefined, hasIslands: boolean): { docPrefix: string, revivingPrefix: string, docSuffix: string } {
-  const shellAround = (preloadChunks: string[]): [string, string] => {
-    const shell = renderDocument({ ...doc, body: '\0', preloadChunks, hasIslands })
+  const shellAround = (preloadChunks: string[], directIslands = doc.directIslands): [string, string] => {
+    const shell = renderDocument({ ...doc, directIslands, body: '\0', preloadChunks, hasIslands })
     const splitAt = shell.indexOf('\0')
     return [shell.slice(0, splitAt), shell.slice(splitAt + 1)]
   }
   const [docPrefix, docSuffix] = shellAround(eagerChunks)
-  const revivingPrefix = reviveScript === undefined ? docPrefix : shellAround([...eagerChunks, reviveScript])[0]
+  const revivingPrefix = reviveScript === undefined ? docPrefix : shellAround([...eagerChunks, reviveScript], false)[0]
   return { docPrefix, revivingPrefix, docSuffix }
 }
 

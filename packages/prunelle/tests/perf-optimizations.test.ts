@@ -5,8 +5,10 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { build } from '../src/build/index'
+import { Window } from 'happy-dom'
+import { analyzeBundleWeights, build } from '../src/build/index'
 import { compileDom, compileSsr } from '../src/compiler/index'
+import { hydrateEager } from '../src/dom/index'
 import { batch, effect, root, signal } from '../src/reactivity/index'
 import { CompressionCache, pickEncoding } from '../src/server/compress'
 import { createHealthHandler } from '../src/server/health'
@@ -442,5 +444,90 @@ describe('performance optimizations', () => {
     const counterAsset = Object.values(manifest.islands)[0]!.replace(/^\/_pru\//, '')
     const counterJs = readFileSync(join(rootDir, 'dist/client', counterAsset), 'utf8')
     expect(counterJs).not.toContain('createDocumentFragment')
+  })
+
+  test('direct eager island routes skip runtime.js while deferred and region routes still load it (#362)', async () => {
+    const root = makeTempApp({
+      'src/components/Counter.tsx': `
+        import { signal } from 'prunelle'
+        export function Counter({ start = 0 }: { start?: number }) {
+          const n = signal(start)
+          return <button type="button" onClick={() => n.value++}>{n.value}</button>
+        }
+      `,
+      'src/routes/index.tsx': `
+        import { Counter } from '../components/Counter'
+        export default function Home() { return <main><Counter start={2} /></main> }
+      `,
+      'src/routes/lazy.tsx': `
+        import { Counter } from '../components/Counter'
+        export default function Lazy() { return <main><Counter start={0} $hydrate="visible" /></main> }
+      `,
+      'src/routes/panel.tsx': `
+        import { Region } from 'prunelle'
+        import { Counter } from '../components/Counter'
+        export default function Panel() { return <Region name="box"><Counter start={0} /></Region> }
+      `,
+    })
+
+    const manifest = await build({ root, minify: true })
+    expect(manifest.directEagerIslands).toBe(true)
+    const counterUrl = Object.values(manifest.islands)[0]!
+    const runtimeUrl = manifest.runtimeScript!
+
+    const report = analyzeBundleWeights(manifest, join(root, 'dist/client'))
+    const homeWeight = report.routes.find(r => r.path === '/')!
+    const lazyWeight = report.routes.find(r => r.path === '/lazy')!
+    expect(homeWeight.jsFiles).toBe(1)
+    expect(lazyWeight.jsFiles).toBe(1)
+
+    const app = await createServer({ root })
+    try {
+      const homeHtml = await (await app.handle(new Request('http://localhost/'))).text()
+      expect(homeHtml).toContain(`<script type="module" src="${counterUrl}"></script>`)
+      expect(homeHtml).not.toContain(`<script type="module" src="${runtimeUrl}"></script>`)
+
+      const lazyHtml = await (await app.handle(new Request('http://localhost/lazy'))).text()
+      expect(lazyHtml).toContain(`<script type="module" src="${runtimeUrl}"></script>`)
+      expect(lazyHtml).not.toContain(`<script type="module" src="${counterUrl}"></script>`)
+
+      const panelHtml = await (await app.handle(new Request('http://localhost/panel'))).text()
+      expect(panelHtml).toContain(`<script type="module" src="${runtimeUrl}"></script>`)
+      expect(panelHtml).toContain(`src="${manifest.regionScript}"`)
+    }
+    finally {
+      await app.dispose?.()
+    }
+  })
+
+  test('hydrateEager hydrates matching eager islands once and skips deferred or claimed islands (#362)', () => {
+    const win = new Window()
+    const prevDoc = globalThis.document
+    globalThis.document = win.document as unknown as Document
+    try {
+      win.document.body.innerHTML = [
+        '<pru-island id="a" c="/_pru/counter-abc.js" p="{&quot;start&quot;:3}"><button>3</button></pru-island>',
+        '<pru-island id="b" c="/_pru/counter-abc.js" h="visible"><button>0</button></pru-island>',
+        '<pru-island id="c" c="/_pru/counter-abc.js"><button>0</button></pru-island>',
+        '<pru-island id="d" c="/_pru/other-xyz.js"><button>0</button></pru-island>',
+      ].join('')
+      ;(win.document.getElementById('c') as unknown as { _s?: boolean })._s = true
+
+      const seen: number[] = []
+      hydrateEager('http://localhost:3000/_pru/counter-abc.js', (props) => {
+        seen.push(Number(props.start ?? -1))
+        return null
+      })
+
+      expect(seen).toEqual([3])
+      expect(win.document.getElementById('a')!.hasAttribute('data-hydrated')).toBe(true)
+      expect(win.document.getElementById('b')!.hasAttribute('data-hydrated')).toBe(false)
+      expect(win.document.getElementById('c')!.hasAttribute('data-hydrated')).toBe(false)
+      expect(win.document.getElementById('d')!.hasAttribute('data-hydrated')).toBe(false)
+    }
+    finally {
+      globalThis.document = prevDoc
+      void win.close()
+    }
   })
 })
