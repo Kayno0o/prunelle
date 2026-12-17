@@ -51,10 +51,11 @@ export function toCollectionDescriptor(
   const defaultLocale = meta?.defaultLocale ?? 'en'
   const locales = meta?.locales
   const schema = meta?.schema
+  const linkPrefix = meta?.linkPrefix ?? col.linkPrefix ?? options.linkPrefix
 
   return {
     name,
-    ...(options.linkPrefix !== undefined ? { linkPrefix: options.linkPrefix } : {}),
+    ...(linkPrefix !== undefined ? { linkPrefix } : {}),
     ...(dir !== undefined ? { dir } : {}),
     localized,
     defaultLocale,

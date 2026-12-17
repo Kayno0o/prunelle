@@ -3,8 +3,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createJobs } from '../../plugin-jobs/src/index'
-import { createMailer, MailDeliveryUnknownError, MailNotConfiguredError, postmark, resend } from '../../plugin-mail/src/index'
+import { createMailer, Email, MailDeliveryUnknownError, MailNotConfiguredError, postmark, resend, Text } from '../../plugin-mail/src/index'
 import { isCertificateError } from '../../plugin-mail/src/smtp'
+import { definePlugin } from '../src/plugins/index'
 import { testApp } from '../src/test/index'
 
 const tempDirs: string[] = []
@@ -96,6 +97,61 @@ describe('mail correctness (#437, #443)', () => {
         delete process.env.NODE_ENV
       else
         process.env.NODE_ENV = env
+    }
+  })
+
+  it('isolates siteHost, serverLang, and jobs across concurrent servers sharing one mailer (#543)', async () => {
+    const sharedMail = createMailer()
+    const makeRoutePlugin = () => definePlugin({
+      name: 'test-send-route',
+      server(api) {
+        api.route('GET', '/send-test', async (ctx) => {
+          const sent = await sharedMail.send({
+            to: 'dest@example.test',
+            subject: 'Context check',
+            body: Email({ children: Text({ children: 'Hello' }) }),
+          })
+          return ctx.json({ from: sent.from, html: sent.html })
+        })
+      },
+    })
+
+    const dir = mkdtempSync(join(tmpdir(), 'prunelle-mail-543-'))
+    tempDirs.push(dir)
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Hi</h1> }\n')
+
+    const appA = await testApp({
+      root: dir,
+      site: 'https://alpha.test',
+      lang: 'fr',
+      plugins: [sharedMail, makeRoutePlugin()],
+    })
+    const appB = await testApp({
+      root: dir,
+      site: 'https://beta.test',
+      lang: 'de',
+      plugins: [sharedMail, makeRoutePlugin()],
+    })
+
+    try {
+      const resA = await (await appA.get('/send-test')).json() as { from: string, html: string }
+      expect(resA.from).toBe('noreply@alpha.test')
+      expect(resA.html).toContain('<html lang="fr"')
+
+      const resB = await (await appB.get('/send-test')).json() as { from: string, html: string }
+      expect(resB.from).toBe('noreply@beta.test')
+      expect(resB.html).toContain('<html lang="de"')
+
+      // Shutting down B must not clear A's per-server context.
+      await appB.app.dispose?.()
+      const resAAfter = await (await appA.get('/send-test')).json() as { from: string, html: string }
+      expect(resAAfter.from).toBe('noreply@alpha.test')
+      expect(resAAfter.html).toContain('<html lang="fr"')
+    }
+    finally {
+      await appA.app.dispose?.()
+      await appB.app.dispose?.()
     }
   })
 })

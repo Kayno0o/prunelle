@@ -22,6 +22,16 @@ export type McpAuthenticator = (
   ctx: RequestContext,
 ) => boolean | object | string | number | null | undefined | Promise<boolean | object | string | number | null | undefined>
 
+/** Per-request visibility predicate for `tools/list`, evaluated after `authenticate`. */
+export type McpCanListTool = (toolName: string, ctx: RequestContext) => boolean | Promise<boolean>
+
+/** Per-call authorizer evaluated after `authenticate` before a tool runs; return `false` or a denial string to reject without running the handler. */
+export type McpAuthorizeTool = (
+  toolName: string,
+  input: unknown,
+  ctx: RequestContext,
+) => boolean | string | Promise<boolean | string>
+
 /** The shortest bearer token the endpoint accepts: 32 bytes, the size of a random key. */
 export const MIN_TOKEN_BYTES = 32
 /** Wrong or missing bearer tokens one client may send per window before the endpoint answers 429. */

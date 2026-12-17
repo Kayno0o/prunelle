@@ -283,7 +283,8 @@ export function transportFromUrl(url: string): MailTransport {
     const pass = parsed.password !== '' ? decodeURIComponent(parsed.password) : undefined
     const ehloHost = parsed.searchParams.get('ehloHost') ?? undefined
     const timeoutMs = parseOptionalNumber(parsed.searchParams.get('timeoutMs'), 'timeoutMs')
-    return smtp({ host, port, secure, requireTls, disableStartTls, allowInsecureAuth, rejectUnauthorized, user, pass, ehloHost, timeoutMs })
+    const idleTimeoutMs = parseOptionalNumber(parsed.searchParams.get('idleTimeoutMs'), 'idleTimeoutMs')
+    return smtp({ host, port, secure, requireTls, disableStartTls, allowInsecureAuth, rejectUnauthorized, user, pass, ehloHost, timeoutMs, idleTimeoutMs })
   }
 
   if (protocol === 'resend:') {

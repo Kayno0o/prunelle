@@ -1,6 +1,7 @@
 // JSON-RPC 2.0 & MCP Streamable HTTP (2025-03-26) dispatcher with bounded batch execution.
 
 import type { ActionContext, ActionResult, RateLimit, RateLimiter, RequestContext, ServerAction, StandardSchemaV1 } from 'prunelle/server'
+import type { McpAuthorizeTool, McpCanListTool } from './auth'
 import type { McpPruneMode, McpToolResult } from './format'
 import type { JsonSchemaObject } from './schema'
 import { formatSchemaIssues, nodeEnv, rateLimitKey, validateSchema } from 'prunelle/server'
@@ -70,6 +71,8 @@ export interface RpcDispatcherConfig {
   listedResources: readonly { uri: string, name: string, description?: string, mimeType: string }[]
   formatResult?: ((output: unknown, toolName: string, input: unknown) => unknown) | undefined
   mapError?: ((error: unknown) => string | { message: string } | undefined) | undefined
+  canListTool?: McpCanListTool | undefined
+  authorizeTool?: McpAuthorizeTool | undefined
   /** A limiter counting under `limit`, or undefined before the server runs; one per action is kept. */
   limiterFor?: ((limit: RateLimit<ActionContext>, name: string) => RateLimiter | undefined) | undefined
 }
@@ -273,7 +276,8 @@ function refuseBatch(payload: readonly unknown[]): Response | undefined {
 
 export function createRpcDispatcher(cfg: RpcDispatcherConfig) {
   const hasResources = cfg.resourceMap.size > 0
-  const availableNamesHint = cfg.toolMap.size > 0 && cfg.toolMap.size <= 12
+  // Omit the available-tool hint when `canListTool` filters visibility so callers cannot discover hidden tools.
+  const availableNamesHint = cfg.canListTool === undefined && cfg.toolMap.size > 0 && cfg.toolMap.size <= 12
     ? ` (available: ${[...cfg.toolMap.keys()].join(', ')})`
     : ''
 
@@ -288,6 +292,23 @@ export function createRpcDispatcher(cfg: RpcDispatcherConfig) {
     if (args !== undefined && args !== null && (typeof args !== 'object' || Array.isArray(args)))
       throw Object.assign(new Error(`Invalid arguments for ${name}: expected an object`), { rpcCode: -32602 })
     let input: unknown = args ?? {}
+
+    if (cfg.authorizeTool !== undefined) {
+      let verdict: boolean | string
+      try {
+        verdict = await cfg.authorizeTool(name, input, ctx)
+      }
+      catch (err) {
+        const message = formatCaughtError(err, cfg.mapError, shouldExposeErrors(dev))
+        return { content: [{ type: 'text', text: message }], isError: true }
+      }
+      if (verdict !== true) {
+        const message = typeof verdict === 'string' && verdict.length > 0
+          ? verdict
+          : `Forbidden: not authorized to call ${name}`
+        return { content: [{ type: 'text', text: message }], isError: true }
+      }
+    }
     // When backed by an action that already declares a schema, `tool.action(input)` runs
     // `validateSchema` once inside `invokeActionCore`; re-validating here would double-run transforms/codecs.
     const actionValidates = tool.action !== undefined && tool.action.schema !== undefined
@@ -327,14 +348,35 @@ export function createRpcDispatcher(cfg: RpcDispatcherConfig) {
       case 'ping':
         return { jsonrpc: '2.0', id, result: {} }
 
-      case 'tools/list':
-        return {
-          jsonrpc: '2.0',
-          id,
-          result: {
-            tools: cfg.listedTools,
-          },
+      case 'tools/list': {
+        if (cfg.canListTool === undefined) {
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              tools: cfg.listedTools,
+            },
+          }
         }
+        try {
+          const visible: ListedTool[] = []
+          for (const tool of cfg.listedTools) {
+            if (await cfg.canListTool(tool.name, ctx))
+              visible.push(tool)
+          }
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              tools: visible,
+            },
+          }
+        }
+        catch (err) {
+          const message = formatCaughtError(err, cfg.mapError, shouldExposeErrors(dev))
+          return { jsonrpc: '2.0', id, error: { code: -32603, message } }
+        }
+      }
 
       case 'tools/call':
         return handleToolsCall(callTool, id, req.params, ctx, dev)

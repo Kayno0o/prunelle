@@ -19,6 +19,7 @@ import { defineCollection } from '@prunellejs/content'
 
 export const posts = defineCollection({
   dir: 'src/content/posts',
+  linkPrefix: '/blog',      // Populates entry.url, defaults posts.paths(), RSS, and @prunellejs/search
   localized: true,          // Reads <dir>/<locale>/<slug>.md
   defaultLocale: 'en',
   headingLinks: true,       // Wraps h2-h6 in self-referencing <a href="#id">
@@ -117,7 +118,7 @@ Markdown tables come out ready for the RGAA: every header cell gets `scope="col"
 
 ## Fast lazy rendering & O(1) lookup
 
-- `posts.all(locale)` and `posts.paths('/posts', locale)` parse frontmatter only. Entries with `draft: true` appear in `prunelle dev` and `testApp({ dev: true })`, and are omitted from `prunelle build` and RSS feeds (pass `includeDrafts: false` to hide drafts in dev too).
+- `posts.all(locale)` and `posts.paths('/posts', locale)` (or `posts.paths()` when `linkPrefix` is set on `defineCollection`) parse frontmatter only. When `linkPrefix` is set on `defineCollection`, each entry also carries `entry.url`, RSS feeds inherit it automatically (unless a feed sets its own `linkPrefix`), and `@prunellejs/search` uses it without needing a feed. Entries with `draft: true` appear in `prunelle dev` and `testApp({ dev: true })`, and are omitted from `prunelle build` and RSS feeds (pass `includeDrafts: false` to hide drafts in dev too).
 - `entry.html` and `entry.headings` render lazily and memoize on first access.
 - `posts.get(slug, locale)` resolves `<dir>/<slug>.md` directly in O(1) without scanning other files in the directory.
 

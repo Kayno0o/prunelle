@@ -1194,4 +1194,68 @@ describe('#182 content: transitive sort, unique Unicode heading ids, raw image s
       body: 'actual body',
     })
   })
+
+  it('defineCollection({ linkPrefix }) populates col.linkPrefix, entry.url, col.paths(), RSS default links, and CONTENT_COLLECTIONS_SERVICE (#543)', async () => {
+    const dir = makeTemp('prunelle-content-linkprefix-')
+    const postsDir = join(dir, 'content/posts')
+    mkdirSync(postsDir, { recursive: true })
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <h1>Home</h1> }\n')
+    writeFileSync(join(postsDir, 'hello.md'), '---\ntitle: Hello\ndate: 2026-05-01\n---\nBody\n')
+
+    const blog = defineCollection({ dir: postsDir, linkPrefix: '/blog/' })
+    expect(blog.linkPrefix).toBe('/blog')
+    expect(blog.all()[0]!.url).toBe('/blog/hello')
+    expect(blog.get('hello')!.url).toBe('/blog/hello')
+    expect(blog.paths()).toEqual(['/blog/hello'])
+    expect(blog.paths('/custom')).toEqual(['/custom/hello'])
+
+    const inheritedXml = renderRss({
+      title: 'Blog',
+      description: 'Posts',
+      site: 'https://example.com',
+      collection: blog,
+    })
+    expect(inheritedXml).toContain('<link>https://example.com/blog/hello</link>')
+
+    const overriddenXml = renderRss({
+      title: 'Blog FR',
+      description: 'Posts',
+      site: 'https://example.com',
+      linkPrefix: '/fr/blog',
+      collection: blog,
+    })
+    expect(overriddenXml).toContain('<link>https://example.com/fr/blog/hello</link>')
+
+    const rootCol = defineCollection({ dir: postsDir, linkPrefix: '/' })
+    expect(rootCol.linkPrefix).toBe('/')
+    expect(rootCol.get('hello')!.url).toBe('/hello')
+    expect(rootCol.paths()).toEqual(['/hello'])
+    expect(renderRss({ title: 'Root', description: 'Root', site: 'https://example.com', collection: rootCol })).toContain('<link>https://example.com/hello</link>')
+
+    const bareCol = defineCollection({ dir: postsDir })
+    expect(bareCol.linkPrefix).toBeUndefined()
+    expect(bareCol.get('hello')!.url).toBeUndefined()
+    expect(bareCol.paths()).toEqual(['/hello'])
+
+    // CONTENT_COLLECTIONS_SERVICE surfaces linkPrefix from defineCollection even without an RSS feed.
+    const { CONTENT_COLLECTIONS_SERVICE, definePlugin } = await import('prunelle/config')
+    let observedPrefix: string | undefined
+    const observer = definePlugin({
+      name: 'test-linkprefix-observer',
+      after: ['@prunellejs/content'],
+      async server(api) {
+        const svc = api.inject(CONTENT_COLLECTIONS_SERVICE)
+        const list = await svc?.list(api.root)
+        observedPrefix = list?.find(d => d.name === 'posts')?.linkPrefix
+      },
+    })
+    const app = await testApp({ root: dir, plugins: [content({ collections: [blog] }), observer] })
+    try {
+      expect(observedPrefix).toBe('/blog')
+    }
+    finally {
+      await app.app.dispose?.()
+    }
+  })
 })

@@ -20,6 +20,7 @@ import {
   formatPaths,
   isDevMode,
   isDraft,
+  normalizeLinkPrefix,
 } from './entry'
 import { currentDiscoverFile, registerLoadedCollection } from './registry'
 import { CONTENT_PRERENDER_SERVICE, isBuildFinished } from './service'
@@ -220,6 +221,7 @@ export function createLoaderCollection<TData = Record<string, unknown>>(
   options: LoaderCollectionOptions<TData>,
 ): AsyncCollection<TData> {
   const name = options.name ?? 'collection'
+  const linkPrefix = options.linkPrefix !== undefined ? normalizeLinkPrefix(options.linkPrefix) : undefined
   checkDurations(name, options)
   const ttlMs = options.ttlMs ?? 0
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
@@ -285,6 +287,7 @@ export function createLoaderCollection<TData = Record<string, unknown>>(
       const file = raw.id ?? `${name}:${slug}`
       entries.push(buildContentEntry({
         slug,
+        linkPrefix,
         locale: entryLocale,
         file,
         data,
@@ -327,10 +330,11 @@ export function createLoaderCollection<TData = Record<string, unknown>>(
 
   const col: AsyncCollection<TData> & InternalCollection = {
     name,
+    ...(linkPrefix !== undefined ? { linkPrefix } : {}),
     all,
     get,
     byTag: async (tag, locale) => filterByTag(await all(locale), tag),
-    paths: async (prefix = '', locale) => formatPaths(await all(locale), prefix),
+    paths: async (prefix = linkPrefix ?? '', locale) => formatPaths(await all(locale), prefix),
     clearCache() {
       buildCache = new WeakMap()
       requestCache = new WeakMap()
@@ -350,6 +354,7 @@ export function createLoaderCollection<TData = Record<string, unknown>>(
     [COLLECTION_DIR_FOR_ROOT_KEY]: () => undefined,
     [COLLECTION_META_KEY]: () => ({
       name,
+      ...(linkPrefix !== undefined ? { linkPrefix } : {}),
       localized,
       defaultLocale: getDefaultLocale(),
       locales: options.locales ?? (localized ? currentApp.locales() : undefined),

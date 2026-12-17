@@ -398,7 +398,7 @@ describe('@prunellejs/mail v0.5 (#14)', () => {
       const mock = startMockSmtpServer()
       const prevMailUrl = process.env.MAIL_URL
       try {
-        process.env.MAIL_URL = `smtp://alice:s%40cret@127.0.0.1:${mock.port}?tls=false`
+        process.env.MAIL_URL = `smtp://alice:s%40cret@127.0.0.1:${mock.port}?tls=false&idleTimeoutMs=0`
         const mailer = createMailer({ from: 'Sender <sender@example.test>' })
 
         expect(mailer.isConfigured()).toBe(true)
@@ -461,6 +461,7 @@ describe('@prunellejs/mail v0.5 (#14)', () => {
           text: 'Hello',
           sentAt: new Date().toISOString(),
         })
+        await transport.close?.()
         const tr = mock.transcripts[0]!
         expect(tr.commands).toEqual([
           'EHLO example.test',
@@ -759,5 +760,204 @@ describe('#189 htmlToText / renderMail text-part fidelity', () => {
     expect(htmlToText('<p>Before</p><pre><code>  if (a &lt; b &amp;&amp; c &gt; d)\n    return 1</code></pre><p>After</p>')).toBe(
       'Before\n\n  if (a < b && c > d)\n    return 1\n\nAfter',
     )
+  })
+})
+
+describe('#543 SMTP connection reuse', () => {
+  interface PoolMockOptions {
+    dropAfterDataOn?: number[]
+    dropOnRsetCount?: number
+  }
+
+  function startPoolingSmtpServer(options: PoolMockOptions = {}) {
+    let connections = 0
+    let rsetDropsLeft = options.dropOnRsetCount ?? 0
+    const transcripts: Array<{ commands: string[], messages: string[] }> = []
+
+    interface State {
+      connNum: number
+      buf: string
+      inData: boolean
+      tr: { commands: string[], messages: string[] }
+    }
+
+    const server = Bun.listen<State>({
+      hostname: '127.0.0.1',
+      port: 0,
+      socket: {
+        open(socket) {
+          const connNum = ++connections
+          const tr = { commands: [] as string[], messages: [] as string[] }
+          transcripts.push(tr)
+          socket.data = { connNum, buf: '', inData: false, tr }
+          socket.write('220 pool.smtp.local ESMTP ready\r\n')
+        },
+        data(socket, chunk) {
+          const state = socket.data
+          state.buf += new TextDecoder().decode(chunk)
+          for (;;) {
+            if (state.inData) {
+              const endIdx = state.buf.indexOf('\r\n.\r\n')
+              if (endIdx === -1)
+                break
+              state.tr.messages.push(state.buf.slice(0, endIdx + 2))
+              state.buf = state.buf.slice(endIdx + 5)
+              state.inData = false
+              socket.write('250 2.0.0 OK queued\r\n')
+              if (options.dropAfterDataOn?.includes(state.connNum)) {
+                socket.end()
+                return
+              }
+              continue
+            }
+            const nl = state.buf.indexOf('\r\n')
+            if (nl === -1)
+              break
+            const line = state.buf.slice(0, nl)
+            state.buf = state.buf.slice(nl + 2)
+            state.tr.commands.push(line)
+            const upper = line.toUpperCase()
+            if (upper.startsWith('EHLO ')) {
+              socket.write('250-pool.smtp.local\r\n250 AUTH PLAIN\r\n')
+            }
+            else if (upper.startsWith('AUTH PLAIN ')) {
+              socket.write('235 2.7.0 OK\r\n')
+            }
+            else if (upper === 'RSET') {
+              if (rsetDropsLeft > 0) {
+                rsetDropsLeft--
+                socket.end()
+                return
+              }
+              socket.write('250 2.0.0 Reset\r\n')
+            }
+            else if (upper.startsWith('MAIL FROM:') || upper.startsWith('RCPT TO:')) {
+              socket.write('250 2.1.0 OK\r\n')
+            }
+            else if (upper === 'DATA') {
+              state.inData = true
+              socket.write('354 Start mail input\r\n')
+            }
+            else if (upper === 'QUIT') {
+              socket.write('221 2.0.0 Bye\r\n')
+              socket.end()
+            }
+            else {
+              socket.write('500 Unrecognized\r\n')
+            }
+          }
+        },
+        error() {},
+      },
+    })
+
+    return {
+      port: server.port,
+      transcripts,
+      connections: () => connections,
+      stop: () => server.stop(true),
+    }
+  }
+
+  const makeMail = (id: string, subject = `Subject ${id}`): SentMail => ({
+    id,
+    from: 'sender@example.test',
+    to: ['dest@example.test'],
+    subject,
+    text: `Body for ${id}`,
+    sentAt: new Date().toISOString(),
+  })
+
+  it('reuses 1 TCP connection across multiple mails with RSET and sends QUIT on close()', async () => {
+    const mock = startPoolingSmtpServer()
+    const transport = smtp({ host: '127.0.0.1', port: mock.port, user: 'u', pass: 'p' })
+    try {
+      await transport.send(makeMail('m1'))
+      await transport.send(makeMail('m2'))
+      await transport.send(makeMail('m3'))
+
+      expect(mock.connections()).toBe(1)
+      const tr = mock.transcripts[0]!
+      expect(tr.messages).toHaveLength(3)
+      expect(tr.commands.filter(c => c === 'RSET')).toHaveLength(2)
+      expect(tr.commands.filter(c => c.startsWith('AUTH PLAIN '))).toHaveLength(1)
+
+      await transport.close?.()
+      expect(tr.commands.at(-1)).toBe('QUIT')
+    }
+    finally {
+      await transport.close?.()
+      mock.stop()
+    }
+  })
+
+  it('reconnects cleanly once when the server closes an idle connection or drops on RSET', async () => {
+    const dropAfter = startPoolingSmtpServer({ dropAfterDataOn: [1] })
+    const t1 = smtp({ host: '127.0.0.1', port: dropAfter.port })
+    try {
+      await t1.send(makeMail('d1'))
+      await Bun.sleep(10)
+      await t1.send(makeMail('d2'))
+      expect(dropAfter.connections()).toBe(2)
+      expect(dropAfter.transcripts.flatMap(t => t.messages)).toHaveLength(2)
+    }
+    finally {
+      await t1.close?.()
+      dropAfter.stop()
+    }
+
+    const dropRset = startPoolingSmtpServer({ dropOnRsetCount: 1 })
+    const t2 = smtp({ host: '127.0.0.1', port: dropRset.port })
+    try {
+      await t2.send(makeMail('r1'))
+      await t2.send(makeMail('r2'))
+      expect(dropRset.connections()).toBe(2)
+      expect(dropRset.transcripts[0]!.commands).toContain('RSET')
+      expect(dropRset.transcripts.flatMap(t => t.messages)).toHaveLength(2)
+    }
+    finally {
+      await t2.close?.()
+      dropRset.stop()
+    }
+  })
+
+  it('serializes concurrent sends on maxConnections: 1 and closes idle connections on timeout or server shutdown', async () => {
+    const mock = startPoolingSmtpServer()
+    const transport = smtp({ host: '127.0.0.1', port: mock.port, maxConnections: 1, idleTimeoutMs: 60 })
+    try {
+      await Promise.all(['c1', 'c2', 'c3', 'c4'].map(id => transport.send(makeMail(id))))
+      expect(mock.connections()).toBe(1)
+      const bodies = mock.transcripts[0]!.messages
+      expect(bodies).toHaveLength(4)
+      for (const id of ['c1', 'c2', 'c3', 'c4'])
+        expect(bodies.some(b => b.includes(`Body for ${id}`))).toBe(true)
+
+      await Bun.sleep(110)
+      expect(mock.transcripts[0]!.commands.at(-1)).toBe('QUIT')
+
+      await transport.send(makeMail('c5'))
+      expect(mock.connections()).toBe(2)
+    }
+    finally {
+      await transport.close?.()
+      mock.stop()
+    }
+
+    // Server shutdown closes pooled SMTP connections via onShutdown.
+    const shutdownMock = startPoolingSmtpServer()
+    const mailer = createMailer({
+      from: 'sender@example.test',
+      transport: smtp({ host: '127.0.0.1', port: shutdownMock.port, idleTimeoutMs: 30_000 }),
+    })
+    const app = await testApp({ root: minimalApp(), plugins: [mailer] })
+    try {
+      await mailer.send({ to: 'dest@example.test', subject: 'Shutdown test', text: 'hi' })
+      expect(shutdownMock.transcripts[0]!.commands.at(-1)).toBe('DATA')
+      await app.app.dispose?.()
+      expect(shutdownMock.transcripts[0]!.commands.at(-1)).toBe('QUIT')
+    }
+    finally {
+      shutdownMock.stop()
+    }
   })
 })

@@ -120,6 +120,9 @@ function startSmtpServer(options: MockServerOptions = {}): {
           else if (upper.startsWith('AUTH PLAIN ')) {
             socket.write('235 2.7.0 Authentication successful\r\n')
           }
+          else if (upper === 'RSET') {
+            socket.write('250 2.0.0 Reset\r\n')
+          }
           else if (upper.startsWith('MAIL FROM:') || upper.startsWith('RCPT TO:')) {
             socket.write('250 2.1.0 OK\r\n')
           }
@@ -683,7 +686,7 @@ describe('#227 smtp messages respect the line, header and encoding limits', () =
   it('counts the mail as sent when QUIT gets no answer after the data was accepted', async () => {
     const server = startSmtpServer({ silentQuit: true })
     try {
-      await smtp({ host: '127.0.0.1', port: server.port, timeoutMs: 60 }).send(base)
+      await smtp({ host: '127.0.0.1', port: server.port, timeoutMs: 60, idleTimeoutMs: 0 }).send(base)
       expect(server.commands.at(-1)).toBe('QUIT')
       expect(server.messages).toHaveLength(1)
     }

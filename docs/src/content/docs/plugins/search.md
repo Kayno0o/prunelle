@@ -51,10 +51,16 @@ Mark any section you want excluded from search indexing with `data-search-ignore
 
 Out of the box, `search()` mounts `GET /search` (and `/fr/search` when `@prunellejs/i18n` is active). It renders an accessible HTML5 page with `<form method="get" action="/search">`, `<input type="search" name="q">`, and `<mark>`-highlighted results — **0 B of JavaScript required**. One client may run 60 searches a minute (`rateLimit` changes it, `false` turns it off), and a query is read up to its first 8 distinct terms and 128 characters, so a long query cannot make one request scan the index thousands of times. In `prunelle build --static`, there is no server to handle `GET /search`, so the build warns unless you pass `route: false` and use `@prunellejs/search/client` instead.
 
-To build your own custom `/search` page while reusing the exact same ranking and highlighting engine, pass `route: false` and import `queryIndex` and `renderHighlightedHtml` from `@prunellejs/search`:
+To build your own custom `/search` page while reusing the exact same index, ranking, and highlighting engine without fetching your own index over HTTP, pass `route: false` and call `await getSearchIndex(locale?)` from `@prunellejs/search` inside `load()` or a route handler:
 
 ```ts
-import { queryIndex, renderHighlightedHtml } from '@prunellejs/search'
+import { getSearchIndex, queryIndex, renderHighlightedHtml } from '@prunellejs/search'
+
+export async function load(ctx) {
+  const q = ctx.url.searchParams.get('q') ?? ''
+  const index = await getSearchIndex() // defaults to the request's locale or defaultLocale
+  return { q, hits: q ? queryIndex(index, q) : [] }
+}
 ```
 
 ## Lazy `<CommandPalette>` integration

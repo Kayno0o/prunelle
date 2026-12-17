@@ -13,7 +13,8 @@ import type {
 import type { SearchBuildData, SearchDocument, SearchIndex, SearchPluginOptions } from './types'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { CONTENT_COLLECTIONS_SERVICE, definePlugin, I18N_CONFIG_SERVICE } from 'prunelle/config'
+import { CONTENT_COLLECTIONS_SERVICE, definePlugin, I18N_CONFIG_SERVICE, serviceKey } from 'prunelle/config'
+import { currentRequest, getAppContext } from 'prunelle/server'
 import { buildLocaleIndexes, extractHtmlDocument, extractMarkdownDocument, normalizeUrlPath } from './extract'
 import { queryIndex } from './engine'
 import { matchesRoute } from './routes'
@@ -241,6 +242,28 @@ function resolveRuntimeLocale(
 
 const LIVE_INDEX_TTL_MS = 60_000
 
+interface SearchRuntimeService {
+  loadIndex: (locale: string) => Promise<SearchIndex>
+  defaultLocale: string
+  i18n?: ActiveI18nConfig | undefined
+}
+
+const SEARCH_RUNTIME_SERVICE = serviceKey<SearchRuntimeService>('prunelle.search.runtime')
+
+/**
+ * Returns the active server's `SearchIndex` for `locale` (defaulting to the current request's locale
+ * or the configured default locale), reading the built index from disk or the live dev index without
+ * making an HTTP request. Pass `search({ route: false })` to pair it with your own `/search` route.
+ */
+export async function getSearchIndex(locale?: string): Promise<SearchIndex> {
+  const svc = getAppContext()?.inject(SEARCH_RUNTIME_SERVICE)
+  if (svc === undefined)
+    throw new Error('prunelle: getSearchIndex() requires the `@prunellejs/search` plugin to be registered on the active server: add `search()` to `plugins` in `prunelle.config.ts`.')
+  const locals = (currentRequest()?.ctx.locals ?? {}) as Record<string, unknown>
+  const { locale: resolved } = resolveRuntimeLocale(locale ?? null, locals, svc.i18n, svc.defaultLocale)
+  return svc.loadIndex(resolved)
+}
+
 function pickLocaleRecord<T>(map: Record<string, T> | undefined, locale: string, defaultLocale: string): T | undefined {
   if (map === undefined)
     return undefined
@@ -393,6 +416,7 @@ export function search(options: SearchPluginOptions = {}): PrunellePlugin {
       const buildData = api.getBuildData<SearchBuildData>()
       const defaultLocale = options.defaultLocale ?? i18n?.defaultLocale ?? buildData?.defaultLocale ?? 'en'
       const loadIndex = createRuntimeIndexLoader(api, options, routePath, i18n, contentSvc, buildData, defaultLocale, buildData?.routes)
+      api.provide(SEARCH_RUNTIME_SERVICE, { loadIndex, defaultLocale, i18n })
 
       // In dev mode, serve `/<indexPath>/<locale>.json` dynamically so client search works without a build.
       if (api.dev) {

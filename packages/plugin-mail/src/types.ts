@@ -60,6 +60,8 @@ export interface MailSendOptions {
 
 export interface MailTransport {
   send(mail: SentMail, options?: MailSendOptions): Promise<void>
+  /** Closes any pooled/idle transport resources (invoked on server shutdown). */
+  close?(): void | Promise<void>
 }
 
 export interface MailPreviewEntry {

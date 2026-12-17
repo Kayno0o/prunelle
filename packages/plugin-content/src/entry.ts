@@ -83,6 +83,7 @@ export function createRenderConfigLoader(
 
 export interface BuildContentEntryParams<TData> {
   slug: string
+  linkPrefix?: string | undefined
   locale?: string | undefined
   file: string
   data: TData
@@ -90,8 +91,21 @@ export interface BuildContentEntryParams<TData> {
   renderLoader: RenderConfigLoader
 }
 
+export function normalizeLinkPrefix(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '')
+  if (trimmed === '')
+    return '/'
+  return trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+}
+
+export function formatEntryUrl(slug: string, linkPrefix: string): string {
+  const base = normalizeLinkPrefix(linkPrefix).replace(/\/+$/, '')
+  return `${base}/${slug}`
+}
+
 export function buildContentEntry<TData>(params: BuildContentEntryParams<TData>): ContentEntry<TData> {
-  const { slug, locale, file, data, body, renderLoader } = params
+  const { slug, linkPrefix, locale, file, data, body, renderLoader } = params
+  const url = linkPrefix !== undefined ? formatEntryUrl(slug, linkPrefix) : undefined
   const wordCount = body.trim().split(/\s+/).filter(Boolean).length
   const readingMinutes = Math.max(1, Math.ceil(wordCount / 220))
   let renderedCache: RenderedMarkdown | undefined
@@ -111,6 +125,7 @@ export function buildContentEntry<TData>(params: BuildContentEntryParams<TData>)
 
   return {
     slug,
+    ...(url !== undefined ? { url } : {}),
     ...(locale !== undefined ? { locale } : {}),
     file,
     data,
@@ -165,6 +180,6 @@ export function filterByTag<T>(entries: readonly ContentEntry<T>[], tag: string)
 }
 
 export function formatPaths<T>(entries: readonly ContentEntry<T>[], prefix = ''): string[] {
-  const base = prefix.replace(/\/$/, '')
+  const base = prefix.replace(/\/+$/, '')
   return entries.map(e => `${base}/${e.slug}`)
 }

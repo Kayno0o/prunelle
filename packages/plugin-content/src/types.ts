@@ -11,6 +11,7 @@ export const COLLECTION_META_KEY = Symbol.for('pru.content.meta')
 export interface InternalCollectionMeta {
   readonly name: string
   readonly dir?: string | undefined
+  readonly linkPrefix?: string | undefined
   readonly localized: boolean
   readonly defaultLocale: string
   readonly locales?: readonly string[] | undefined
@@ -33,6 +34,8 @@ export interface RenderedMarkdown {
 
 export interface ContentEntry<TData = Record<string, unknown>> {
   readonly slug: string
+  /** Site-relative entry URL derived from `defineCollection({ linkPrefix })` + `slug` when `linkPrefix` is set. */
+  readonly url?: string | undefined
   readonly locale?: string | undefined
   readonly file: string
   readonly data: TData
@@ -105,6 +108,8 @@ export type CollectionLoader = (
 export interface BaseCollectionOptions<TData = Record<string, unknown>> {
   /** Collection identifier for diagnostics and search (defaults to `dir` basename or `'collection'`). */
   name?: string | undefined
+  /** URL prefix prepended to each entry's slug (e.g. `'/blog'`); populates `entry.url`, defaults `col.paths()`, RSS feeds, and `@prunellejs/search`. */
+  linkPrefix?: string | undefined
   /** When true, queries are scoped by locale. */
   localized?: boolean | undefined
   /** Default locale when `localized: true` and no locale is passed (default: app defaultLocale or `'en'`). */
@@ -168,10 +173,11 @@ export interface LoaderCollectionOptionsWithoutSchema extends Omit<LoaderCollect
 export interface Collection<TData = Record<string, unknown>> {
   readonly dir: string
   readonly name: string
+  readonly linkPrefix?: string | undefined
   all(locale?: string): ContentEntry<TData>[]
   get(slug: string, locale?: string): ContentEntry<TData> | undefined
   byTag(tag: string, locale?: string): ContentEntry<TData>[]
-  /** Returns URL paths for `export const prerender = true; export const paths = () => col.paths('/blog')`. */
+  /** Returns URL paths for `export const prerender = true; export const paths = () => col.paths('/blog')` (defaults to `linkPrefix` when set). */
   paths(prefix?: string, locale?: string): string[]
   clearCache(): void
 }
@@ -179,10 +185,11 @@ export interface Collection<TData = Record<string, unknown>> {
 export interface AsyncCollection<TData = Record<string, unknown>> {
   readonly dir?: undefined
   readonly name: string
+  readonly linkPrefix?: string | undefined
   all(locale?: string): Promise<ContentEntry<TData>[]>
   get(slug: string, locale?: string): Promise<ContentEntry<TData> | undefined>
   byTag(tag: string, locale?: string): Promise<ContentEntry<TData>[]>
-  /** Returns URL paths for `export const prerender = true; export const paths = () => col.paths('/blog')`. */
+  /** Returns URL paths for `export const prerender = true; export const paths = () => col.paths('/blog')` (defaults to `linkPrefix` when set). */
   paths(prefix?: string, locale?: string): Promise<string[]>
   clearCache(): void
 }
@@ -197,6 +204,7 @@ export interface CollectionCheckResult {
 export interface InternalCollection {
   readonly dir?: string | undefined
   readonly name?: string | undefined
+  readonly linkPrefix?: string | undefined
   all(locale?: string): ContentEntry<unknown>[] | Promise<ContentEntry<unknown>[]>
   get(slug: string, locale?: string): ContentEntry<unknown> | undefined | Promise<ContentEntry<unknown> | undefined>
   clearCache(): void

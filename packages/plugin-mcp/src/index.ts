@@ -4,7 +4,7 @@
 
 import type { PrunellePlugin } from 'prunelle/config'
 import type { ActionContext, InferOutput, RateLimit, RequestContext, ServerAction, StandardSchemaV1 } from 'prunelle/server'
-import type { McpAuthenticator, McpTokenSource } from './auth'
+import type { McpAuthenticator, McpAuthorizeTool, McpCanListTool, McpTokenSource } from './auth'
 import type { McpBudgetOptions, McpFootprint } from './footprint'
 import type { McpPruneMode, McpToolResult } from './format'
 import type { ListedTool, McpToolAnnotations, ResolvedResource, ResolvedToolEntry } from './rpc'
@@ -17,7 +17,7 @@ import { collectBudgetViolations, computeFootprint, formatMcpFootprint } from '.
 import { createRpcDispatcher } from './rpc'
 import { isPlainRecord, isStandardSchema, normalizeObjectSchema, schemaToJsonSchema } from './schema'
 
-export type { McpAuthenticator, McpTokenSource } from './auth'
+export type { McpAuthenticator, McpAuthorizeTool, McpCanListTool, McpTokenSource } from './auth'
 
 export { formatMcpFootprint } from './footprint'
 export type { McpBudgetOptions, McpFootprint, McpToolFootprint } from './footprint'
@@ -159,6 +159,10 @@ export interface McpOptions {
   token?: McpTokenSource | undefined
   /** Custom bearer-token authenticator: validates the bearer token, populates `ctx.locals` (e.g. `ctx.locals.user`), and returns a truthy value to allow or falsy (`false`/`null`/`undefined`) to reject with `401`. When set alongside `token`, both must pass. */
   authenticate?: McpAuthenticator | undefined
+  /** Optional per-request visibility predicate for `tools/list`, evaluated after `authenticate` (when omitted, every tool is listed). */
+  canListTool?: McpCanListTool | undefined
+  /** Optional per-call authorizer evaluated after `authenticate` on every `tools/call` (single and batched); return `false` or a denial message string to reject without running the handler. */
+  authorizeTool?: McpAuthorizeTool | undefined
   /** Map of MCP tool names to Prunelle `action()` or handler definitions. */
   tools: Record<string, McpTool>
   /** Optional on-demand MCP resources exposed via `resources/list` and `resources/read`. */
@@ -431,6 +435,8 @@ export function mcp(options: McpOptions): PrunellePlugin {
         listedResources,
         formatResult: options.formatResult,
         mapError: options.mapError,
+        canListTool: options.canListTool,
+        authorizeTool: options.authorizeTool,
         limiterFor: (limit, name) => api.rateLimiter(limit, name),
       })
 

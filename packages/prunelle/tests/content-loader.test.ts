@@ -890,4 +890,23 @@ describe('#223 a loader-backed feed keeps its runtime route over the prebuilt fi
     const app = await testApp({ root: dir, plugins: [plugin], prebuilt: true })
     expect(await (await app.get('/rss.xml')).text()).toContain('<title>Built</title>')
   })
+
+  it('loader-backed defineCollection({ linkPrefix }) sets entry.url, paths(), RSS links, and descriptor linkPrefix (#543)', async () => {
+    const cms = defineCollection({
+      name: 'cms-articles',
+      linkPrefix: '/articles',
+      schema: articleSchema,
+      async load() {
+        return [{ slug: 'one', data: { title: 'One', date: '2026-11-20' }, body: 'Hi' }]
+      },
+    })
+    expect(cms.linkPrefix).toBe('/articles')
+    const all = await cms.all()
+    expect(all[0]!.url).toBe('/articles/one')
+    expect((await cms.get('one'))!.url).toBe('/articles/one')
+    expect(await cms.paths()).toEqual(['/articles/one'])
+    expect(await cms.paths('/custom')).toEqual(['/custom/one'])
+    const xml = await renderRssAsync({ title: 'CMS', description: 'D', site: 'https://example.com', collection: cms })
+    expect(xml).toContain('<link>https://example.com/articles/one</link>')
+  })
 })

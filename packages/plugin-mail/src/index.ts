@@ -4,8 +4,8 @@
 import type { JobsQueueOptions, JobsService } from 'prunelle/config'
 import type { PrunelleChild } from 'prunelle/jsx-runtime'
 import type { MailAttachment, MailBody, Mailer, MailerOptions, MailMessage, MailPreviewEntry, MailPreviewRegisterOptions, MailTransport, SentMail } from './types'
-import { definePlugin, JOBS_SERVICE } from 'prunelle/config'
-import { devFromEnv, nodeEnv } from 'prunelle/server'
+import { definePlugin, JOBS_SERVICE, serviceKey } from 'prunelle/config'
+import { devFromEnv, getAppContext, nodeEnv } from 'prunelle/server'
 import { renderOutboxHtml, renderPreviewEntries } from './preview'
 import { renderMail } from './render'
 import { postmark, resend, transportFromUrl } from './transports'
@@ -66,25 +66,37 @@ function toPreviewEntry(
   }
 }
 
-function createTransportResolver(explicitTransport: MailTransport | undefined): () => MailTransport | undefined {
+interface TransportResolver {
+  get: () => MailTransport | undefined
+  close: () => Promise<void>
+}
+
+function createTransportResolver(explicitTransport: MailTransport | undefined): TransportResolver {
   let cachedMailUrl: string | undefined
   let cachedUrlTransport: MailTransport | undefined
-  return () => {
-    if (explicitTransport !== undefined)
-      return explicitTransport
-    const envUrl = process.env.MAIL_URL
-    if (envUrl) {
-      if (envUrl !== cachedMailUrl) {
-        cachedUrlTransport = transportFromUrl(envUrl)
-        cachedMailUrl = envUrl
+  return {
+    get() {
+      if (explicitTransport !== undefined)
+        return explicitTransport
+      const envUrl = process.env.MAIL_URL
+      if (envUrl) {
+        if (envUrl !== cachedMailUrl) {
+          void cachedUrlTransport?.close?.()
+          cachedUrlTransport = transportFromUrl(envUrl)
+          cachedMailUrl = envUrl
+        }
+        return cachedUrlTransport
       }
-      return cachedUrlTransport
-    }
-    if (process.env.RESEND_API_KEY)
-      return resend({ apiKey: process.env.RESEND_API_KEY })
-    if (process.env.POSTMARK_SERVER_TOKEN)
-      return postmark({ serverToken: process.env.POSTMARK_SERVER_TOKEN })
-    return undefined
+      if (process.env.RESEND_API_KEY)
+        return resend({ apiKey: process.env.RESEND_API_KEY })
+      if (process.env.POSTMARK_SERVER_TOKEN)
+        return postmark({ serverToken: process.env.POSTMARK_SERVER_TOKEN })
+      return undefined
+    },
+    async close() {
+      await explicitTransport?.close?.()
+      await cachedUrlTransport?.close?.()
+    },
   }
 }
 
@@ -216,23 +228,37 @@ export function createMailer(options: MailerOptions = {}): Mailer {
     backoff: options.retries?.backoff ?? DEFAULT_RETRY_OPTIONS.backoff,
   }
 
-  let serverDev: boolean | undefined
-  let siteHost: string | undefined
-  let serverLang: string | undefined
-  let activeServer: symbol | undefined
-  let injectJobs: (() => JobsService | undefined) | undefined
-  const registeredJobs = new WeakSet<JobsService>()
-  const getTransport = createTransportResolver(options.transport)
+  interface MailServerState {
+    readonly dev: boolean
+    readonly siteHost: string | undefined
+    readonly lang: string | undefined
+    readonly injectJobs: () => JobsService | undefined
+  }
 
-  const ensureJobsQueue = (): JobsService | undefined => {
-    const svc = injectJobs?.()
+  // Per-mailer service key so concurrent servers sharing one mailer isolate their own flags, host, lang, and jobs.
+  const serverStateKey = serviceKey<MailServerState>(`prunelle.mail.server:${crypto.randomUUID()}`)
+  const activeServers = new Set<MailServerState>()
+  const registeredJobs = new WeakSet<JobsService>()
+  const transports = createTransportResolver(options.transport)
+
+  const resolveServerState = (): MailServerState | undefined => {
+    const appCtx = getAppContext()
+    if (appCtx !== undefined)
+      return appCtx.inject(serverStateKey)
+    let fallback: MailServerState | undefined
+    for (const s of activeServers)
+      fallback = s
+    return fallback
+  }
+
+  const ensureJobsQueue = (svc: JobsService | undefined): JobsService | undefined => {
     if (svc === undefined)
       return undefined
     if (!registeredJobs.has(svc)) {
       registeredJobs.add(svc)
       svc.queue<SentMail | QueuedMailPayload>(queueName, async (payload) => {
         const record = deserializeMailFromQueue(payload)
-        const transport = getTransport()
+        const transport = transports.get()
         if (transport === undefined)
           throw new MailNotConfiguredError()
         try {
@@ -252,22 +278,20 @@ export function createMailer(options: MailerOptions = {}): Mailer {
     name: '@prunellejs/mail',
     after: ['@prunellejs/jobs'],
     server(api) {
-      const token = Symbol('mail-server')
-      activeServer = token
-      serverDev = api.dev
-      siteHost = hostOf(api.site)
-      serverLang = typeof api.config?.lang === 'string' ? api.config.lang : undefined
-      injectJobs = () => api.inject(JOBS_SERVICE)
-      ensureJobsQueue()
+      const state: MailServerState = {
+        dev: api.dev,
+        siteHost: hostOf(api.site),
+        lang: typeof api.config?.lang === 'string' ? api.config.lang : undefined,
+        injectJobs: () => api.inject(JOBS_SERVICE),
+      }
+      api.provide(serverStateKey, state)
+      activeServers.add(state)
+      ensureJobsQueue(state.injectJobs())
 
-      api.onShutdown(() => {
-        if (activeServer !== token)
-          return
-        activeServer = undefined
-        injectJobs = undefined
-        serverLang = undefined
-        serverDev = undefined
-        siteHost = undefined
+      api.onShutdown(async () => {
+        activeServers.delete(state)
+        if (activeServers.size === 0)
+          await transports.close()
       })
 
       const enablePreview = options.preview !== false && isDevOrTest(api.dev)
@@ -275,12 +299,12 @@ export function createMailer(options: MailerOptions = {}): Mailer {
         return
 
       api.route('GET', `${route}.json`, async (ctx) => {
-        const renderedPreviews = await renderPreviewEntries(previews, serverLang)
+        const renderedPreviews = await renderPreviewEntries(previews, state.lang)
         return ctx.json({ count: outbox.length, messages: outbox.map(serializeOutboxMessage), previews: renderedPreviews })
       })
 
       api.route('GET', route, async () => {
-        const renderedPreviews = await renderPreviewEntries(previews, serverLang)
+        const renderedPreviews = await renderPreviewEntries(previews, state.lang)
         const html = renderOutboxHtml(outbox, renderedPreviews)
         // prunelle adds the app's CSP with this page's <style> hash.
         return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } })
@@ -292,11 +316,11 @@ export function createMailer(options: MailerOptions = {}): Mailer {
     ...plugin,
     outbox,
     isConfigured() {
-      return getTransport() !== undefined
+      return transports.get() !== undefined
     },
     requires() {
       const unmet: string[] = []
-      if (getTransport() === undefined && !options.optional)
+      if (transports.get() === undefined && !options.optional)
         unmet.push('no transport, so every send() throws: set `MAIL_URL` or `RESEND_API_KEY`, or pass `transport` to `createMailer()` (`optional: true` drops mail instead).')
       if ((options.from ?? process.env.MAIL_FROM) === undefined)
         unmet.push('no sender, so mail goes out from noreply@<your site host> (noreply@localhost with no `site`): set `MAIL_FROM`, or pass `from` to `createMailer()`.')
@@ -319,22 +343,23 @@ export function createMailer(options: MailerOptions = {}): Mailer {
         previews.push(entry)
     },
     async send(message: MailMessage) {
+      const state = resolveServerState()
       const record = await buildSentRecord(message, {
         from: options.from,
         to: options.to,
-        siteHost,
-        serverLang,
+        siteHost: state?.siteHost,
+        serverLang: state?.lang,
       })
 
-      const devOrTest = isDevOrTest(serverDev ?? devFromEnv())
+      const devOrTest = isDevOrTest(state?.dev ?? devFromEnv())
       await deliverRecord({
         record,
-        transport: getTransport(),
+        transport: transports.get(),
         devOrTest,
         optional: options.optional === true,
         asyncQueue: options.asyncQueue === true,
         queueName,
-        jobs: ensureJobsQueue(),
+        jobs: ensureJobsQueue(state?.injectJobs()),
       })
 
       // Non-dev/test runs keep no copy: the outbox holds sign-in links in plain text, and no preview reads it there.

@@ -54,11 +54,12 @@ function encodePathSegments(path: string): string {
 }
 
 function buildRssXml<TData>(
-  feed: Pick<RssFeedConfig<TData, AnyCollection<TData>>, 'title' | 'description' | 'site' | 'linkPrefix' | 'mapItem'>,
+  feed: Pick<RssFeedConfig<TData, AnyCollection<TData>>, 'title' | 'description' | 'site' | 'linkPrefix' | 'mapItem' | 'collection'>,
   entries: readonly ContentEntry<TData>[],
 ): string {
   const site = (feed.site ?? currentApp.site() ?? '').replace(/\/$/, '')
-  const prefix = encodePathSegments((feed.linkPrefix ?? '').replace(/\/$/, ''))
+  const rawPrefix = feed.linkPrefix ?? feed.collection.linkPrefix ?? ''
+  const prefix = encodePathSegments(rawPrefix.replace(/\/+$/, ''))
   const items = entries
     .filter(entry => entry.data === null || typeof entry.data !== 'object' || (entry.data as Record<string, unknown>).draft !== true)
     .map((entry) => {

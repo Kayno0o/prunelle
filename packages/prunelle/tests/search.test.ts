@@ -14,6 +14,7 @@ import {
   buildSearchIndex,
   extractHtmlDocument,
   extractMarkdownDocument,
+  getSearchIndex,
   highlightMatches,
   queryIndex,
   renderHighlightedHtml,
@@ -32,6 +33,7 @@ import { matchesRoute } from '../../plugin-search/src/routes'
 import { build } from '../src/build/index'
 import { createServer } from '../src/server/index'
 import { testApp } from '../src/test/index'
+import { linkWorkspacePackages } from './helpers/fixtures'
 
 const UI_ENTRY = join(import.meta.dir, '../../ui/src/index.ts')
 const SEARCH_CLIENT_ENTRY = join(import.meta.dir, '../../plugin-search/src/client.ts')
@@ -852,5 +854,63 @@ describe('#192 search links only to routed, indexable pages on the site', () => 
   it('excludes pages with bare <html data-search-ignore> from HTML extraction (#304)', () => {
     expect(extractHtmlDocument('<html data-search-ignore><head><title>Hidden</title></head><body><main>Secret</main></body></html>', '/hidden')).toBeUndefined()
     expect(extractHtmlDocument('<html lang="fr" data-search-ignore><body><main>Secret</main></body></html>', '/fr/hidden')).toBeUndefined()
+  })
+
+  it('getSearchIndex() reads the active server index without HTTP fetch, respects locale, and fails clearly without search() (#543)', async () => {
+    await expect(getSearchIndex()).rejects.toThrow('prunelle: getSearchIndex()')
+
+    const dir = makeTemp('prunelle-search-getindex-')
+    linkWorkspacePackages(dir)
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export const prerender = true\nexport default function Home() { return <main><h1>Prerendered Landing</h1><p>UniqueBuiltToken</p></main> }\n')
+    writeFileSync(join(dir, 'src/routes/search.tsx'), `
+import { getSearchIndex, queryIndex } from '@prunellejs/search'
+import type { RequestContext } from 'prunelle/server'
+
+export async function load(ctx: RequestContext) {
+  const q = ctx.url.searchParams.get('q') ?? ''
+  const explicitLocale = ctx.url.searchParams.get('locale') ?? undefined
+  const idx = await getSearchIndex(explicitLocale)
+  const hits = q ? queryIndex(idx, q) : []
+  return { locale: idx.locale, urls: hits.map(h => h.url) }
+}
+
+export default function CustomSearch({ data }: { data: { locale: string, urls: string[] } }) {
+  return <pre id="res">{JSON.stringify(data)}</pre>
+}
+`)
+
+    const plugins = [
+      i18n({ locales: ['en', 'fr'], defaultLocale: 'en' }),
+      search({
+        route: false,
+        documents: [
+          { url: '/en/signals', title: 'Reactive Signals', headings: [], body: 'Fine-grained reactivity.', locale: 'en' },
+          { url: '/fr/signaux', title: 'Signaux réactifs', headings: [], body: 'Réactivité fine.', locale: 'fr' },
+        ],
+      }),
+    ]
+
+    const app = await testApp({ root: dir, plugins })
+    try {
+      const enHtml = await (await app.fetch('/search?q=signals')).text()
+      expect(enHtml).toContain('&quot;locale&quot;:&quot;en&quot;')
+      expect(enHtml).toContain('/en/signals')
+
+      // Prerendered page from the built disk index is returned by getSearchIndex() too.
+      const builtHtml = await (await app.fetch('/search?q=UniqueBuiltToken')).text()
+      expect(builtHtml).toContain('&quot;urls&quot;:[&quot;/&quot;]')
+
+      const frViaPrefix = await (await app.fetch('/fr/search?q=signaux')).text()
+      expect(frViaPrefix).toContain('&quot;locale&quot;:&quot;fr&quot;')
+      expect(frViaPrefix).toContain('/fr/signaux')
+
+      const frExplicit = await (await app.fetch('/search?q=signaux&locale=fr')).text()
+      expect(frExplicit).toContain('&quot;locale&quot;:&quot;fr&quot;')
+      expect(frExplicit).toContain('/fr/signaux')
+    }
+    finally {
+      await app.app.dispose?.()
+    }
   })
 })

@@ -1361,3 +1361,193 @@ describe('mcp initialize negotiates the protocol version (#442)', () => {
     expect(await negotiated(undefined)).toBe(MCP_PROTOCOL_VERSION)
   })
 })
+
+describe('mcp per-key tool/argument authorization and tools/list filtering (#592)', () => {
+  test('filters tools/list per key and enforces authorizeTool on single and batched calls without running denied handlers', async () => {
+    let listRuns = 0
+    let writeRuns = 0
+    let deleteRuns = 0
+
+    const app = await testApp({
+      root: minimalApp(),
+      plugins: [mcp({
+        rateLimit: false,
+        authenticate: (tok, ctx) => {
+          if (tok === 'full-key') {
+            ;(ctx.locals as { role?: string }).role = 'full'
+            return true
+          }
+          if (tok === 'readonly-key') {
+            ;(ctx.locals as { role?: string }).role = 'readonly'
+            return true
+          }
+          return false
+        },
+        canListTool: (toolName, ctx) => {
+          const role = (ctx.locals as { role?: string }).role
+          return role === 'full' || toolName === 'list_notes'
+        },
+        authorizeTool: (toolName, input, ctx) => {
+          const role = (ctx.locals as { role?: string }).role
+          if (role === 'full')
+            return true
+          if (toolName === 'delete_note')
+            return 'Read-only key cannot delete notes'
+          if (toolName !== 'list_notes')
+            return false
+          const folder = (input as { folder?: unknown }).folder
+          if (folder === 'private')
+            return 'Folder private is restricted'
+          return true
+        },
+        tools: {
+          list_notes: {
+            description: 'List notes in a folder.',
+            handler: (input) => {
+              listRuns++
+              return { folder: (input as { folder?: string }).folder ?? 'all' }
+            },
+          },
+          write_note: {
+            description: 'Write a note.',
+            handler: () => {
+              writeRuns++
+              return { ok: true }
+            },
+          },
+          delete_note: {
+            description: 'Delete a note.',
+            handler: () => {
+              deleteRuns++
+              return { deleted: true }
+            },
+          },
+        },
+      })],
+    })
+
+    const rpc = async (token: string, body: unknown) => {
+      const res = await app.fetch('/mcp/tools', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'authorization': `Bearer ${token}` },
+        body: JSON.stringify(body),
+      })
+      return { status: res.status, json: await res.json() }
+    }
+
+    try {
+      const fullList = await rpc('full-key', { jsonrpc: '2.0', id: 1, method: 'tools/list' })
+      expect(fullList.status).toBe(200)
+      const fullNames = (fullList.json as { result: { tools: Array<{ name: string }> } }).result.tools.map(t => t.name)
+      expect(fullNames).toEqual(['list_notes', 'write_note', 'delete_note'])
+
+      const roList = await rpc('readonly-key', { jsonrpc: '2.0', id: 2, method: 'tools/list' })
+      expect(roList.status).toBe(200)
+      const roNames = (roList.json as { result: { tools: Array<{ name: string }> } }).result.tools.map(t => t.name)
+      expect(roNames).toEqual(['list_notes'])
+
+      // Unknown tool must not leak hidden tool names when canListTool is configured.
+      const unknownCall = await rpc('readonly-key', { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'nope', arguments: {} } })
+      const unknownMsg = (unknownCall.json as { error: { message: string } }).error.message
+      expect(unknownMsg).toContain('Unknown tool: nope')
+      expect(unknownMsg).not.toContain('delete_note')
+
+      // Read-only key: allowed tool with allowed arg succeeds.
+      const okCall = await rpc('readonly-key', { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'list_notes', arguments: { folder: 'public' } } })
+      const okRes = (okCall.json as { result: { isError?: boolean, content: Array<{ text: string }> } }).result
+      expect(okRes.isError).toBeUndefined()
+      expect(JSON.parse(okRes.content[0]!.text)).toEqual({ folder: 'public' })
+      expect(listRuns).toBe(1)
+
+      // Read-only key: boolean false denial rejects without executing handler.
+      const deniedWrite = await rpc('readonly-key', { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'write_note', arguments: {} } })
+      const deniedWriteRes = (deniedWrite.json as { result: { isError?: boolean, content: Array<{ text: string }> } }).result
+      expect(deniedWriteRes.isError).toBe(true)
+      expect(deniedWriteRes.content[0]!.text).toContain('write_note')
+      expect(writeRuns).toBe(0)
+
+      // Read-only key: custom string denial returns that message without executing handler.
+      const deniedDelete = await rpc('readonly-key', { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'delete_note', arguments: {} } })
+      const deniedDeleteRes = (deniedDelete.json as { result: { isError?: boolean, content: Array<{ text: string }> } }).result
+      expect(deniedDeleteRes.isError).toBe(true)
+      expect(deniedDeleteRes.content[0]!.text).toBe('Read-only key cannot delete notes')
+      expect(deleteRuns).toBe(0)
+
+      // Read-only key: argument-based denial rejects without executing handler.
+      const deniedArg = await rpc('readonly-key', { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'list_notes', arguments: { folder: 'private' } } })
+      const deniedArgRes = (deniedArg.json as { result: { isError?: boolean, content: Array<{ text: string }> } }).result
+      expect(deniedArgRes.isError).toBe(true)
+      expect(deniedArgRes.content[0]!.text).toBe('Folder private is restricted')
+      expect(listRuns).toBe(1)
+
+      // Batched JSON-RPC enforces authorizeTool per call and runs only allowed calls.
+      const batch = await rpc('readonly-key', [
+        { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'list_notes', arguments: { folder: 'public' } } },
+        { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'write_note', arguments: {} } },
+        { jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'list_notes', arguments: { folder: 'private' } } },
+      ])
+      expect(batch.status).toBe(200)
+      const items = batch.json as Array<{ id: number, result: { isError?: boolean, content: Array<{ text: string }> } }>
+      expect(items).toHaveLength(3)
+      expect(items[0]!.result.isError).toBeUndefined()
+      expect(items[1]!.result.isError).toBe(true)
+      expect(items[2]!.result.isError).toBe(true)
+      expect(items[2]!.result.content[0]!.text).toBe('Folder private is restricted')
+      expect(listRuns).toBe(2)
+      expect(writeRuns).toBe(0)
+
+      // Full key can execute all tools and arguments.
+      const fullWrite = await rpc('full-key', { jsonrpc: '2.0', id: 20, method: 'tools/call', params: { name: 'write_note', arguments: {} } })
+      expect((fullWrite.json as { result: { isError?: boolean } }).result.isError).toBeUndefined()
+      expect(writeRuns).toBe(1)
+    }
+    finally {
+      await app.app.dispose?.()
+    }
+  })
+
+  test('supports async authorizeTool without canListTool and skips schema validation on denied calls', async () => {
+    let executed = 0
+    const app = await testApp({
+      root: minimalApp(),
+      plugins: [mcp({
+        rateLimit: false,
+        authenticate: () => true,
+        authorizeTool: async (toolName) => toolName === 'write_note' ? 'Mutations disabled' : true,
+        tools: {
+          write_note: mcpTool({
+            schema: noteSchema,
+            description: 'Write a note.',
+            handler: () => {
+              executed++
+              return { ok: true }
+            },
+          }),
+        },
+      })],
+    })
+    try {
+      const listRes = await app.fetch('/mcp/tools', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'authorization': 'Bearer any-tok' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      })
+      const listJson = await listRes.json() as { result: { tools: Array<{ name: string }> } }
+      expect(listJson.result.tools.map(t => t.name)).toEqual(['write_note'])
+
+      // Passing empty arguments would fail noteSchema, but authorizeTool runs first so schema details stay hidden.
+      const callRes = await app.fetch('/mcp/tools', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'authorization': 'Bearer any-tok' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'write_note', arguments: {} } }),
+      })
+      const callJson = await callRes.json() as { result: { isError?: boolean, content: Array<{ text: string }> } }
+      expect(callJson.result.isError).toBe(true)
+      expect(callJson.result.content[0]!.text).toBe('Mutations disabled')
+      expect(executed).toBe(0)
+    }
+    finally {
+      await app.app.dispose?.()
+    }
+  })
+})

@@ -20,6 +20,7 @@ import {
   formatPaths,
   isDevMode,
   isDraft,
+  normalizeLinkPrefix,
 } from './entry'
 import { findFrontmatterFieldLine, parseFrontmatter } from './frontmatter'
 import { registerFileCollection } from './registry'
@@ -155,6 +156,7 @@ export function createFileCollection<TData = Record<string, unknown>>(
 ): Collection<TData> {
   const getDir = () => resolveCollectionDir(options.dir)
   const getName = (absDir?: string) => options.name ?? (basename(absDir ?? getDir()) || 'collection')
+  const linkPrefix = options.linkPrefix !== undefined ? normalizeLinkPrefix(options.linkPrefix) : undefined
   const allowsDrafts = (): boolean => options.includeDrafts ?? isDevMode()
   const localized = options.localized ?? false
   const getDefaultLocale = (): string => options.defaultLocale ?? currentApp.defaultLocale() ?? 'en'
@@ -185,7 +187,7 @@ export function createFileCollection<TData = Record<string, unknown>>(
       .replace(/\/index$/, '')
 
     const data = validateFileFrontmatter(options.schema, rawData, slug, absFile)
-    const entry = buildContentEntry({ slug, locale: entryLocale, file: absFile, data, body, renderLoader })
+    const entry = buildContentEntry({ slug, linkPrefix, locale: entryLocale, file: absFile, data, body, renderLoader })
     cache.set(absFile, { mtimeMs, entry })
     return visible(entry)
   }
@@ -268,10 +270,11 @@ export function createFileCollection<TData = Record<string, unknown>>(
     get name() {
       return getName()
     },
+    ...(linkPrefix !== undefined ? { linkPrefix } : {}),
     all,
     get,
     byTag: (tag, locale) => filterByTag(all(locale), tag),
-    paths: (prefix = '', locale) => formatPaths(all(locale), prefix),
+    paths: (prefix = linkPrefix ?? '', locale) => formatPaths(all(locale), prefix),
     clearCache() {
       cache.clear()
       allCache.clear()
@@ -284,6 +287,7 @@ export function createFileCollection<TData = Record<string, unknown>>(
       return {
         name: getName(absDir),
         dir: absDir,
+        ...(linkPrefix !== undefined ? { linkPrefix } : {}),
         localized,
         defaultLocale: getDefaultLocale(),
         locales: options.locales ?? (localized ? listLocaleDirs(absDir) : undefined),
