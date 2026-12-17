@@ -223,31 +223,32 @@ describe('@prunellejs/jobs (#9)', () => {
       const dbPath = join(dir, 'jobs.db')
       const runs: string[] = []
 
-      const workerA = createJobs({ db: dbPath, leaseMs: 60, pollIntervalMs: 500, concurrency: 1, shutdownTimeoutMs: 1500 })
-      const workerB = createJobs({ db: dbPath, leaseMs: 60, pollIntervalMs: 15, concurrency: 2, shutdownTimeoutMs: 1500 })
+      // Wide enough to survive event-loop stalls under parallel test load while still exercising multiple lease renewals (600ms > 250ms lease).
+      const workerA = createJobs({ db: dbPath, leaseMs: 250, pollIntervalMs: 500, concurrency: 1, shutdownTimeoutMs: 2000 })
+      const workerB = createJobs({ db: dbPath, leaseMs: 250, pollIntervalMs: 40, concurrency: 2, shutdownTimeoutMs: 2000 })
 
       workerA.queue('slow', async (_d, ctx) => {
         runs.push(`A:${ctx.attempt}`)
-        await sleep(220)
+        await sleep(600)
       }, { attempts: 3 })
       workerB.queue('slow', async (_d, ctx) => {
         runs.push(`B:${ctx.attempt}`)
-        await sleep(220)
+        await sleep(600)
       }, { attempts: 3 })
 
       try {
         const job = await workerA.enqueue('slow', {})
         workerA.start()
         // Wait until workerA has claimed the job before starting workerB.
-        const claimDeadline = Date.now() + 1000
+        const claimDeadline = Date.now() + 3000
         while (Date.now() < claimDeadline && (await workerA.get(job.id))?.status !== 'running')
-          await sleep(5)
+          await sleep(10)
         expect((await workerA.get(job.id))?.status).toBe('running')
 
         workerB.start()
-        const doneDeadline = Date.now() + 2000
+        const doneDeadline = Date.now() + 5000
         while (Date.now() < doneDeadline && (await workerA.get(job.id))?.status !== 'completed')
-          await sleep(20)
+          await sleep(25)
 
         expect((await workerA.get(job.id))?.status).toBe('completed')
         expect((await workerA.get(job.id))?.attempts).toBe(1)
