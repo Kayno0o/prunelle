@@ -15,7 +15,11 @@ describe('@prunellejs/spa reactive navigation & re-seeding', () => {
     const nav = useNavigation()
     expect(nav.url.value).toBe('')
     expect(nav.pathname.value).toBe('')
+    expect(nav.search.value).toBe('')
+    expect(nav.hash.value).toBe('')
+    expect(nav.params.value).toEqual({})
     expect(nav.navigating.value).toBe(false)
+    expect(nav.to.value).toBeNull()
   })
 
   it('useNavigation() tracks url, pathname, navigating across SPA navigations, shares signals across islands, and cleans up on dispose', async () => {
@@ -182,6 +186,8 @@ describe('@prunellejs/spa reactive navigation & re-seeding', () => {
       .map(url => readFileSync(join(dir, 'dist/client', url.replace(/^\/_pru\//, '')), 'utf8'))
       .join('\n')
     expect(eagerCode).not.toContain('pru.spa.nav')
+    expect(eagerCode).not.toContain('beforeNavigate')
+    expect(eagerCode).not.toContain('afterNavigate')
     expect(eagerCode).toContain('pru.reseed')
     expect(eagerCode).toContain('pru:navigating')
   })
@@ -304,6 +310,230 @@ describe('@prunellejs/spa reactive navigation & re-seeding', () => {
     finally {
       globalThis.fetch = origFetch
       await GlobalRegistrator.unregister()
+    }
+  })
+
+  it('tracks search, hash, params, to signals and runs beforeNavigate/afterNavigate with auto-disposal', async () => {
+    GlobalRegistrator.register({ url: 'http://localhost/orgs/acme?tab=1#top', settings: { handleDisabledFileLoadingAsSuccess: true } })
+    const origFetch = globalThis.fetch
+    try {
+      document.head.innerHTML = '<title>Acme</title><meta name="pru-route-params" content="{&quot;org&quot;:&quot;acme&quot;}">'
+      document.body.innerHTML = '<main>Acme</main>'
+
+      const fetches: string[] = []
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        fetches.push(url)
+        const html = url.includes('/beta')
+          ? '<!DOCTYPE html><html><head><title>Beta</title><meta name="pru-route-params" content="{&quot;org&quot;:&quot;beta&quot;}"></head><body><main>Beta</main></body></html>'
+          : '<!DOCTYPE html><html><head><title>Plain</title></head><body><main>Plain</main></body></html>'
+        const res = new Response(html, { status: 200, headers: { 'content-type': 'text/html' } })
+        Object.defineProperty(res, 'url', { value: url })
+        return res
+      }) as typeof fetch
+
+      const { afterNavigate, beforeNavigate, navigate, useNavigation } = await import(`../../plugin-spa/src/client.ts?hooksUnit=${Date.now()}`)
+
+      let disposeNav!: () => void
+      let disposeHooks!: () => void
+      let nav!: ReturnType<typeof useNavigation>
+      const seenTo: Array<string | null> = []
+      const afterEvents: Array<{ from: string, to: string, type: string }> = []
+      let allowMode: 'allow' | 'false' | 'cancel' | 'async-false' = 'allow'
+
+      root((d) => {
+        disposeNav = d
+        nav = useNavigation()
+        effect(() => { seenTo.push(nav.to.value) })
+      })
+      root((d) => {
+        disposeHooks = d
+        beforeNavigate(async (ev: { cancel: () => void }) => {
+          if (allowMode === 'false')
+            return false
+          if (allowMode === 'cancel') {
+            ev.cancel()
+            return undefined
+          }
+          if (allowMode === 'async-false') {
+            await Bun.sleep(5)
+            return false
+          }
+          return undefined
+        })
+        afterNavigate((ev: { from: string, to: string, type: string }) => {
+          afterEvents.push({ from: ev.from, to: ev.to, type: ev.type })
+        })
+      })
+
+      expect(nav.search.value).toBe('?tab=1')
+      expect(nav.hash.value).toBe('#top')
+      expect(nav.params.value).toEqual({ org: 'acme' })
+      expect(nav.to.value).toBeNull()
+
+      // Sync false, cancel(), and async false all prevent fetch and leave state untouched.
+      for (const mode of ['false', 'cancel', 'async-false'] as const) {
+        allowMode = mode
+        await navigate('http://localhost/orgs/beta?tab=2#sec')
+        expect(fetches).toEqual([])
+        expect(nav.pathname.value).toBe('/orgs/acme')
+        expect(nav.params.value).toEqual({ org: 'acme' })
+        expect(afterEvents).toEqual([])
+      }
+
+      // Allowed navigation updates search, hash, params, to, and invokes afterNavigate.
+      allowMode = 'allow'
+      await navigate('http://localhost/orgs/beta?tab=2#sec', { replace: true })
+      expect(nav.pathname.value).toBe('/orgs/beta')
+      expect(nav.search.value).toBe('?tab=2')
+      expect(nav.hash.value).toBe('#sec')
+      expect(nav.params.value).toEqual({ org: 'beta' })
+      expect(nav.to.value).toBeNull()
+      expect(seenTo).toEqual([null, 'http://localhost/orgs/beta?tab=2#sec', null])
+      expect(afterEvents).toEqual([{
+        from: 'http://localhost/orgs/acme?tab=1#top',
+        to: 'http://localhost/orgs/beta?tab=2#sec',
+        type: 'programmatic',
+      }])
+
+      // Navigating to a route without params resets params to {}.
+      disposeHooks()
+      allowMode = 'false'
+      await navigate('http://localhost/plain')
+      expect(nav.pathname.value).toBe('/plain')
+      expect(nav.params.value).toEqual({})
+      // Disposed hooks neither blocked the navigation nor recorded another afterNavigate.
+      expect(afterEvents).toHaveLength(1)
+
+      disposeNav()
+    }
+    finally {
+      globalThis.fetch = origFetch
+      await GlobalRegistrator.unregister()
+    }
+  })
+
+  it('emits layout outlet markers and route-params meta only when spa() is installed, eliding verified-pure children-only layouts safely', async () => {
+    const makeApp = async (withSpa: boolean) => {
+      const dir = makeTemp(`prunelle-spa-layouts-${withSpa ? 'on' : 'off'}-`)
+      linkWorkspacePackages(dir)
+      mkdirSync(join(dir, 'src/routes/orgs/[org]'), { recursive: true })
+      mkdirSync(join(dir, 'src/routes/headed'), { recursive: true })
+      mkdirSync(join(dir, 'src/routes/cached'), { recursive: true })
+
+      writeFileSync(join(dir, 'src/routes/_layout.tsx'), `
+        export default function RootLayout({ children }: { children: JSX.Element }) {
+          return <div id="root-shell"><header>Shell</header><main>{children}</main></div>
+        }
+      `)
+      writeFileSync(join(dir, 'src/routes/index.tsx'), `
+        export default function Home() { return <h1>Home</h1> }
+      `)
+      writeFileSync(join(dir, 'src/routes/about.tsx'), `
+        export default function About() { return <h1>About</h1> }
+      `)
+      writeFileSync(join(dir, 'src/routes/orgs/[org]/_layout.tsx'), `
+        export default function OrgLayout({ children, params }: { children: JSX.Element, params: { org: string } }) {
+          return <section data-org={params.org}>{children}</section>
+        }
+      `)
+      writeFileSync(join(dir, 'src/routes/orgs/[org]/a.tsx'), `
+        export default function OrgA({ params }: { params: { org: string } }) { return <p>A:{params.org}</p> }
+      `)
+      writeFileSync(join(dir, 'src/routes/orgs/[org]/b.tsx'), `
+        export default function OrgB({ params }: { params: { org: string } }) { return <p>B:{params.org}</p> }
+      `)
+      writeFileSync(join(dir, 'src/routes/headed/_layout.tsx'), `
+        import { Head } from 'prunelle'
+        export default function HeadedLayout({ children }: { children: JSX.Element }) {
+          return <><Head><link rel="icon" href="/headed.svg" /></Head><article id="headed">{children}</article></>
+        }
+      `)
+      writeFileSync(join(dir, 'src/routes/headed/one.tsx'), `
+        export default function One() { return <p>One</p> }
+      `)
+      writeFileSync(join(dir, 'src/routes/cached/index.tsx'), `
+        export const cache = { maxAge: 60 }
+        export default function Cached() { return <p>Cached</p> }
+      `)
+
+      const { createServer } = await import('../src/server/index')
+      await build({ root: dir, plugins: withSpa ? [spa()] : [], minify: false, prerender: false, copyPublic: false })
+      return await createServer({ root: dir, plugins: withSpa ? [spa()] : [] })
+    }
+
+    // 1. Without spa(): zero outlet comments and zero route-params meta tags.
+    const plain = await makeApp(false)
+    try {
+      const resHome = await plain.handle(new Request('http://localhost/'))
+      const homeHtml = await resHome.text()
+      expect(homeHtml).not.toContain('<!--pru-l:')
+      expect(homeHtml).not.toContain('pru-route-params')
+
+      const resOrg = await plain.handle(new Request('http://localhost/orgs/acme/a'))
+      const orgHtml = await resOrg.text()
+      expect(orgHtml).not.toContain('<!--pru-l:')
+      expect(orgHtml).not.toContain('pru-route-params')
+    }
+    finally {
+      await plain.dispose?.()
+    }
+
+    // 2. With spa(): deterministic layout keys, dynamic-segment keys, safe elision, and cache safety.
+    const app = await makeApp(true)
+    try {
+      const homeHtml = await (await app.handle(new Request('http://localhost/'))).text()
+      const rootKeyMatch = /<!--pru-l:([0-9a-f]{8})-->/.exec(homeHtml)
+      expect(rootKeyMatch).not.toBeNull()
+      const rootKey = rootKeyMatch![1]!
+      expect(homeHtml).toContain(`<!--/pru-l:${rootKey}-->`)
+      expect(homeHtml).not.toContain('pru-route-params')
+
+      // Pure children-only RootLayout is now verified pure and elided when x-pru-spa-layouts matches.
+      const partialRes = await app.handle(new Request('http://localhost/about', {
+        headers: { 'x-pru-spa': '1', 'x-pru-spa-layouts': rootKey },
+      }))
+      const partialHtml = await partialRes.text()
+      expect(partialRes.headers.get('x-pru-spa-layout')).toBe(rootKey)
+      expect((partialRes.headers.get('vary') ?? '').toLowerCase()).toContain('x-pru-spa-layouts')
+      expect(partialHtml).toContain(`<!--pru-l:${rootKey}--><h1>About</h1><!--/pru-l:${rootKey}-->`)
+      expect(partialHtml).not.toContain('id="root-shell"')
+
+      // Dynamic-segment layout encodes its param: same key for /orgs/acme/a and /orgs/acme/b, different for /orgs/beta/b.
+      const acmeA = await (await app.handle(new Request('http://localhost/orgs/acme/a'))).text()
+      const acmeB = await (await app.handle(new Request('http://localhost/orgs/acme/b'))).text()
+      const betaB = await (await app.handle(new Request('http://localhost/orgs/beta/b'))).text()
+      const keysOf = (html: string) => [...html.matchAll(/<!--pru-l:([^>]+)-->/g)].map(m => m[1])
+      expect(keysOf(acmeA)).toEqual(keysOf(acmeB))
+      expect(keysOf(acmeA)[1]).toContain(':acme')
+      expect(keysOf(betaB)[1]).toContain(':beta')
+      expect(acmeA).toContain('name="pru-route-params"')
+      expect(acmeA).toContain('acme')
+
+      // HeadedLayout emits <Head><link rel="icon"> so it must NEVER be elided (while RootLayout above it still is).
+      const headedFull = await (await app.handle(new Request('http://localhost/headed/one'))).text()
+      const headedKeys = keysOf(headedFull)
+      expect(headedKeys).toHaveLength(2)
+      const headedPartialRes = await app.handle(new Request('http://localhost/headed/one', {
+        headers: { 'x-pru-spa': '1', 'x-pru-spa-layouts': headedKeys.join(',') },
+      }))
+      const headedPartial = await headedPartialRes.text()
+      expect(headedPartialRes.headers.get('x-pru-spa-layout')).toBe(rootKey)
+      expect(headedPartial).toContain('href="/headed.svg"')
+      expect(headedPartial).toContain('id="headed"')
+      expect(headedPartial).not.toContain('id="root-shell"')
+
+      // Cached route never elides outer layouts and never stores partial HTML in routeCache.
+      const cachedSpaRes = await app.handle(new Request('http://localhost/cached', {
+        headers: { 'x-pru-spa': '1', 'x-pru-spa-layouts': rootKey },
+      }))
+      expect(cachedSpaRes.headers.get('x-pru-spa-layout')).toBeNull()
+      expect(await cachedSpaRes.text()).toContain('id="root-shell"')
+      const cachedFullRes = await app.handle(new Request('http://localhost/cached'))
+      expect(await cachedFullRes.text()).toContain('id="root-shell"')
+    }
+    finally {
+      await app.dispose?.()
     }
   })
 })

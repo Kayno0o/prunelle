@@ -137,7 +137,7 @@ Core holds the compiler, runtime, router, SSR and build. Every optional capabili
 | **`@prunellejs/icons`** | stable | Virtual `~icons/<set>/<name>` imports + browser-pure `<Icon>`, your `.svg` folders as sets, `prunelle icons-find` search by name, word or typo | Bring your Iconify sets (`@iconify-json/<set>` or `@iconify/json`, optional peer) or your own `.svg` folders |
 | **`@prunellejs/seo`** | stable | `titleTemplate`, OpenGraph/Twitter meta, JSON-LD, sitemap and robots.txt | Zero external deps |
 | **`@prunellejs/tailwind`** | stable | Tailwind v4 CSS integration (auto-loads `bun-plugin-tailwind`) | Opt-in; you install `bun-plugin-tailwind` (optional peer) |
-| **`@prunellejs/spa`** | experimental | Opt-in full-page `spa()` navigation for apps that need `[data-persist]` islands, iframes, or media kept alive across route changes (`<Region>` partial swaps are built into core `prunelle`) | Opt-in |
+| **`@prunellejs/spa`** | experimental | Opt-in progressive `spa()` navigation with automatic nested `_layout.tsx` persistence, `useNavigation()`, `beforeNavigate`/`afterNavigate`, `invalidate()`, SPA POST forms, and `[data-persist]` (`<Region>` partial swaps are built into core `prunelle`) | Opt-in |
 | **`@prunellejs/upgrade`** | experimental | One-shot `bunx @prunellejs/upgrade` moving an app written for kay v2 onto prunelle (dependencies, config, imports, names, wire names, build and CI files) | Not a plugin: run once, then remove |
 | **`@prunellejs/i18n`** | stable | Locale URL rewriting, plurals and typed keys, `Accept-Language` on `/`, right-to-left, localized HTML & `prunelle i18n-check` | Zero external deps |
 

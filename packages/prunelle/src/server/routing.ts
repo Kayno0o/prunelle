@@ -31,6 +31,7 @@ import { withRegionVary } from './region'
 import { decodeRequestPath, pathPrefix } from './request-path'
 import { Router } from './router'
 import { styleHashesOf } from './security'
+import { compileLayoutMeta, isChildrenOnlyLayout, matchedChildrenOnlyPrefix, needsPurityCheck, recordLayoutPurity, snapshotLayoutEffects, withSpaLayoutHeaders, wrapLayoutOutlet } from './spa-layouts'
 
 const MIDDLEWARE_BASENAME_RE = /(?:^|\/)_middleware\.js$/
 const ROUTE_GROUP_RE = /^\([^/()]+\)$/
@@ -249,6 +250,7 @@ export interface FastStaticPageOptions {
   dev?: boolean | undefined
   resolveRequestId?: RequestIdResolver | undefined
   httpsSite?: boolean | undefined
+  hasSpa?: boolean | undefined
 }
 
 function buildFastDocShell(doc: DocumentOptions, eagerChunks: string[], reviveScript: string | undefined, hasIslands: boolean): { docPrefix: string, revivingPrefix: string, docSuffix: string } {
@@ -281,20 +283,21 @@ function createFastHtmlResponder(cfg: FastHtmlResponderConfig) {
   const { docPrefix, revivingPrefix, docSuffix, headStyleHashes, needsIslandStyle, baseVaryHeaders, skipKeepScroll, hasLoad, htmlHeaders, compressCache, finish, withHsts } = cfg
   const prebuiltHeaders = createPrebuiltHtmlHeaders(baseVaryHeaders)
   const reuse = !hasLoad
-  return (body: string, request: Request, rctx: RenderContext, reqId: string, cookieStore?: CookieStore, timing?: PhaseTiming): Response => {
+  return (body: string, request: Request, rctx: RenderContext, reqId: string, cookieStore?: CookieStore, timing?: PhaseTiming, skippedKey?: string): Response => {
     const prefix = rctx.revives ? revivingPrefix : docPrefix
     const html = skipKeepScroll ? prefix + body + docSuffix : withKeepScroll(prefix, body, docSuffix)
     const hasInlineStyles = rctx.inlineStyles !== undefined
     const hasRegions = hasRenderedRegions(rctx)
     const st = timing !== undefined ? finishRenderTiming(timing) : undefined
     let res: Response
-    if (!hasInlineStyles && !hasRegions) {
+    if (!hasInlineStyles && !hasRegions && skippedKey === undefined) {
       res = prebuiltHtmlResponse(html, prebuiltHeaders, request, compressCache, reuse, reqId, st)
     }
     else {
       const styleHashes = hasInlineStyles ? mergeStyleHashes(headStyleHashes, styleHashesOf(rctx.inlineStyles)) : headStyleHashes
-      const headers = hasRegions ? withRegionVary(htmlHeaders(needsIslandStyle, false, true, styleHashes), true) : htmlHeaders(needsIslandStyle, false, true, styleHashes)
-      res = compressedHtmlResponse(html, 200, headers, request, compressCache, reuse, {
+      const base = hasRegions ? withRegionVary(htmlHeaders(needsIslandStyle, false, true, styleHashes), true) : htmlHeaders(needsIslandStyle, false, true, styleHashes)
+      const headers = withSpaLayoutHeaders(base, skippedKey)
+      res = compressedHtmlResponse(html, 200, headers, request, compressCache, reuse && skippedKey === undefined, {
         skipMarkHandled: true,
         requestId: reqId,
         serverTiming: st,
@@ -308,15 +311,6 @@ const EMPTY_PARAMS: Record<string, string> = Object.freeze({})
 const EMPTY_PAGE_PROPS: Record<string, unknown> = Object.freeze({})
 const EMPTY_LOCALS: PrunelleLocals = Object.freeze({})
 const isAsyncFn = (fn: unknown): boolean => typeof fn === 'function' && fn.constructor?.name === 'AsyncFunction'
-// Matches functions whose sole parameter destructures `children` only (no `url`, `locals`, `params`, or rest), so they cannot read or retain the props object.
-const CHILDREN_ONLY_LAYOUT_RE = /^(?:async\s+)?(?:function(?:\s+[\w$]+)?\s*)?\(\s*\{\s*children(?:\s*:\s*[\w$]+)?\s*,?\s*\}\s*\)/
-
-function isChildrenOnlyLayout(fn: unknown): boolean {
-  if (typeof fn !== 'function')
-    return false
-  const src = Function.prototype.toString.call(fn)
-  return CHILDREN_ONLY_LAYOUT_RE.test(src) && !/\barguments\b/.test(src)
-}
 
 function asString(value: unknown): string {
   return isRawHtml(value) ? value.__html : ssrChild(value as Html)
@@ -359,6 +353,7 @@ function createLayoutWrapper(
   fail: (error: unknown, request: Request, url: URL, reqId: string, cookieStore?: CookieStore, ctx?: RequestContext, remoteIp?: string) => Promise<Response>,
   trustProxy: TrustProxy,
   httpsSite: boolean,
+  spaLayoutKeys?: readonly string[] | undefined,
 ) {
   const layoutFns = layouts.map(l => l.__pruSyncDefault ?? l.default)
   const layoutChildrenOnly = layoutFns.map(isChildrenOnlyLayout)
@@ -366,9 +361,12 @@ function createLayoutWrapper(
   const singleChildrenOnly = layoutFns.length === 1 && layoutChildrenOnly[0] === true
   const singleChildrenBox: { children: Html | undefined } = { children: undefined }
 
-  const finishSingleLayout = async (wrapped: Promise<Html | string>, request: Request, url: URL | undefined, rctx: RenderContext, reqId: string, cookieStore?: CookieStore, ctx?: RequestContext, timing?: PhaseTiming): Promise<Response> => {
+  const finishSingleLayout = async (wrapped: Promise<Html | string>, request: Request, url: URL | undefined, rctx: RenderContext, reqId: string, cookieStore?: CookieStore, ctx?: RequestContext, timing?: PhaseTiming, puritySnap?: ReturnType<typeof snapshotLayoutEffects>): Promise<Response> => {
     try {
-      return respondHtml(asString(await wrapped), request, rctx, reqId, cookieStore, timing)
+      const resolved = await wrapped
+      if (puritySnap !== undefined && singleLayout !== undefined)
+        recordLayoutPurity(singleLayout, rctx, puritySnap)
+      return respondHtml(asString(resolved), request, rctx, reqId, cookieStore, timing)
     }
     catch (error) {
       return fail(error, request, url ?? new URL(request.url), reqId, cookieStore, ctx)
@@ -377,8 +375,15 @@ function createLayoutWrapper(
   return (inner: Html | string, request: Request, url: URL | undefined, locals: PrunelleLocals, rctx: RenderContext, reqId: string, cookieStore?: CookieStore, ctx?: RequestContext, timing?: PhaseTiming): Response | Promise<Response> => {
     if (layoutFns.length === 0)
       return respondHtml(typeof inner === 'string' ? inner : inner.__html, request, rctx, reqId, cookieStore, timing)
+    const skip = spaLayoutKeys !== undefined ? matchedChildrenOnlyPrefix(request, spaLayoutKeys, layoutFns, layoutChildrenOnly) : 0
+    if (skip === layoutFns.length) {
+      const key = spaLayoutKeys![skip - 1]!
+      return respondHtml(wrapLayoutOutlet(key, typeof inner === 'string' ? inner : inner.__html), request, rctx, reqId, cookieStore, timing, key)
+    }
     if (singleLayout !== undefined) {
-      const childHtml = typeof inner === 'string' ? raw(inner) : inner
+      const rawInner = typeof inner === 'string' ? inner : inner.__html
+      const childHtml = spaLayoutKeys !== undefined ? raw(wrapLayoutOutlet(spaLayoutKeys[0]!, rawInner)) : (typeof inner === 'string' ? raw(inner) : inner)
+      const puritySnap = spaLayoutKeys !== undefined && needsPurityCheck(singleLayout, singleChildrenOnly) ? snapshotLayoutEffects(rctx) : undefined
       let wrapped: Html | string | Promise<Html | string>
       if (singleChildrenOnly) {
         singleChildrenBox.children = childHtml
@@ -393,19 +398,31 @@ function createLayoutWrapper(
         wrapped = singleLayout(makeLayoutProps(childHtml, request, url, locals, cookieStore, trustProxy, httpsSite))
       }
       if (wrapped instanceof Promise)
-        return finishSingleLayout(wrapped, request, url, rctx, reqId, cookieStore, ctx, timing)
+        return finishSingleLayout(wrapped, request, url, rctx, reqId, cookieStore, ctx, timing, puritySnap)
+      if (puritySnap !== undefined)
+        recordLayoutPurity(singleLayout, rctx, puritySnap)
       return respondHtml(asString(wrapped), request, rctx, reqId, cookieStore, timing)
     }
     return (async () => {
       try {
         let cur: Html | string = inner
-        for (let i = layoutFns.length - 1; i >= 0; i--) {
-          const childHtml = typeof cur === 'string' ? raw(cur) : cur
+        for (let i = layoutFns.length - 1; i >= skip; i--) {
+          const rawCur = typeof cur === 'string' ? cur : cur.__html
+          const childHtml = spaLayoutKeys !== undefined ? raw(wrapLayoutOutlet(spaLayoutKeys[i]!, rawCur)) : (typeof cur === 'string' ? raw(cur) : cur)
+          const fn = layoutFns[i]!
+          const puritySnap = spaLayoutKeys !== undefined && needsPurityCheck(fn, layoutChildrenOnly[i] === true) ? snapshotLayoutEffects(rctx) : undefined
           const props = layoutChildrenOnly[i] ? { children: childHtml } as Parameters<typeof layoutFns[number]>[0] : makeLayoutProps(childHtml, request, url, locals, cookieStore, trustProxy, httpsSite)
-          const out = await layoutFns[i]!(props)
+          const out = await fn(props)
+          if (puritySnap !== undefined)
+            recordLayoutPurity(fn, rctx, puritySnap)
           cur = isRawHtml(out) ? out : ssrChild(out)
         }
-        return respondHtml(typeof cur === 'string' ? cur : cur.__html, request, rctx, reqId, cookieStore, timing)
+        const body = typeof cur === 'string' ? cur : cur.__html
+        if (skip > 0 && spaLayoutKeys !== undefined) {
+          const key = spaLayoutKeys[skip - 1]!
+          return respondHtml(wrapLayoutOutlet(key, body), request, rctx, reqId, cookieStore, timing, key)
+        }
+        return respondHtml(body, request, rctx, reqId, cookieStore, timing)
       }
       catch (error) {
         return fail(error, request, url ?? new URL(request.url), reqId, cookieStore, ctx)
@@ -493,7 +510,8 @@ export function createFastStaticPageHandler(options: FastStaticPageOptions): Fas
     skipKeepScroll: entry.usesKeepScroll === false,
     hasLoad, htmlHeaders, compressCache, finish, withHsts,
   })
-  const wrapLayouts = createLayoutWrapper(layouts, respondHtml, fail, trustProxy, options.httpsSite === true)
+  const spaLayoutKeys = options.hasSpa === true && entry.layouts.length > 0 ? compileLayoutMeta(entry.layouts).map(m => m.hash) : undefined
+  const wrapLayouts = createLayoutWrapper(layouts, respondHtml, fail, trustProxy, options.httpsSite === true, spaLayoutKeys)
 
   const finishAsyncRender = async (rendered: Promise<Html | string>, request: Request, url: URL | undefined, locals: PrunelleLocals, rctx: RenderContext, reqId: string, cookieStore?: CookieStore, ctx?: RequestContext, timing?: PhaseTiming): Promise<Response> => {
     try {

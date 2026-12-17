@@ -3,6 +3,7 @@
 import type { BuildManifest, RouteManifestEntry } from '../build/index'
 import type { Html, HydrateStrategy } from '../jsx-runtime'
 import type { AppRuntimeContext } from '../plugins/index'
+import type { RenderContext } from '../ssr/context'
 import type { DocumentOptions } from '../ssr/index'
 import type { ActionRegistry } from './action-registry'
 import type { ServedFile } from './assets'
@@ -20,6 +21,7 @@ import type { RequestKind } from './plugin-host'
 import type { PrivateReadTracker, RouteCache, RouteCacheSingleflightResult, RouteCacheSpec } from './route-cache'
 import type { FastHandler, FastStaticPageOptions } from './routing'
 import type { TrustProxy } from './security'
+import type { LayoutMeta } from './spa-layouts'
 import type { StreamTracker } from './stream'
 import { runWithAppContext } from '../plugins/index'
 import { createRenderContext, hasRenderedRegions, runWithRenderContext } from '../ssr/context'
@@ -43,6 +45,7 @@ import { Router } from './router'
 import { createFastStaticPageHandler, methodNotAllowed } from './routing'
 import { styleHashesOf } from './security'
 import { hasActionErrorCookie, isRead } from './serve-handlers'
+import { compileLayoutMeta, isChildrenOnlyLayout, matchedChildrenOnlyPrefix, needsPurityCheck, recordLayoutPurity, resolveLayoutKeys, routeParamsMetaTag, snapshotLayoutEffects, withSpaLayoutHeaders, wrapLayoutOutlet } from './spa-layouts'
 import { STREAM_TAIL_MARK, streamDocument } from './stream'
 
 export const HTTP_METHOD_EXPORTS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'])
@@ -77,6 +80,9 @@ export interface CompiledRoute {
   cors?: Cors | undefined
   /** File-level `export const maxBodySize`, validated once at startup. */
   maxBodySize?: number | undefined
+  /** Precomputed SPA layout keys and children-only flags when `@prunellejs/spa` is active. */
+  layoutMetas?: LayoutMeta[] | undefined
+  layoutChildrenOnly?: boolean[] | undefined
 }
 
 function routeIdleTimeout(value: unknown): number | undefined {
@@ -114,6 +120,7 @@ export interface RouteTableOptions {
   paramMatchers?: ParamMatcherMap | undefined
   lang: string
   alwaysLoadRuntime: boolean
+  hasSpa?: boolean | undefined
   navigation: DocumentOptions['navigation']
   hasFavicon?: boolean | undefined
   middlewaresFor: (path: string, kind?: RequestKind) => readonly Middleware[]
@@ -127,7 +134,7 @@ export interface RouteTableOptions {
 export type FastCachedHitHandler = (request: Request, requestId?: string) => Response | undefined
 
 export function compileRouteTable(options: RouteTableOptions): { router: Router<CompiledRoute>, fastStaticPages: Map<string, FastHandler>, cacheableStaticRoutes: CompiledRoute[], maxBodySize: number } {
-  const { manifest, modules, paramMatchers, lang, alwaysLoadRuntime, navigation, middlewaresFor, isGatedByPlugin, pluginIntercepts, fast } = options
+  const { manifest, modules, paramMatchers, lang, alwaysLoadRuntime, hasSpa, navigation, middlewaresFor, isGatedByPlugin, pluginIntercepts, fast } = options
   const hasFavicon = options.hasFavicon ?? hasPublicFavicon(manifest)
   const router = new Router<CompiledRoute>(paramMatchers ?? BUILTIN_PARAM_MATCHERS)
   const fastStaticPages = new Map<string, FastHandler>()
@@ -158,7 +165,9 @@ export function compileRouteTable(options: RouteTableOptions): { router: Router<
     const gated = dirMiddlewares.length > 0 || isGatedByPlugin(entry.path)
     const routeEntry = entry.cache !== undefined && gated ? { ...entry, cache: { ...entry.cache, cacheControl: GATED_ROUTE_CACHE_CONTROL } } : entry
     const dynamicShell = buildDynamicDocShell(doc, entry.islandChunks, entry.eagerIslandChunks, entry.usesKeepScroll === false)
-    const compiled: CompiledRoute = { entry: routeEntry, mod, layouts, dirMiddlewares, middlewares, gated, dynamic, doc, dynamicShell, headStyleHashes: headTagStyleHashes(doc.headTags), idleTimeout, cors: fileCors, maxBodySize: typeof mod.maxBodySize === 'number' ? mod.maxBodySize : undefined }
+    const layoutMetas = hasSpa === true && entry.layouts.length > 0 ? compileLayoutMeta(entry.layouts) : undefined
+    const layoutChildrenOnly = layoutMetas !== undefined ? layouts.map(l => isChildrenOnlyLayout(l.__pruSyncDefault ?? l.default)) : undefined
+    const compiled: CompiledRoute = { entry: routeEntry, mod, layouts, dirMiddlewares, middlewares, gated, dynamic, doc, dynamicShell, headStyleHashes: headTagStyleHashes(doc.headTags), idleTimeout, cors: fileCors, maxBodySize: typeof mod.maxBodySize === 'number' ? mod.maxBodySize : undefined, layoutMetas, layoutChildrenOnly }
     router.add(entry.path, compiled)
     if (ungatedStatic && entry.cache !== undefined && entry.prerender !== true && typeof mod.HEAD !== 'function')
       cacheableStaticRoutes.push(compiled)
@@ -210,8 +219,8 @@ function lookupPrerendered<T>(map: ReadonlyMap<string, T>, staticPath: string | 
   return map.get(staticPath) ?? map.get(normPath)
 }
 
-async function renderRouteBody(route: CompiledRoute, data: unknown, pageProps: Record<string, unknown>, ctx: RequestContext): Promise<string> {
-  const { entry, mod, layouts } = route
+async function renderRouteBody(route: CompiledRoute, data: unknown, pageProps: Record<string, unknown>, ctx: RequestContext, rctx: RenderContext, canSkipLayouts: boolean): Promise<{ body: string, skippedKey?: string | undefined }> {
+  const { entry, mod, layouts, layoutMetas, layoutChildrenOnly } = route
   const pageFn = mod.__pruSyncDefault ?? mod.default!
   let inner: string
   if (entry.isIsland && entry.islandChunk !== undefined) {
@@ -228,21 +237,30 @@ async function renderRouteBody(route: CompiledRoute, data: unknown, pageProps: R
     const rendered = pageFn(pageProps)
     inner = ssrChild((rendered instanceof Promise ? await rendered : rendered) as Html)
   }
-  for (let i = layouts.length - 1; i >= 0; i--) {
-    const layoutFn = layouts[i]!.__pruSyncDefault ?? layouts[i]!.default
+  const keys = layoutMetas !== undefined ? resolveLayoutKeys(layoutMetas, ctx.params) : undefined
+  const layoutFns = keys !== undefined ? layouts.map(l => l.__pruSyncDefault ?? l.default) : undefined
+  const skip = keys !== undefined && canSkipLayouts ? matchedChildrenOnlyPrefix(ctx.request, keys, layoutFns!, layoutChildrenOnly!) : 0
+  for (let i = layouts.length - 1; i >= skip; i--) {
+    const layoutFn = layoutFns !== undefined ? layoutFns[i]! : (layouts[i]!.__pruSyncDefault ?? layouts[i]!.default)
+    const childHtml = keys !== undefined ? wrapLayoutOutlet(keys[i]!, inner) : inner
+    const puritySnap = keys !== undefined && needsPurityCheck(layoutFn, layoutChildrenOnly![i] === true) ? snapshotLayoutEffects(rctx) : undefined
     // Lazy getter so cached routes whose layouts ignore `cookies` do not trigger `privateTracker.ctx.cookies`.
-    const wrapped = layoutFn({ children: raw(inner), url: ctx.url, params: ctx.params, locals: ctx.locals, get cookies() { return ctx.cookies } })
+    const wrapped = layoutFn({ children: raw(childHtml), url: ctx.url, params: ctx.params, locals: ctx.locals, get cookies() { return ctx.cookies } })
     inner = ssrChild((wrapped instanceof Promise ? await wrapped : wrapped) as Html)
+    if (puritySnap !== undefined)
+      recordLayoutPurity(layoutFn, rctx, puritySnap)
   }
-  return inner
+  if (skip > 0 && keys !== undefined)
+    return { body: wrapLayoutOutlet(keys[skip - 1]!, inner), skippedKey: keys[skip - 1]! }
+  return { body: inner }
 }
 
-function runTrackedBody(route: CompiledRoute, data: unknown, pageProps: Record<string, unknown>, ctx: RequestContext, privateTracker?: PrivateReadTracker): Promise<string> {
+function runTrackedBody(route: CompiledRoute, data: unknown, pageProps: Record<string, unknown>, ctx: RequestContext, rctx: RenderContext, canSkipLayouts: boolean, privateTracker?: PrivateReadTracker): Promise<{ body: string, skippedKey?: string | undefined }> {
   const activeCtx = privateTracker?.ctx ?? ctx
   const prevScope = privateTracker !== undefined ? currentRequest() : undefined
   if (prevScope === undefined)
-    return renderRouteBody(route, data, pageProps, activeCtx)
-  return runInRequest({ ctx: activeCtx, actions: prevScope.actions, memo: (prevScope.memo ??= new Map()) }, () => renderRouteBody(route, data, pageProps, activeCtx))
+    return renderRouteBody(route, data, pageProps, activeCtx, rctx, canSkipLayouts)
+  return runInRequest({ ctx: activeCtx, actions: prevScope.actions, memo: (prevScope.memo ??= new Map()) }, () => renderRouteBody(route, data, pageProps, activeCtx, rctx, canSkipLayouts))
 }
 
 export interface CompiledRouteRendererDeps {
@@ -267,6 +285,7 @@ export interface CompiledRouteRendererDeps {
   consent: NormalizedConsentConfig | undefined
   resolveRequestId: RequestIdResolver
   serverAppCtx: AppRuntimeContext
+  hasSpa?: boolean | undefined
 }
 
 type RenderedPageOutput =
@@ -305,15 +324,21 @@ async function renderPageDocument(
   const renderStart = startTimer(timing)
   const status = responseStatusOf(ctx) ?? 200
   const rctx = createRenderContext(undefined, undefined, privateTracker !== undefined ? privateTracker.consent : deps.consent !== undefined ? ctx.consent : undefined, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId))
-  let body = await runWithRenderContext(rctx, () => runTrackedBody(route, data, pageProps, ctx, privateTracker))
-  body = await consumeActionFlash(body, ctx, hasFlash)
+  const canSkipLayouts = privateTracker === undefined && entry.cache === undefined
+  const renderedBody = await runWithRenderContext(rctx, () => runTrackedBody(route, data, pageProps, ctx, rctx, canSkipLayouts, privateTracker))
+  let body = await consumeActionFlash(renderedBody.body, ctx, hasFlash)
+  const skippedKey = renderedBody.skippedKey
   // A route's `export const lang` names the language it is written in, so a plugin head hook such as i18n's cannot replace it.
   const pageLang = typeof route.mod.lang === 'string' ? route.mod.lang : undefined
   // Plugin hooks get the tracked context too, so a head or transformHtml read of private request data keeps the page out of the cache.
   const hookCtx = privateTracker?.ctx ?? ctx
   const headOut = deps.resolveDocumentHead(rctx, doc.headTags as readonly string[] | undefined, ctx.url, ctx.request, hookCtx, status)
   const resolvedHead = headOut instanceof Promise ? await headOut : headOut
-  const docHead = pageLang === undefined ? resolvedHead : { ...resolvedHead, lang: pageLang, htmlAttrs: { ...resolvedHead.htmlAttrs, lang: pageLang } }
+  const paramsTag = deps.hasSpa === true ? routeParamsMetaTag(ctx.params) : ''
+  const headWithParams = paramsTag === '' ? resolvedHead.head : `${resolvedHead.head}${paramsTag}`
+  const docHead = pageLang === undefined
+    ? { ...resolvedHead, head: headWithParams }
+    : { ...resolvedHead, head: headWithParams, lang: pageLang, htmlAttrs: { ...resolvedHead.htmlAttrs, lang: pageLang } }
   rctx.headFlushed = true
   const renderedIslands = resolveRenderedIslands(rctx, body)
   const isStreamed = rctx.pending.length > 0
@@ -333,7 +358,7 @@ async function renderPageDocument(
     if (ctx.request.method === 'HEAD') {
       rctx.aborted = true
       endTimer(timing, 'stream', streamStart)
-      const headers = withRegionVary(deps.htmlHeaders(needsIslandStyle, true, true, trustedStyleHashes), hasRegions)
+      const headers = withSpaLayoutHeaders(withRegionVary(deps.htmlHeaders(needsIslandStyle, true, true, trustedStyleHashes), hasRegions), skippedKey)
       if (deps.compressCache !== undefined)
         headers.vary = mergeVaryValue(headers.vary, 'Accept-Encoding')
       return { kind: 'stream', response: markCompressionHandled(new Response(null, { status, headers })) }
@@ -345,7 +370,7 @@ async function renderPageDocument(
     rctx.headersFlushed = true
     endTimer(timing, 'stream', streamStart)
     const transformChunk = deps.hasHtmlTransformers ? (html: string) => deps.applyHtmlTransforms(html, ctx.url, ctx.request, hookCtx) : undefined
-    const response = await compressedHtmlStream(streamDocument(shell, rctx, deps.streamTimeout, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId), transformChunk, deps.streams), status, withRegionVary(deps.htmlHeaders(needsIslandStyle, true, true, streamStyleHashes), hasRegions), ctx.request, deps.compressCache)
+    const response = await compressedHtmlStream(streamDocument(shell, rctx, deps.streamTimeout, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId), transformChunk, deps.streams), status, withSpaLayoutHeaders(withRegionVary(deps.htmlHeaders(needsIslandStyle, true, true, streamStyleHashes), hasRegions), skippedKey), ctx.request, deps.compressCache)
     return { kind: 'stream', response }
   }
 
@@ -355,7 +380,8 @@ async function renderPageDocument(
   const html = deps.hasHtmlTransformers ? await deps.applyHtmlTransforms(docHtml, ctx.url, ctx.request, hookCtx) : docHtml
   const finalStyleHashes = deps.hasHtmlTransformers ? mergeStyleHashes(trustedStyleHashes, addedInlineStyleHashes(docHtml, html)) : trustedStyleHashes
   endTimer(timing, 'render', renderStart)
-  return { kind: 'html', html, headers: withRegionVary(deps.htmlHeaders(needsIslandStyle, false, true, finalStyleHashes), hasRegions), status }
+  const headers = withSpaLayoutHeaders(withRegionVary(deps.htmlHeaders(needsIslandStyle, false, true, finalStyleHashes), hasRegions), skippedKey)
+  return { kind: 'html', html, headers, status }
 }
 
 async function revalidateCompiledRoute(

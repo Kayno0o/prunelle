@@ -129,15 +129,25 @@ export function persistedIn(root: ParentNode & Node): { byKey: Map<string, Eleme
 type Movable = ParentNode & { moveBefore?: (node: Node, child: Node | null) => void }
 let onVtEnd: (() => void) | undefined
 
-/**
- * Replaces `container`'s children with `content`, preserving each live `[data-persist]` element in the place of
- * the incoming element with the same key. Uses `Element.moveBefore` when available so focused fields keep focus/caret
- * and iframes/media keep state; falls back to `insertBefore` with focus, selection, and scroll restoration.
- */
-export function replaceKeeping(container: HTMLElement, content: DocumentFragment, keep?: ReadonlySet<Node>): void {
+function persistedInNodes(nodes: readonly Node[]): Map<string, Element> {
+  const byKey = new Map<string, Element>()
+  for (const node of nodes) {
+    if (node.nodeType !== 1)
+      continue
+    const el = node as Element
+    const ownKey = el.getAttribute('data-persist')
+    if (ownKey) {
+      byKey.set(ownKey, el)
+      continue
+    }
+    for (const [k, v] of persistedIn(el).byKey)
+      byKey.set(k, v)
+  }
+  return byKey
+}
+
+function swapNodes(container: HTMLElement, old: readonly Node[], live: ReadonlyMap<string, Element>, content: DocumentFragment, before: Node | null, keep?: ReadonlySet<Node>): void {
   const incoming = persistedIn(content).byKey
-  const live = persistedIn(container).byKey
-  const old = [...container.childNodes]
   // A marker takes each incoming placeholder's place before the content connects, so a placeholder island never runs; `moveBefore` needs the marker's parent connected, so the kept node goes in right after.
   const marks = new Map<Element, Comment>()
   const scrolls: [Element | Window, number, number][] = []
@@ -161,7 +171,7 @@ export function replaceKeeping(container: HTMLElement, content: DocumentFragment
     slot.replaceWith(mark)
     marks.set(el, mark)
   }
-  container.append(content)
+  container.insertBefore(content, before)
   const focused = document.activeElement
   const field = focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement ? focused : undefined
   const selection = field?.selectionStart == null ? undefined : [field.selectionStart, field.selectionEnd ?? field.selectionStart, field.selectionDirection ?? 'none'] as const
@@ -181,7 +191,7 @@ export function replaceKeeping(container: HTMLElement, content: DocumentFragment
   }
   for (const node of old) {
     if (!preserved.has(node))
-      node.remove()
+      node.parentNode?.removeChild(node)
   }
   if (refocus && focused instanceof HTMLElement && document.activeElement !== focused) {
     focused.focus({ preventScroll: true })
@@ -214,6 +224,27 @@ export function replaceKeeping(container: HTMLElement, content: DocumentFragment
     else
       requestAnimationFrame(again)
   }
+}
+
+/**
+ * Replaces `container`'s children with `content`, preserving each live `[data-persist]` element in the place of
+ * the incoming element with the same key. Uses `Element.moveBefore` when available so focused fields keep focus/caret
+ * and iframes/media keep state; falls back to `insertBefore` with focus, selection, and scroll restoration.
+ */
+export function replaceKeeping(container: HTMLElement, content: DocumentFragment, keep?: ReadonlySet<Node>): void {
+  swapNodes(container, [...container.childNodes], persistedIn(container).byKey, content, null, keep)
+}
+
+/** Replaces only the sibling nodes strictly between `startMark` and `endMark`, preserving live `[data-persist]` elements inside that range. */
+export function replaceRangeKeeping(startMark: Comment, endMark: Comment, content: DocumentFragment, keep?: ReadonlySet<Node>): boolean {
+  const container = startMark.parentNode as HTMLElement | null
+  if (container === null || endMark.parentNode !== container)
+    return false
+  const old: Node[] = []
+  for (let cur = startMark.nextSibling; cur !== null && cur !== endMark; cur = cur.nextSibling)
+    old.push(cur)
+  swapNodes(container, old, persistedInNodes(old), content, endMark, keep)
+  return true
 }
 
 /** Copies attributes from `source` to `target`, removing attributes absent on `source`; the `keep` attribute is left as it is. */

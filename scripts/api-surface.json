@@ -547,8 +547,16 @@
     "SpaOptions": "interface { skipPaths?: ReadonlyArray<string> | undefined }"
   },
   "@prunellejs/spa/client": {
-    "navigate": "value: (url: string, push?: boolean, restore?: EntryScroll, targetDocId?: number) => Promise<void>",
-    "NavigationState": "interface { readonly url: ReadonlySignal<string>; readonly pathname: ReadonlySignal<string>; readonly navigating: ReadonlySignal<boolean> }",
+    "afterNavigate": "value: (fn: AfterNavigateHook) => () => void",
+    "AfterNavigate": "interface { readonly from: string; readonly to: string; readonly type: NavigationType }",
+    "beforeNavigate": "value: (fn: BeforeNavigateHook) => () => void",
+    "BeforeNavigate": "interface { readonly from: string; readonly to: string; readonly type: NavigationType; cancel: () => void }",
+    "invalidate": "value: (options?: InvalidateOptions) => Promise<void>",
+    "InvalidateOptions": "interface { url?: string | undefined; all?: boolean | undefined }",
+    "navigate": "value: (url: string, pushOrOptions?: NavigateOptions | boolean, restore?: EntryScroll, targetDocId?: number) => Promise<void>",
+    "NavigateOptions": "interface { replace?: boolean | undefined; full?: boolean | undefined }",
+    "NavigationState": "interface { readonly url: ReadonlySignal<string>; readonly pathname: ReadonlySignal<string>; readonly search: ReadonlySignal<string>; readonly hash: ReadonlySignal<string>; readonly params: ReadonlySignal<Readonly<Record<string, string>>>; readonly navigating: ReadonlySignal<boolean>; readonly to: ReadonlySignal<null | string> }",
+    "NavigationType": "type = \"form\" | \"invalidate\" | \"link\" | \"popstate\" | \"programmatic\"",
     "prefetch": "value: (url: string, region?: string) => Promise<void>",
     "useNavigation": "value: () => NavigationState"
   },
@@ -1043,6 +1051,7 @@
   "prunelle/swap": {
     "announce": "value: (text: string) => void",
     "ANNOUNCER_ID": "value: \"__pru-spa-announcer\"",
+    "clearPrefetchCache": "value: () => void",
     "countView": "value: (view: null | string | undefined, url: URL) => void",
     "entryScroll": "value: (state: unknown) => EntryScroll | undefined",
     "EntryScroll": "interface { y: number; k: Record<string, number> }",
@@ -1057,6 +1066,7 @@
     "prefetchCache": "value: Map<string, PrefetchEntry>",
     "readScrolls": "value: (regions: boolean) => Record<string, number>",
     "replaceKeeping": "value: (container: HTMLElement, content: DocumentFragment, keep?: ReadonlySet<Node>) => void",
+    "replaceRangeKeeping": "value: (startMark: Comment, endMark: Comment, content: DocumentFragment, keep?: ReadonlySet<Node>) => boolean",
     "restoreScroll": "value: (saved: EntryScroll) => void",
     "saveScroll": "value: () => void",
     "setDocId": "value: (id: number) => void",
@@ -1132,6 +1142,10 @@
   },
   "@prunellejs/seo/~": {
     "SeoRule": "type = \"duplicate-description\" | \"duplicate-title\" | \"long-description\" | \"long-title\" | \"missing-description\" | \"missing-image\" | \"missing-image-file\" | \"missing-site\" | \"missing-title\" | \"moved-option\" | \"noindex-in-sitemap\" | \"removed-manifest\""
+  },
+  "@prunellejs/spa/~": {
+    "AfterNavigateHook": "type = (nav: AfterNavigate) => void",
+    "BeforeNavigateHook": "type = (nav: BeforeNavigate) => Promise<boolean | void> | boolean | void"
   },
   "@prunellejs/ui/~": {
     "BoxProps": "interface { [key: string]: unknown; class?: string | undefined; children?: PrunelleChild }",

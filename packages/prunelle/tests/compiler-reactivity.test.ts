@@ -237,11 +237,16 @@ describe('Track C.2a & C.2b: resource() and signal-valued hook fields', () => {
     expect(() => compileSsr('P.tsx', nav('if (nav.navigating) return <p>…</p>; return null'))).toThrow(/nav\.navigating without \.value in P\.tsx: write nav\.navigating\.value/)
     expect(() => compileDom('P.tsx', nav('return <p>{nav.pathname}</p>'))).toThrow(/nav\.pathname without \.value in P\.tsx: write nav\.pathname\.value/)
     expect(() => compileSsr('P.tsx', nav('return <p>{nav.url}</p>'))).toThrow(/nav\.url without \.value in P\.tsx: write nav\.url\.value/)
+    expect(() => compileSsr('P.tsx', nav('return <p>{nav.search}</p>'))).toThrow(/nav\.search without \.value in P\.tsx: write nav\.search\.value/)
+    expect(() => compileDom('P.tsx', nav('return <p>{nav.hash}</p>'))).toThrow(/nav\.hash without \.value in P\.tsx: write nav\.hash\.value/)
+    expect(() => compileSsr('P.tsx', nav('return <p>{nav.params}</p>'))).toThrow(/nav\.params without \.value in P\.tsx: write nav\.params\.value/)
+    expect(() => compileDom('P.tsx', nav('if (nav.to) return <p>…</p>; return null'))).toThrow(/nav\.to without \.value in P\.tsx: write nav\.to\.value/)
     expect(() => compileSsr('P.tsx', nav('const { value } = nav.url; return <p>{value}</p>'))).toThrow(/\{ value \} = nav\.url/)
     expect(() => compileSsr('P.tsx', `import { useNavigation } from '@prunellejs/spa/client'\nexport default function P() { const { pathname, navigating } = useNavigation(); if (navigating) return <p>{pathname.value}</p>; return null }`)).toThrow(/navigating without \.value/)
     expect(() => compileDom('P.tsx', `import { useNavigation } from '@prunellejs/spa/client'\nexport default function P() { const { pathname } = useNavigation(); return <p>{pathname}</p> }`)).toThrow(/pathname without \.value/)
+    expect(() => compileDom('P.tsx', `import { useNavigation } from '@prunellejs/spa/client'\nexport default function P() { const { search, params, to } = useNavigation(); return <p>{search.value}{params}{to.value}</p> }`)).toThrow(/params without \.value/)
     expect(() => compileSsr('P.tsx', `import * as spa from '@prunellejs/spa/client'\nexport default function P() { const nav = spa.useNavigation(); return <p>{nav.pathname}</p> }`)).toThrow(/nav\.pathname without \.value/)
-    expect(() => compileSsr('P.tsx', nav('const Badge = (p: any) => <span />;\nreturn <><Badge busy={nav.navigating} /><span>{nav.pathname.value} {nav.url.value} {nav.navigating.value ? "…" : ""}</span></>'))).not.toThrow()
+    expect(() => compileSsr('P.tsx', nav('const Badge = (p: any) => <span />;\nreturn <><Badge busy={nav.navigating} /><span>{nav.pathname.value} {nav.url.value} {nav.search.value} {nav.hash.value} {nav.params.value.id} {nav.to.value ?? ""} {nav.navigating.value ? "…" : ""}</span></>'))).not.toThrow()
   })
 
   test('catches cross-file bare read of an exported resource()', () => {

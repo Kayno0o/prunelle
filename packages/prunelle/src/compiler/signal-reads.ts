@@ -9,7 +9,7 @@ import { calleeName, EVENT_ATTR, isComponentTag, jsxTagName, unwrapTsExpr } from
 export const RESOURCE_SIGNAL_FIELDS: ReadonlySet<string> = new Set(['loading', 'error'])
 export const USE_ACTION_SIGNAL_FIELDS: ReadonlySet<string> = new Set(['pending', 'error', 'fieldErrors', 'data', 'progress'])
 export const USE_LIVE_SIGNAL_FIELDS: ReadonlySet<string> = new Set(['status', 'last', 'error'])
-export const USE_NAVIGATION_SIGNAL_FIELDS: ReadonlySet<string> = new Set(['url', 'pathname', 'navigating'])
+export const USE_NAVIGATION_SIGNAL_FIELDS: ReadonlySet<string> = new Set(['url', 'pathname', 'search', 'hash', 'params', 'navigating', 'to'])
 
 const PRUNELLE_SIGNAL_SOURCES = new Set(['prunelle', 'prunelle/reactivity'])
 const SIGNAL_TYPE_NAMES = new Set(['Signal', 'ReadonlySignal', 'Resource'])

@@ -307,6 +307,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   const parentAppCtx = getAppContext()
 
   const alwaysLoadRuntime = plugins.some(p => Boolean(p.clientEntry))
+  const hasSpa = plugins.some(p => p.name === 'spa' || p.name === '@prunellejs/spa')
   const notifyError = createErrorNotifier(config.onError, plugins, { dev: isDev, sink: config.errorSink, format: config.log?.format })
   const document = createDocumentHooks({ plugins, lang, trustProxy, notifyError })
   const { hasHeadHooks, hasHtmlTransformers, resolveDocumentHead, applyHtmlTransforms } = document
@@ -369,9 +370,9 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
     ;({ renderError, renderDenied } = fallbacks)
     renderNotFound = createNotFoundRenderer({ actions, pluginMiddlewaresFor, ancestorMiddlewaresFor, buildNotFoundResponse: fallbacks.buildNotFoundResponse, renderDenied, renderError, notifyError, finish })
     const compiledTable = compileRouteTable({
-      manifest, modules, paramMatchers, lang, alwaysLoadRuntime, navigation: navigation.html, hasFavicon, middlewaresFor, isGatedByPlugin: pluginHost.isGatedByPlugin,
+      manifest, modules, paramMatchers, lang, alwaysLoadRuntime, hasSpa, navigation: navigation.html, hasFavicon, middlewaresFor, isGatedByPlugin: pluginHost.isGatedByPlugin,
       pluginIntercepts: path => hasPluginRewrites || hasHeadHooks || hasHtmlTransformers || pluginRouter.match(literalPath(path)) !== undefined,
-      fast: { trustProxy, httpsSite, consent, htmlHeaders, compressCache, actions, buildNotFoundResponse: fallbacks.buildNotFoundResponse, renderError, renderDenied, notifyError, finish, withHsts, dev: isDev, resolveRequestId },
+      fast: { trustProxy, httpsSite, consent, htmlHeaders, compressCache, actions, buildNotFoundResponse: fallbacks.buildNotFoundResponse, renderError, renderDenied, notifyError, finish, withHsts, dev: isDev, resolveRequestId, hasSpa },
     })
     ;({ router, fastStaticPages } = compiledTable)
     // Bun refuses a body past the largest cap any action, file route or plugin route takes; every other route is held to its own or the global cap here.
@@ -386,7 +387,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
     })
     fastPrerenderedMap = collected.fast
     const compiledRouteDeps = {
-      manifest, prerenderedMap: collected.all, serveFile, buildNotFoundResponse: fallbacks.buildNotFoundResponse, htmlHeaders, resolveDocumentHead, applyHtmlTransforms, hasHtmlTransformers, streamTimeout, streams, compressCache, routeCache, notifyError, actions, rewrites: pluginHost.rewrites, trustProxy, httpsSite, consent, resolveRequestId, serverAppCtx,
+      manifest, prerenderedMap: collected.all, serveFile, buildNotFoundResponse: fallbacks.buildNotFoundResponse, htmlHeaders, resolveDocumentHead, applyHtmlTransforms, hasHtmlTransformers, streamTimeout, streams, compressCache, routeCache, notifyError, actions, rewrites: pluginHost.rewrites, trustProxy, httpsSite, consent, resolveRequestId, serverAppCtx, hasSpa,
     }
     renderCompiledRoute = createCompiledRouteRenderer(compiledRouteDeps)
     fastCachedPages = buildFastCachedPages(compiledTable.cacheableStaticRoutes, compiledRouteDeps, withHsts)
