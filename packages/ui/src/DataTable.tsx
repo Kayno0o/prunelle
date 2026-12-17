@@ -1,21 +1,26 @@
 /** @jsxImportSource prunelle */
 // Interactive DataTable island powered by headless `createDataTable()` signals (sort, filter, select, paginate).
 
+import type { PrunelleChild } from 'prunelle'
 import type { TableLabels } from './labels/table'
 import type { DataTableState } from './table-state'
 import { signal } from 'prunelle'
 import { tableLabels } from './labels/table'
 import { createDataTable } from './table-state'
 
-export interface DataTableColumn {
+type DataTableRow = Record<string, unknown>
+
+export interface DataTableColumn<T extends DataTableRow = Record<string, string | number>> {
   key: string
   label: string
   sortable?: boolean | undefined
+  /** Custom cell renderer for links, badges, formatted dates, or interactive controls. */
+  render?: ((row: T, index: number) => PrunelleChild) | undefined
 }
 
-export interface DataTableProps {
-  rows: Array<Record<string, string | number>>
-  columns: DataTableColumn[]
+export interface DataTableProps<T extends DataTableRow = Record<string, string | number>> {
+  rows: T[]
+  columns: DataTableColumn<T>[]
   rowKey?: string | undefined
   /** Column whose value names a row's checkbox; the first column by default. */
   rowLabelKey?: string | undefined
@@ -43,10 +48,8 @@ export interface DataTableProps {
   emptyLabel?: string | undefined
 }
 
-type Row = Record<string, string | number>
-
 // Rows without a key, or sharing one, would select together: refuse them with the fix.
-function checkedRows(rows: Row[], rowKey: string): Row[] {
+function checkedRows<T extends DataTableRow>(rows: T[], rowKey: string): T[] {
   const seen = new Map<string, number>()
   for (let i = 0; i < rows.length; i++) {
     const key = rows[i]![rowKey]
@@ -62,7 +65,7 @@ function checkedRows(rows: Row[], rowKey: string): Row[] {
 }
 
 // When a pager button disables itself, focus moves to the other one instead of falling to <body>.
-function Pager(props: { table: DataTableState<Row>, pageLabel: string, prevLabel: string, nextLabel: string }) {
+function Pager<T extends DataTableRow>(props: { table: DataTableState<T>, pageLabel: string, prevLabel: string, nextLabel: string }) {
   const turn = (by: number, other: Element | null) => {
     props.table.page.value += by
     const page = props.table.page.peek()
@@ -106,7 +109,7 @@ function Pager(props: { table: DataTableState<Row>, pageLabel: string, prevLabel
   )
 }
 
-function TableToolbar(props: { table: DataTableState<Row>, dt: DataTableProps, labels: TableLabels }) {
+function TableToolbar<T extends DataTableRow>(props: { table: DataTableState<T>, dt: DataTableProps<T>, labels: TableLabels }) {
   return (
     <div data-part="toolbar" data-layout="split">
       <input
@@ -127,17 +130,20 @@ function TableToolbar(props: { table: DataTableState<Row>, dt: DataTableProps, l
   )
 }
 
-export function DataTable(props: DataTableProps) {
+export function DataTable<T extends DataTableRow = Record<string, string | number>>(props: DataTableProps<T>) {
   const labels = tableLabels()
   const rowKey = () => props.rowKey ?? 'id'
   const selectable = () => props.selectable ?? false
-  const keyOf = (r: Row) => String(r[rowKey()] ?? '')
+  const keyOf = (r: T): string | number => {
+    const val = r[rowKey()]
+    return typeof val === 'number' ? val : String(val ?? '')
+  }
   const labelKey = () => props.rowLabelKey ?? props.columns[0]?.key ?? rowKey()
   const sortOf = (k: string) => (table.sortBy.value === k ? table.sortDir.value : undefined)
   // What a sort just changed, for screen readers: aria-sort alone changes silently.
   const said = signal('')
 
-  const table = createDataTable({
+  const table = createDataTable<T>({
     rows: () => checkedRows(props.rows, rowKey()),
     getKey: keyOf,
     get locale() { return props.locale },
@@ -206,8 +212,8 @@ export function DataTable(props: DataTableProps) {
                 </td>
               </tr>
             )}
-            {table.visible.value.map(row => (
-              <tr key={keyOf(row)} data-selected={table.isSelected(keyOf(row)) ? 'true' : undefined}>
+            {table.visible.value.map((row, index) => (
+              <tr key={String(keyOf(row))} data-selected={table.isSelected(keyOf(row)) ? 'true' : undefined}>
                 {selectable() && (
                   <td data-part="select-col">
                     <input
@@ -219,7 +225,7 @@ export function DataTable(props: DataTableProps) {
                   </td>
                 )}
                 {props.columns.map(col => (
-                  <td key={col.key}>{String(row[col.key] ?? '')}</td>
+                  <td key={col.key}>{col.render ? col.render(row, index) : String(row[col.key] ?? '')}</td>
                 ))}
               </tr>
             ))}

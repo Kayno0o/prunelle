@@ -13,4 +13,13 @@
   dialog[data-ui="dialog"]::backdrop {
     background: rgb(0 0 0 / 0.45);
   }
+  dialog[data-ui="dialog"] [data-part="message"] {
+    margin: 0 0 0.75rem;
+  }
+  dialog[data-ui="dialog"] [data-part="footer"] {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    margin-block-start: 1.25rem;
+  }
 }

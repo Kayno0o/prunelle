@@ -6,6 +6,7 @@ export const LABELS: PaletteLabels = {
   palette: 'Palette de commandes',
   trigger: 'Rechercher (⌘K)',
   empty: 'Aucune commande ne correspond.',
+  loading: 'Recherche…',
   noResults: 'Aucun résultat',
   result: 'résultat',
   results: 'résultats',

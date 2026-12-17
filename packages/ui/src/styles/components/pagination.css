@@ -7,7 +7,7 @@
     padding: 0;
     list-style: none;
   }
-  [data-ui="pagination"] :is(a, [data-part="step"], [data-part="gap"]) {
+  [data-ui="pagination"] :is(a, button, [data-part="step"], [data-part="gap"]) {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -16,5 +16,11 @@
     min-block-size: var(--ui-touch-min, 2.25rem);
     padding-inline: 0.55rem;
     text-decoration: none;
+  }
+  [data-ui="pagination"] button {
+    font: inherit;
+    background: transparent;
+    cursor: pointer;
+    &:disabled { cursor: default; }
   }
 }

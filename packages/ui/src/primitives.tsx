@@ -110,12 +110,29 @@ export function AccordionItem(props: { title: string, group?: string | undefined
   )
 }
 
-/** Zero-JS native Popover API trigger + anchored popover panel (`0 KB` client JS!). */
+/** Zero-JS native Popover API trigger + anchored popover panel (`0 KB` client JS when `onToggle` is omitted). */
 export interface PopoverProps {
   id: string
-  triggerLabel: string
+  triggerLabel?: PrunelleChild | undefined
+  /** Alias for `triggerLabel` when passing custom trigger content such as an icon. */
+  trigger?: PrunelleChild | undefined
+  triggerAriaLabel?: string | undefined
   triggerVariant?: ButtonVariant | undefined
+  triggerClass?: string | undefined
+  class?: string | undefined
+  /** Called inside an island whenever the native popover opens or closes. */
+  onToggle?: ((open: boolean) => void) | undefined
   children?: PrunelleChild | undefined
+}
+
+function popoverToggleProps(onToggle: ((open: boolean) => void) | undefined): Record<string, unknown> {
+  if (onToggle === undefined)
+    return {}
+  return {
+    onToggle(e: ToggleEvent) {
+      onToggle(e.newState === 'open')
+    },
+  }
 }
 
 export function Popover(props: PopoverProps) {
@@ -124,15 +141,19 @@ export function Popover(props: PopoverProps) {
       <button
         data-ui="button"
         data-variant={props.triggerVariant ?? 'outline'}
+        class={props.triggerClass}
         type="button"
         popovertarget={props.id}
+        aria-label={props.triggerAriaLabel}
       >
-        {props.triggerLabel}
+        {props.trigger ?? props.triggerLabel}
       </button>
       <div
         id={props.id}
         data-ui="popover"
+        class={props.class}
         popover="auto"
+        {...popoverToggleProps(props.onToggle)}
       >
         {props.children}
       </div>
@@ -154,6 +175,21 @@ export interface CheckControlProps {
   [attr: string]: unknown
 }
 
+interface SwitchBaseProps {
+  id?: string | undefined
+  name?: string | undefined
+  value?: string | undefined
+  checked?: boolean | undefined
+  disabled?: boolean | undefined
+  class?: string | undefined
+  [attr: string]: unknown
+}
+
+export type SwitchProps =
+  | (SwitchBaseProps & { label: PrunelleChild, 'aria-label'?: string | undefined, 'aria-labelledby'?: string | undefined })
+  | (SwitchBaseProps & { label?: undefined, 'aria-label': string, 'aria-labelledby'?: string | undefined })
+  | (SwitchBaseProps & { label?: undefined, 'aria-label'?: string | undefined, 'aria-labelledby': string })
+
 export function Checkbox(props: CheckControlProps) {
   const rest = restProps(props, ['id', 'name', 'value', 'label', 'checked', 'disabled', 'class'])
   return (
@@ -164,13 +200,13 @@ export function Checkbox(props: CheckControlProps) {
   )
 }
 
-export function Switch(props: CheckControlProps) {
+export function Switch(props: SwitchProps) {
   const rest = restProps(props, ['id', 'name', 'value', 'label', 'checked', 'disabled', 'class'])
   return (
     <label data-ui="switch" data-disabled={props.disabled ? 'true' : undefined} class={props.class}>
       <input id={props.id} type="checkbox" role="switch" name={props.name} value={props.value} checked={props.checked} disabled={props.disabled} {...rest} />
       <span data-part="track" aria-hidden="true" />
-      <span data-part="label">{props.label}</span>
+      {props.label !== undefined && props.label !== null && props.label !== false && <span data-part="label">{props.label}</span>}
     </label>
   )
 }

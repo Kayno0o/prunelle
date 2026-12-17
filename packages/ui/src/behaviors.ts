@@ -103,6 +103,8 @@ export interface ListNavigationOptions<T> {
 
 /** Shared keyboard handler for ARIA menu / listbox / combobox popups (ArrowUp/Down, Home/End, Enter/Space, Escape, Tab). */
 export function handleListKeyDown<T>(e: KeyboardEvent, opts: ListNavigationOptions<T>): boolean {
+  if (e.isComposing || e.key === 'Process')
+    return false
   const list = opts.items()
   if (e.key === 'Escape') {
     opts.onClose(true)

@@ -144,7 +144,7 @@ describe('#3610 prunelle inspect [dir] [--json]', () => {
         {
           exportName: 'Toaster',
           file: expect.stringMatching(/Toaster\.tsx$/),
-          reason: 'uses effect',
+          reason: 'uses signal',
           hydrate: 'load',
         },
       ])

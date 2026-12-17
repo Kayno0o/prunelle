@@ -29,6 +29,7 @@
     }
     & [data-part="item-description"] { font-size: 0.74rem; color: var(--ui-muted); }
     & [data-part="kbd"] { font-size: 0.74rem; color: var(--ui-muted); border: 1px solid var(--ui-line); border-radius: var(--ui-radius-inner, 0); padding: 0.1rem 0.35rem; }
-    & [data-part="empty"] { padding: 0.9rem 1rem; margin: 0; color: var(--ui-muted); }
+    & [data-part="empty"],
+    & [data-part="loading"] { padding: 0.9rem 1rem; margin: 0; color: var(--ui-muted); }
   }
 }

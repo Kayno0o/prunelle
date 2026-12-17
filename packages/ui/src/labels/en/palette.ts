@@ -4,6 +4,7 @@ export interface PaletteLabels {
   readonly palette: string
   readonly trigger: string
   readonly empty: string
+  readonly loading: string
   readonly noResults: string
   readonly result: string
   readonly results: string
@@ -15,6 +16,7 @@ export const LABELS: PaletteLabels = {
   palette: 'Command palette',
   trigger: 'Search (⌘K)',
   empty: 'No matching commands.',
+  loading: 'Searching…',
   noResults: 'No results',
   result: 'result',
   results: 'results',

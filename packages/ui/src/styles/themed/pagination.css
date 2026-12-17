@@ -3,7 +3,7 @@
     font: var(--ui-pg-f, 500 0.9rem/1 var(--ui-font-body));
     color: var(--ui-ink);
 
-    & a {
+    & :is(a, button:not(:disabled)) {
       color: inherit;
       border: 1px solid var(--ui-line);
       border-radius: var(--ui-radius);
@@ -15,11 +15,14 @@
         font-weight: 700;
       }
     }
-    & [data-part="step"][aria-disabled="true"] { color: var(--ui-muted); }
+    & [data-part="step"]:is([aria-disabled="true"], :disabled) {
+      color: var(--ui-muted);
+      border: 1px solid transparent;
+    }
     & [data-part="gap"] { color: var(--ui-muted); }
   }
   @media (forced-colors: active) {
-    :root [data-ui="pagination"] a[aria-current="page"] { outline: 2px solid Highlight; outline-offset: -2px; }
-    :root [data-ui="pagination"] [aria-disabled="true"] { color: GrayText; }
+    :root [data-ui="pagination"] :is(a, button)[aria-current="page"] { outline: 2px solid Highlight; outline-offset: -2px; }
+    :root [data-ui="pagination"] :is([aria-disabled="true"], :disabled) { color: GrayText; }
   }
 }

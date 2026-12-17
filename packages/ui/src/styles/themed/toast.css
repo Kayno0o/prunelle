@@ -14,5 +14,20 @@
     &[data-tone="success"] { --ui-tone: var(--ui-success); }
     &[data-tone="warning"] { --ui-tone: var(--ui-warning); }
     &[data-tone="danger"] { --ui-tone: var(--ui-danger); }
+
+    & [data-part="action"] {
+      background: var(--ui-tst-act-bg, transparent);
+      color: var(--ui-tst-act-fg, inherit);
+      border: var(--ui-tst-act-bd, 1px solid currentColor);
+      border-radius: var(--ui-radius-inner, var(--ui-radius));
+      padding: var(--ui-tst-act-pad, 0.25rem 0.6rem);
+      font: var(--ui-tst-act-f, 600 0.82rem/1.2 var(--ui-font-body));
+      transition: background var(--ui-motion), color var(--ui-motion);
+      &:hover:not(:disabled) { background: var(--ui-tst-act-hbg, color-mix(in srgb, currentColor 12%, transparent)); }
+    }
+  }
+  @media (forced-colors: active) {
+    :root [data-ui="toast"] [data-part="action"] { border: 1px solid ButtonText; color: ButtonText; }
+    :root [data-ui="toast"] [data-part="action"]:disabled { color: GrayText; border-color: GrayText; }
   }
 }

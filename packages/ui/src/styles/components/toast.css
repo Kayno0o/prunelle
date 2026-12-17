@@ -18,6 +18,13 @@
   [data-ui="toast"] [data-part="description"] {
     margin: 0.2rem 0 0;
   }
+  [data-ui="toast"] [data-part="action"] {
+    flex-shrink: 0;
+    align-self: center;
+    cursor: pointer;
+    white-space: nowrap;
+    &:disabled { opacity: 0.55; cursor: wait; }
+  }
   [data-ui="toast"] [data-part="close"] {
     background: transparent;
     border: 0;
