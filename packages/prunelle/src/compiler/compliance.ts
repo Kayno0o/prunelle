@@ -30,7 +30,8 @@ import { checkEcoElement, largePublicFileWarnings } from './compliance-eco'
 import { collectForwardedSrc } from './compliance-forwarded'
 import { COMPLIANCE_RULES, STATEMENT_PLACEHOLDER } from './compliance-rules'
 import { checkThirdPartyComponent, checkThirdPartyElement } from './compliance-third-party'
-import { CSS_IMPORT_RE, CSS_URL_RE, parseOrigin, thirdPartyOrigin } from './compliance-urls'
+import type { ConstScope } from './compliance-urls'
+import { constScopeOf, CSS_IMPORT_RE, CSS_URL_RE, parseOrigin, resolveInScopes, thirdPartyOrigin } from './compliance-urls'
 import { formatDiagnostic, formatLoc, getLineStarts, isComponentTag, jsxTagName, lineIndexAtOffset, unwrapTsExpr } from './shared'
 
 export type { ComplianceConfig, ComplianceRule, FormWarningRule } from './compliance-rules'
@@ -240,14 +241,21 @@ export function checkCompliance(
     hasIgnores && (isIgnoredAt(ignores, rule, elementStart) || (attrStart !== undefined && isIgnoredAt(ignores, rule, attrStart)))
   const thirdPartyIgnored = (offset: number): boolean => hasIgnores && isIgnoredAt(ignores, 'rgpd/third-party-url', offset)
   const forwarded = collectForwardedSrc(program).attrs
+  const constScopes: ConstScope[] = []
+  const resolveConst = (name: string) => resolveInScopes(constScopes, name)
 
   const visitChildren = (node: Node, ancestors: AncestorState, scope: RgaaScope, labelTargets: ReadonlySet<string>): void => {
     const keys = visitorKeys[node.type]
     if (keys === undefined)
       return
+    const constScope = constScopeOf(node)
+    if (constScope !== undefined)
+      constScopes.push(constScope)
     const rec = node as unknown as Record<string, unknown>
     for (let i = 0; i < keys.length; i++)
       visit(rec[keys[i]!], ancestors, scope, labelTargets)
+    if (constScope !== undefined)
+      constScopes.pop()
   }
 
   const visit = (value: unknown, ancestors: AncestorState, scope: RgaaScope, labelTargets: ReadonlySet<string>): void => {
@@ -329,13 +337,13 @@ export function checkCompliance(
         if (isComponentTag(tag)) {
           checkRgaaComponent(node, tag, ctx)
           if (ancestors.consentGateDepth === 0)
-            checkThirdPartyComponent(node, tag, filename, thirdPartyIgnored, warnings)
+            checkThirdPartyComponent(node, tag, filename, thirdPartyIgnored, warnings, resolveConst)
         }
         else {
           checkRgaaElement(node, tag, ctx)
           checkEcoElement(node, tag, ctx)
           if (ancestors.consentGateDepth === 0)
-            checkThirdPartyElement(node, tag, filename, thirdPartyIgnored, warnings, forwarded)
+            checkThirdPartyElement(node, tag, filename, thirdPartyIgnored, warnings, forwarded, resolveConst)
         }
       }
       visit(attrs, ancestors, scope, labelTargets)

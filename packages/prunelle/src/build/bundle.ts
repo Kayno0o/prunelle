@@ -32,6 +32,7 @@ import { PUBLIC_ENV_FILE, publicEnvDefines, publicEnvModule, writePublicEnvFile 
 import { PRUNELLE_SRC_ROOT, resolvePrunelleSpecifier, resolvesFromRoot } from './resolve'
 import { nameModuleState } from './seed-ids'
 import { rewriteWorkerUrls, serverWorkerFiles } from './server-workers'
+import { mergingSupports } from './supports'
 import { createTsxReach } from './tsx-reach'
 
 export interface BundleEnv {
@@ -318,7 +319,7 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[], preco
       'process.env.NODE_ENV': JSON.stringify(env.nodeEnv ?? (env.isDev ? 'development' : 'production')),
       ...envDefines,
     },
-    plugins: [plugin, ...pluginBunPlugins(env, 'client')],
+    plugins: [plugin, ...mergingSupports(pluginBunPlugins(env, 'client'))],
   })
 
   const { metafile } = clientResult
@@ -607,7 +608,7 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
         if (urls === undefined)
           return loaded
         return {
-          contents: rewriteWorkerUrls(loaded?.contents ?? graph.source(args.path), urls, serverRoot, splitServer && env.compile !== true, workerFiles.includes(args.path) ? args.path : undefined),
+          contents: rewriteWorkerUrls(loaded?.contents ?? graph.source(args.path), urls, serverRoot, splitServer && env.compile !== true, workerFiles.includes(args.path) ? args.path : undefined, args.path),
           loader: loaded?.loader ?? (args.path.endsWith('.tsx') ? 'tsx' : 'ts'),
         }
       })

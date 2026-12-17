@@ -4,7 +4,7 @@
 import type { AuthSession, AuthStore, AuthUser, DeleteUserResult, OAuthAccount, PasskeyRecord, RemovePasskeyResult, TokenKind, UnlinkOAuthResult, UserExport, VerificationToken } from './store'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, resolve } from 'node:path'
-import { Database } from 'bun:sqlite'
+import { constants, Database } from 'bun:sqlite'
 import { getAppContext } from 'prunelle/server'
 import type { SqliteActivity } from './sqlite-activity'
 import { sqliteActivity } from './sqlite-activity'
@@ -405,9 +405,53 @@ export function sqliteAuthStore(dbOrPath: string | Database = ':memory:'): Sqlit
   })))
 }
 
-// A relative path belongs to the app: under its root, wherever the server was started from.
+const SQLITE_URI_FLAGS = constants.SQLITE_OPEN_READWRITE | constants.SQLITE_OPEN_CREATE | constants.SQLITE_OPEN_URI
+
+function splitFileUri(uri: string): { path: string, suffix: string } {
+  const rest = uri.slice('file:'.length)
+  const sepIdx = rest.search(/[?#]/)
+  return sepIdx === -1 ? { path: rest, suffix: '' } : { path: rest.slice(0, sepIdx), suffix: rest.slice(sepIdx) }
+}
+
+function fileUriFsPath(uri: string): string | undefined {
+  const { path } = splitFileUri(uri)
+  if (path === '' || path === ':memory:')
+    return undefined
+  let raw = path
+  if (raw.startsWith('//')) {
+    const slash = raw.indexOf('/', 2)
+    if (slash === -1)
+      return undefined
+    const authority = raw.slice(2, slash).toLowerCase()
+    if (authority !== '' && authority !== 'localhost')
+      return undefined
+    raw = raw.slice(slash)
+  }
+  try {
+    return decodeURIComponent(raw)
+  }
+  catch {
+    return raw
+  }
+}
+
+function encodeUriPath(fsPath: string): string {
+  return fsPath.replace(/%/g, '%25').replace(/\?/g, '%3F').replace(/#/g, '%23')
+}
+
+// A relative path (or relative disk `file:` URI) belongs to the app: under its root, wherever the server was started from.
 function appPath(path: string): string {
-  if (path.startsWith('file:') || isAbsolute(path))
+  if (path.startsWith('file:')) {
+    const { path: uriPath, suffix } = splitFileUri(path)
+    if (uriPath === '' || uriPath === ':memory:' || uriPath.startsWith('/'))
+      return path
+    const fsPath = fileUriFsPath(path)
+    if (fsPath === undefined)
+      return path
+    const resolved = resolve(getAppContext()?.root ?? process.cwd(), fsPath)
+    return `file:${encodeUriPath(resolved)}${suffix}`
+  }
+  if (isAbsolute(path))
     return path
   return resolve(getAppContext()?.root ?? process.cwd(), path)
 }
@@ -426,9 +470,13 @@ function ensurePrivateDbFile(dbPath: string): void {
 
 function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
   const ownsDb = typeof dbOrPath === 'string'
-  if (ownsDb && !isInMemorySqlitePath(dbOrPath) && !dbOrPath.startsWith('file:'))
-    ensurePrivateDbFile(dbOrPath)
-  const db = ownsDb ? new Database(dbOrPath, { create: true }) : dbOrPath
+  const inMemory = ownsDb && isInMemorySqlitePath(dbOrPath)
+  if (ownsDb && !inMemory) {
+    const fsPath = dbOrPath.startsWith('file:') ? fileUriFsPath(dbOrPath) : dbOrPath
+    if (fsPath !== undefined)
+      ensurePrivateDbFile(fsPath)
+  }
+  const db = ownsDb ? new Database(dbOrPath, dbOrPath.startsWith('file:') ? SQLITE_URI_FLAGS : { create: true }) : dbOrPath
   let closed = false
 
   createSchema(db)
@@ -450,7 +498,7 @@ function openSqliteAuthStore(dbOrPath: string | Database): SqliteAuthStore {
     return qListUserSessions.all(userId, Date.now()).map(row => rowToSession(row)!)
   }
 
-  return markAtomicStore(markSyncStore(keptInMemory(isInMemorySqlitePath(db.filename), withStoreConflicts({
+  return markAtomicStore(markSyncStore(keptInMemory(inMemory || isInMemorySqlitePath(db.filename), withStoreConflicts({
     ...ext.methods,
     ...security.methods,
     db,

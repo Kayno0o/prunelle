@@ -387,4 +387,77 @@ describe('build output confinement and dotfiles in public/', () => {
     const warnings = (await checkProject(dir, { skipTypecheck: true })).warnings.filter(w => w.includes('[security/csrf-off]'))
     expect(warnings.map(w => w.split(':')[0])).toEqual(['src/routes/hook.ts'])
   })
+
+  it('prunelle check reports security/csrf-off for unsafe api.route(..., { csrf: false }) calls (#587)', async () => {
+    const dir = appWith('prunelle-check-csrf-off-plugin-route-', {
+      'src/plugins/unsafe.ts': [
+        'import type { PrunellePlugin } from "prunelle/config"',
+        'export const unsafePlugin: PrunellePlugin = {',
+        '  name: "unsafe",',
+        '  server(api) {',
+        '    api.route("POST", "/a", () => new Response("ok"), { csrf: false })',
+        '    api.route("PUT", "/b", () => new Response("ok"), { csrf: false })',
+        '    api.route("PATCH", "/c", () => new Response("ok"), { csrf: false })',
+        '    api.route("DELETE", "/d", () => new Response("ok"), { csrf: false })',
+        '  },',
+        '}',
+        '',
+      ].join('\n'),
+      'src/plugins/safe-methods.ts': [
+        'import type { PrunellePlugin } from "prunelle/config"',
+        'export const safePlugin: PrunellePlugin = {',
+        '  name: "safe",',
+        '  server(api) {',
+        '    api.route("GET", "/g", () => new Response("ok"), { csrf: false })',
+        '    api.route("HEAD", "/h", () => new Response("ok"), { csrf: false })',
+        '    api.route("OPTIONS", "/o", () => new Response("ok"), { csrf: false })',
+        '    api.route("POST", "/on", () => new Response("ok"), { csrf: true })',
+        '  },',
+        '}',
+        '',
+      ].join('\n'),
+      'src/plugins/ignored.ts': [
+        'import type { PrunellePlugin } from "prunelle/config"',
+        'export const ignoredPlugin: PrunellePlugin = {',
+        '  name: "ignored",',
+        '  server(api) {',
+        '    // prunelle-ignore security/csrf-off bearer token verified inside handler',
+        '    api.route("POST", "/token", () => new Response("ok"), { csrf: false })',
+        '  },',
+        '}',
+        '',
+      ].join('\n'),
+      'src/plugins/webhook.ts': [
+        'import type { PrunellePlugin } from "prunelle/config"',
+        'import { verifyWebhook } from "prunelle/server"',
+        'export const webhookPlugin: PrunellePlugin = {',
+        '  name: "webhook",',
+        '  server(api) {',
+        '    api.route("POST", "/wh", async ({ request }) => {',
+        '      const body = await verifyWebhook(request, "github", "secret")',
+        '      return new Response(body ?? "bad", { status: body ? 200 : 400 })',
+        '    }, { csrf: false })',
+        '  },',
+        '}',
+        '',
+      ].join('\n'),
+      'node_modules/third-party-plugin/index.ts': [
+        'export const depPlugin = {',
+        '  name: "dep",',
+        '  server(api: { route: (...args: unknown[]) => void }) {',
+        '    api.route("POST", "/dep", () => new Response("ok"), { csrf: false })',
+        '  },',
+        '}',
+        '',
+      ].join('\n'),
+      'prunelle.config.ts': 'import { depPlugin } from "./node_modules/third-party-plugin/index"\nexport default { plugins: [depPlugin] }\n',
+    })
+    const warnings = (await checkProject(dir, { skipTypecheck: true })).warnings.filter(w => w.includes('[security/csrf-off]'))
+    expect(warnings.map(w => w.split(': ')[0])).toEqual([
+      'src/plugins/unsafe.ts:5:5',
+      'src/plugins/unsafe.ts:6:5',
+      'src/plugins/unsafe.ts:7:5',
+      'src/plugins/unsafe.ts:8:5',
+    ])
+  })
 })

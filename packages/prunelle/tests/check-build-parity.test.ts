@@ -720,4 +720,25 @@ describe('the form check in prunelle check and prunelle build (#74, #83)', () =>
       warn.mockRestore()
     }
   })
+
+  it('#585 skips writing src/prunelle-routes.d.ts when routesDir is missing (with or without src/)', async () => {
+    const withSrc = appWith('prunelle-585-with-src-', {
+      'tsconfig.json': '{}\n',
+      'src/helper.ts': 'export const x = 1\n',
+      'src/ambient.d.ts': 'export {}\ndeclare global { var __x: number }\n',
+    })
+    const resWithSrc = await checkProject(withSrc, { skipTypecheck: true })
+    expect(resWithSrc.ok).toBe(false)
+    expect(resWithSrc.checkedFiles).toBe(1)
+    expect(resWithSrc.errors.some(e => e.includes('missing routes directory'))).toBe(true)
+    expect(existsSync(join(withSrc, 'src/prunelle-routes.d.ts'))).toBe(false)
+
+    const withoutSrc = appWith('prunelle-585-no-src-', {
+      'tsconfig.json': '{}\n',
+    })
+    const resWithoutSrc = await checkProject(withoutSrc, { skipTypecheck: true })
+    expect(resWithoutSrc.ok).toBe(false)
+    expect(resWithoutSrc.errors.some(e => e.includes('missing routes directory'))).toBe(true)
+    expect(existsSync(join(withoutSrc, 'src/prunelle-routes.d.ts'))).toBe(false)
+  })
 })

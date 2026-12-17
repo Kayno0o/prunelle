@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { ui } from '../../ui/src/plugin'
 import { build } from '../src/build/index'
 import { minifyCss } from '../src/build/style-bundles'
+import { mergeSupportsCss } from '../src/build/supports'
 import { testApp } from '../src/test/index'
 
 const UI_ENTRY = join(import.meta.dir, '../../ui/src/index.ts')
@@ -186,5 +187,94 @@ describe('Stylesheet consolidation (#29) and per-component UI CSS (#32)', () => 
 
     // Unused intermediate CSS files were pruned from dist/client
     expect(manifest.assets.filter(a => a.endsWith('.css')).length).toBeLessThanOrEqual(3)
+  })
+})
+
+describe('CSS rules with multiple color-mix() declarations (#573)', () => {
+  const SUPPORTS = '@supports (color: color-mix(in lab, red, red))'
+
+  // Mirrors what bun-plugin-tailwind emits when a rule has several color-mix() values referencing var(...).
+  const TAILWIND_LIKE_CSS = [
+    ':root {',
+    '  --a: var(--x);',
+    `  ${SUPPORTS} { & { --a: color-mix(in srgb, var(--x) 14%, var(--y)); } }`,
+    '  --b: var(--z);',
+    `  ${SUPPORTS} { & { --b: color-mix(in srgb, var(--z) 12%, transparent); } }`,
+    '}',
+    '.card {',
+    '  background-color: var(--bg);',
+    `  ${SUPPORTS} { & { background-color: color-mix(in srgb, var(--bg) 80%, transparent); } }`,
+    '  border: 1px solid var(--bd);',
+    `  ${SUPPORTS} { & { border: 1px solid color-mix(in srgb, var(--bd) 50%, transparent); } }`,
+    '}',
+    '',
+  ].join('\n')
+
+  it('keeps every color-mix() override in a plain stylesheet bundled by prunelle, minified or not', async () => {
+    for (const minify of [false, true]) {
+      const dir = makeTemp('prunelle-573-plain-')
+      mkdirSync(join(dir, 'src/routes'), { recursive: true })
+      mkdirSync(join(dir, 'src/styles'), { recursive: true })
+      writeFileSync(join(dir, 'src/styles/theme.css'), TAILWIND_LIKE_CSS)
+      writeFileSync(join(dir, 'src/routes/index.tsx'), `
+        import '../styles/theme.css'
+        export default function Home() { return <div class="card">Hi</div> }
+      `)
+
+      const app = await testApp({ root: dir, minify })
+      const links = extractLinks(await (await app.get('/')).text())
+      expect(links).toHaveLength(1)
+      const css = (await (await app.get(links[0]!)).text()).replace(/\s/g, '')
+
+      expect(css).toContain('--a:var(--x)')
+      expect(css).toContain('--b:var(--z)')
+      expect(css).toContain('--a:color-mix(insrgb,var(--x)14%,var(--y))')
+      expect(css).toContain('--b:color-mix(insrgb,var(--z)12%,transparent)')
+      expect(css).toContain('background-color:color-mix(insrgb,var(--bg)80%,transparent)')
+      expect(css).toContain('border:1pxsolidcolor-mix(insrgb,var(--bd)50%,transparent)')
+    }
+  })
+
+  it('keeps every color-mix() override returned by a CSS BunPlugin (like bun-plugin-tailwind)', async () => {
+    const dir = makeTemp('prunelle-573-plugin-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    mkdirSync(join(dir, 'src/styles'), { recursive: true })
+    writeFileSync(join(dir, 'src/styles/app.css'), '/* tailwind entry */\n')
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <div class="card">Hi</div> }\n')
+
+    const mockTailwind = {
+      name: 'mock-tailwind',
+      css: ['src/styles/app.css'],
+      bunPlugins: [{
+        name: 'mock-bun-plugin-tailwind',
+        setup(b: import('bun').PluginBuilder) {
+          b.onLoad({ filter: /app\.css$/ }, () => ({ contents: TAILWIND_LIKE_CSS, loader: 'css' as const }))
+        },
+      }],
+    }
+
+    const app = await testApp({ root: dir, plugins: [mockTailwind], minify: true })
+    const links = extractLinks(await (await app.get('/')).text())
+    expect(links).toHaveLength(1)
+    const css = (await (await app.get(links[0]!)).text()).replace(/\s/g, '')
+
+    expect(css).toContain('--a:color-mix(insrgb,var(--x)14%,var(--y))')
+    expect(css).toContain('--b:color-mix(insrgb,var(--z)12%,transparent)')
+    expect(css).toContain('background-color:color-mix(insrgb,var(--bg)80%,transparent)')
+    expect(css).toContain('border:1pxsolidcolor-mix(insrgb,var(--bd)50%,transparent)')
+  })
+
+  it('mergeSupportsCss handles semicolons, strings, comments, unquoted url(), custom-property block values and case sensitivity', () => {
+    expect(mergeSupportsCss(`.a { ${SUPPORTS} { --x: 2 } ${SUPPORTS} { --y: 2 } }`))
+      .toBe(`.a { ${SUPPORTS} { --x: 2 ; --y: 2 } }`)
+
+    const quoted = `.a { content: "}{;"; background: url(data:image/svg+xml,<svg><style>a{fill:red}</style></svg>); /* } { ; */ ${SUPPORTS} { --x: 2; } }\n.b { content: '\\'}' }\n`
+    expect(mergeSupportsCss(quoted)).toBe(quoted)
+
+    const sensitive = `.a { --x: { a: b }; --x: { c: d } }\n@supports (--Foo: x) { .a { --y: 1 } }\n@supports (--foo: x) { .a { --y: 2 } }\n`
+    expect(mergeSupportsCss(sensitive)).toBe(sensitive)
+
+    const separated = '@supports (display: grid) { .a { --x: 1 } }\n@supports (display: flex) { .a { --x: 2 } }\n@supports (display: grid) { .a { --x: 3 } }\n'
+    expect(mergeSupportsCss(separated)).toBe(separated)
   })
 })

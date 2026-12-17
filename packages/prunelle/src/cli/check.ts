@@ -1,6 +1,6 @@
 // `prunelle check [dir]`: validates routes, Prunelle compiler & island rules (unified with `prunelle build`), config, and TypeScript types.
 
-import type { IslandIssue } from '../build/islands'
+import type { IslandIssue, IslandPlan } from '../build/islands'
 import type { ModuleAnalysis } from '../compiler/analyze'
 import type { ComplianceConfig } from '../compiler/compliance'
 import type { CheckPluginContext, CheckRoute, PrunelleConfig, PrunellePlugin } from '../plugins/index'
@@ -72,7 +72,7 @@ export function diagnosticData(text: string, severity: 'error' | 'warning'): Che
 function walkTsFiles(dir: string): string[] {
   return walkFiles(dir, {
     skipDir: isNotSourceDir,
-    keep: entry => isTsFile(entry.name),
+    keep: entry => isTsFile(entry.name) && !entry.name.endsWith('.d.ts'),
   })
 }
 
@@ -282,6 +282,34 @@ async function typecheckInto(root: string, skip: boolean, errors: string[]): Pro
   return run
 }
 
+function collectSecurityWarnings(input: {
+  root: string
+  publicDir: string
+  site: string | undefined
+  loadedConfig: PrunelleConfig
+  compliance: ComplianceConfig | undefined
+  files: readonly string[]
+  routeFiles: readonly string[]
+  analyses: ReadonlyMap<string, ModuleAnalysis>
+  islands: Pick<IslandPlan, 'clientFiles' | 'clientKeep'>
+  sources: Map<string, string>
+}): string[] {
+  const { root, publicDir, site, loadedConfig, compliance, files, routeFiles, analyses, islands, sources } = input
+  const read = (file: string): string => sourceOf(file, sources)
+  const locate = (file: string, offset: number): string => locOf(root, file, sources, offset)
+  const projectSourceFiles = [...new Set([...files, ...[...analyses.keys()].filter(f => !isInNodeModules(f))])]
+  return [
+    ...publicDotfileWarnings(publicDir, root),
+    ...securityConfigWarnings(loadedConfig.security),
+    ...proxyWithoutSiteWarnings(loadedConfig.trustProxy, site, compliance),
+    ...csrfOffWarnings(routeFiles, read, locate, compliance, projectSourceFiles),
+    ...externalRedirectWarnings(files, read, locate),
+    ...htmlSinkWarnings(files, read, locate, { analyses, islands }, loadedConfig.security, compliance),
+    ...unknownCacheTagWarnings(files, read, locate, new Set(routeFiles.flatMap(file => analyses.get(file)?.cache?.tags ?? []))),
+    ...cookieWarnings(loadedConfig.consent !== undefined, files, read, locate, compliance),
+  ]
+}
+
 export async function checkProject(rootDir: string, options: { skipTypecheck?: boolean } = {}): Promise<CheckResult> {
   const root = resolve(rootDir)
   const errors: string[] = []
@@ -317,7 +345,8 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
   }
 
   // 2. Validate routesDir exists
-  if (!existsSync(routesDir)) {
+  const hasRoutesDir = existsSync(routesDir)
+  if (!hasRoutesDir) {
     const relRoutes = relative(root, routesDir) || routesDir
     errors.push(formatDiagnostic(`${relRoutes.replace(/\\/g, '/')}:1:1`, `prunelle check: missing routes directory: ${relRoutes}`))
   }
@@ -343,7 +372,7 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
   }
 
   // Exact route discovery matching `prunelle build` (`walkRoutes` skips `_components/` dirs, `.d.ts`, `.test.ts`)
-  const routeFiles = existsSync(routesDir) ? walkRoutes(routesDir).sort() : []
+  const routeFiles = hasRoutesDir ? walkRoutes(routesDir).sort() : []
   errors.push(...findUnknownStatusPages(root, routeFiles).map(unknown => formatDiagnostic(`${relPosix(root, unknown.file)}:1:1`, `prunelle check: ${unknown.message}`)))
   const routeFileSet = new Set(routeFiles)
   const specialFiles = routeFiles.filter(f => SPECIAL_ROUTE_FILES.has(basename(f)))
@@ -354,7 +383,8 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
     routeFiles: [...specialFiles, ...pageFiles],
     loadAnalysis: load,
   })
-  writeRouteTypes(root, routesDir, pageFiles, bundledModules(graph, [...specialFiles, ...pageFiles], routeFiles.filter(f => SPECIAL_ROUTE_FILES.has(basename(f)) || !basename(f).startsWith('_')), [...matcherDiscovery.customFiles.values()], configFile))
+  if (hasRoutesDir)
+    writeRouteTypes(root, routesDir, pageFiles, bundledModules(graph, [...specialFiles, ...pageFiles], routeFiles.filter(f => SPECIAL_ROUTE_FILES.has(basename(f)) || !basename(f).startsWith('_')), [...matcherDiscovery.customFiles.values()], configFile))
   for (const problem of matcherDiscovery.problems)
     errors.push(formatDiagnostic(`${relPosix(root, problem.file)}:1:1`, `prunelle check: ${problem.message}`))
 
@@ -443,12 +473,7 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
   errors.push(...formCheck.errors)
   warnings.push(...formCheck.warnings)
 
-  warnings.push(...publicDotfileWarnings(publicDir, root), ...securityConfigWarnings(loadedConfig.security), ...proxyWithoutSiteWarnings(loadedConfig.trustProxy, site, compliance))
-  warnings.push(...csrfOffWarnings(routeFiles, file => sourceOf(file, sources), (file, offset) => locOf(root, file, sources, offset), compliance))
-  warnings.push(...externalRedirectWarnings(files, file => sourceOf(file, sources), (file, offset) => locOf(root, file, sources, offset)))
-  warnings.push(...htmlSinkWarnings(files, file => sourceOf(file, sources), (file, offset) => locOf(root, file, sources, offset), { analyses, islands }, loadedConfig.security, compliance))
-  warnings.push(...unknownCacheTagWarnings(files, file => sourceOf(file, sources), (file, offset) => locOf(root, file, sources, offset), new Set(routeFiles.flatMap(file => analyses.get(file)?.cache?.tags ?? []))))
-  warnings.push(...cookieWarnings(loadedConfig.consent !== undefined, files, file => sourceOf(file, sources), (file, offset) => locOf(root, file, sources, offset), compliance))
+  warnings.push(...collectSecurityWarnings({ root, publicDir, site, loadedConfig, compliance, files, routeFiles, analyses, islands, sources }))
 
   // 3e. Broken internal link & region target checks (#3, #379)
   warnings.push(...await checkAppLinks({ root, routesDir, publicDir, assetPrefix, site, config: loadedConfig, plugins, routeFiles, analyses, sources, errors }))

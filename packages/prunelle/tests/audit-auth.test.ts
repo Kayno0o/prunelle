@@ -1,6 +1,6 @@
 import type { AuthStore } from '../../plugin-auth/src/store'
 import { describe, expect, setSystemTime, test } from 'bun:test'
-import { existsSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { Database } from 'bun:sqlite'
 import { Window } from 'happy-dom'
@@ -9,6 +9,7 @@ import { createAuth, discord, generateTotpCode, github, google, memoryAuthStore,
 import { sqliteAuthStore } from '../../plugin-auth/src/sqlite'
 import { isKeptInMemory } from '../../plugin-auth/src/store'
 import { scaffoldProject } from '../src/cli/new'
+import { createAppContext, runWithAppContext } from '../src/plugins/context'
 import { createRateLimitStore } from '../src/server/rate-limit'
 import { testApp } from '../src/test/index'
 import { useTempFixtures } from './helpers/fixtures'
@@ -1798,24 +1799,68 @@ describe('Audit #3526 Batch 4 — Auth, Scaffold & RGPD', () => {
       }
     })
 
-    test('marks empty path and file: memory URIs as in-memory so requires() refuses them (#220)', async () => {
+    test('marks empty path and file: memory URIs as in-memory without writing files to disk (#220, #571)', async () => {
       const root = makeTemp('issue220-')
+      const cwd = makeTemp('issue571-cwd-')
+      const prevCwd = process.cwd()
       const paths = ['', 'file::memory:', 'file::memory:?cache=shared', 'file:mem220?mode=memory&cache=shared']
-      for (const path of paths) {
-        const store = sqliteAuthStore(path)
-        try {
-          expect(isKeptInMemory(store), path).toBe(true)
-          const auth = createAuth({ store, secret: 'issue220-secret-32-bytes-minimum!!!!' })
-          const reqs = await auth.requires!({ root, site: undefined, consentCategories: [] })
-          expect(reqs.some(r => r.includes('in memory')), path).toBe(true)
-        }
-        finally {
-          store.close?.()
-          if (path.startsWith('file:')) {
-            for (const suffix of ['', '-wal', '-shm'])
-              rmSync(`${path}${suffix}`, { force: true })
+      process.chdir(cwd)
+      try {
+        for (const path of paths) {
+          const store = sqliteAuthStore(path)
+          try {
+            expect(isKeptInMemory(store), path).toBe(true)
+            const auth = createAuth({ store, secret: 'issue220-secret-32-bytes-minimum!!!!' })
+            const reqs = await auth.requires!({ root, site: undefined, consentCategories: [] })
+            expect(reqs.some(r => r.includes('in memory')), path).toBe(true)
+            expect(readdirSync(cwd), `must leave zero files on disk for ${JSON.stringify(path)}`).toEqual([])
+          }
+          finally {
+            store.close?.()
           }
         }
+        // Named shared-cache memory URI shares data across two connections with zero files written to disk
+        const a = sqliteAuthStore('file:shared571?mode=memory&cache=shared')
+        const b = sqliteAuthStore('file:shared571?mode=memory&cache=shared')
+        try {
+          await a.createUser({ id: 's1', email: 'shared@example.com', roles: ['user'], emailVerified: true, createdAt: Date.now(), updatedAt: Date.now() })
+          expect((await b.getUserById('s1'))?.email).toBe('shared@example.com')
+          expect(readdirSync(cwd)).toEqual([])
+        }
+        finally {
+          a.close?.()
+          b.close?.()
+        }
+      }
+      finally {
+        process.chdir(prevCwd)
+      }
+    })
+
+    test('opens disk file: URIs with URI mode, resolves relative to app root, and sets 0600 permissions (#571)', async () => {
+      const root = makeTemp('issue571-disk-')
+      const ctx = createAppContext({ root, outDir: join(root, 'dist'), publicDir: join(root, 'public'), assetPrefix: '/_pru', dev: false })
+      const store = sqliteAuthStore('file:data/auth.db?cache=shared')
+      try {
+        await runWithAppContext(ctx, async () => {
+          expect(isKeptInMemory(store)).toBe(false)
+          await store.createUser({
+            id: 'u1',
+            email: 'u1@example.com',
+            roles: ['user'],
+            emailVerified: true,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          })
+          expect((await store.getUserById('u1'))?.email).toBe('u1@example.com')
+        })
+        const expectedFile = join(root, 'data/auth.db')
+        expect(existsSync(expectedFile)).toBe(true)
+        if (process.platform !== 'win32')
+          expect(statSync(expectedFile).mode & 0o777).toBe(0o600)
+      }
+      finally {
+        store.close?.()
       }
     })
   })

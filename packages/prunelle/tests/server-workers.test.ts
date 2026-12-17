@@ -107,8 +107,8 @@ describe('a server module starting a Worker by URL (#566)', () => {
     expect(await shoutedBy(start(dir), dir)).toBe('HI!')
   }, 30_000)
 
-  it('embeds a worker that starts a worker of its own', async () => {
-    const { dir } = await builtApp({
+  it('embeds a worker that starts a worker of its own, under prunelle start and --compile (#570)', async () => {
+    const nestedFiles: Record<string, string> = {
       'src/lib/shout.ts': SHOUT,
       'src/lib/inner.worker.ts': 'import { shout } from \'./shout\'\nself.onmessage = (event: MessageEvent<string>) => postMessage(shout(event.data))\n',
       'src/lib/outer.worker.ts': `
@@ -119,8 +119,12 @@ describe('a server module starting a Worker by URL (#566)', () => {
       'src/lib/shouter.ts': shouter('./outer.worker.ts'),
       'src/routes/shout.ts': SHOUT_ROUTE,
       'src/routes/index.tsx': HOME,
-    }, { compile: true })
-    expect(await shoutedBy([join(dir, 'server-bin')], dir)).toBe('HI!')
+    }
+    const started = await builtApp(nestedFiles)
+    expect(await shoutedBy(start(started.dir), started.dir)).toBe('HI!')
+
+    const compiled = await builtApp(nestedFiles, { compile: true })
+    expect(await shoutedBy([join(compiled.dir, 'server-bin')], compiled.dir)).toBe('HI!')
   }, 60_000)
 
   it('warns, naming the file and the fix, for a Worker it cannot embed', async () => {
@@ -182,4 +186,83 @@ describe('a server module starting a Worker by URL (#566)', () => {
     rmSync(join(compiled.dir, 'src/lib/shouter.worker.ts'))
     expect(await shoutedBy([join(compiled.dir, 'server-bin')], compiled.dir)).toBe('HI!')
   }, 90_000)
+
+  it('embeds a server worker started from a module an island also imports (#570)', async () => {
+    const files: Record<string, string> = {
+      'src/lib/shout.ts': SHOUT,
+      'src/lib/shouter.worker.ts': 'import { shout } from \'./shout\'\nself.onmessage = (event: MessageEvent<string>) => postMessage(shout(event.data))\n',
+      'src/lib/shared.ts': `
+        export const label = (n: number): string => \`count:\${n}\`
+        export function startBrowserOnly(): Worker | undefined {
+          if (typeof window !== 'undefined')
+            return new Worker(new URL('./browser-only.worker.ts', import.meta.url))
+          return undefined
+        }
+        ${shouter('./shouter.worker.ts')}
+      `,
+      'src/components/Counter.tsx': `
+        import { signal } from 'prunelle'
+        import { label } from '../lib/shared'
+        export default function Counter() {
+          const n = signal(0)
+          return <button type="button" onClick={() => n.value++}>{label(n.value)}</button>
+        }
+      `,
+      'src/routes/shout.ts': 'import { shoutInWorker } from \'../lib/shared\'\nexport async function GET(): Promise<Response> { return new Response(await shoutInWorker(\'hi\')) }\n',
+      'src/routes/index.tsx': 'import Counter from \'../components/Counter\'\nexport default function Home() { return <Counter /> }\n',
+    }
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { dir, manifest } = await builtApp(files)
+      expect(manifest.workers).toEqual(['server/src/lib/shouter.worker.js'])
+      const workerWarnings = warn.mock.calls.map(c => String(c[0])).filter(l => l.includes('[build/worker-url]'))
+      expect(workerWarnings).toEqual([])
+      expect(await shoutedBy(start(dir), dir)).toBe('HI!')
+    }
+    finally {
+      warn.mockRestore()
+    }
+  }, 60_000)
+
+  it('ignores a browser-only worker helper imported exclusively by an island (#570)', async () => {
+    const files: Record<string, string> = {
+      'src/routes/index.tsx': 'import Counter from \'../components/Counter\'\nexport default function Home() { return <Counter /> }\n',
+      'src/components/browser-helper.ts': 'export const start = () => new Worker(new URL(\'./count.worker.ts\', import.meta.url))\n',
+      'src/components/Counter.tsx': `
+        import { onMount, signal } from 'prunelle'
+        import { start } from './browser-helper'
+        export default function Counter() {
+          const n = signal(0)
+          onMount(() => { start() })
+          return <button type="button" onClick={() => n.value++}>{n.value}</button>
+        }
+      `,
+    }
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { manifest } = await builtApp(files)
+      expect(manifest.workers).toBeUndefined()
+      expect(warn.mock.calls.map(c => String(c[0])).filter(l => l.includes('[build/worker-url]'))).toEqual([])
+    }
+    finally {
+      warn.mockRestore()
+    }
+  }, 30_000)
+
+  it('rewrites only real Worker AST spans, leaving matching comments and string literals untouched (#570)', async () => {
+    const files: Record<string, string> = {
+      ...WORKER_APP,
+      'src/lib/shouter.ts': `
+        // new Worker(new URL('./shouter.worker.ts', import.meta.url))
+        export const EXAMPLE = "new Worker(new URL('./shouter.worker.ts', import.meta.url))"
+        ${shouter('./shouter.worker.ts')}
+      `,
+      'src/routes/shout.ts': `
+        import { EXAMPLE, shoutInWorker } from '../lib/shouter'
+        export async function GET(): Promise<Response> { return new Response(\`\${await shoutInWorker('hi')}|example=\${EXAMPLE}\`) }
+      `,
+    }
+    const { dir } = await builtApp(files)
+    expect(await shoutedBy(start(dir), dir)).toBe('HI!|example=new Worker(new URL(\'./shouter.worker.ts\', import.meta.url))')
+  }, 30_000)
 })

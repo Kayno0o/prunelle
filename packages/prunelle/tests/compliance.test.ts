@@ -496,7 +496,7 @@ describe('RGPD third-party URL warnings in TSX and CSS (#3573)', () => {
     const post = 'const post = { cover: "/a.png" }, id = 1, cond = true'
     expect(third('<img alt="" src={post.cover} />', post)).toEqual(['[rgpd/third-party-url] <img src={...}>'])
     expect(third('<script src={getUrl()} />', 'const getUrl = () => "/a.js"')).toEqual(['[rgpd/third-party-url] <script src={...}>'])
-    expect(third('<link rel="stylesheet" href={css} />', 'const css = "/a.css"')).toEqual(['[rgpd/third-party-url] <link href={...}>'])
+    expect(third('<link rel="stylesheet" href={css} />', 'let css = "/a.css"')).toEqual(['[rgpd/third-party-url] <link href={...}>'])
     expect(third('<img alt="" src={cond ? post.cover : "/b.png"} />', post)).toEqual(['[rgpd/third-party-url] <img src={...}>'])
     expect(messagesOf('<img alt="" width="1" height="1" src={post.cover} />', post)[0]).toBe('[rgpd/third-party-url] <img src={...}> in Page.tsx loads a URL prunelle cannot read, which may be another site\'s: self-host it (e.g. the fonts key of prunelle.config.ts or public/) or wrap it in <ConsentGate category="...">, or add // prunelle-ignore rgpd/third-party-url when it always stays on this site.')
 
@@ -520,6 +520,53 @@ describe('RGPD third-party URL warnings in TSX and CSS (#3573)', () => {
     expect(third('<Video src="http://localhost:3000/a.mp4" />', comps)).toEqual([])
     expect(third('<ConsentGate category="media"><Video src="https://cdn.example.com/a.mp4" /></ConsentGate>', `${comps}\nimport { ConsentGate } from "prunelle"`)).toEqual([])
     expect(messagesOf('<Video src="https://cdn.example.com/a.mp4" />', comps)[0]).toBe('[rgpd/third-party-url] <Video src="https://cdn.example.com/a.mp4"> in Page.tsx gives a third-party URL to a component that may load it without consent: self-host it (e.g. the fonts key of prunelle.config.ts or public/) or wrap it in <ConsentGate category="...">.')
+  })
+
+  test('#582 resolves local const URL bindings in the same function or module', () => {
+    const third = (code: string) => analyzeModule('Page.tsx', code).warnings
+      .filter(w => w.rule === 'rgpd/third-party-url')
+      .map(w => w.message.slice(0, w.message.indexOf('> in ') + 1))
+
+    // 1. Root-relative template literal in local const stays silent
+    expect(third(`
+      export default function Page({ id }: { id: string }) {
+        const src = \`/img/\${id}.png\`
+        return <img alt="" src={src} />
+      }
+    `)).toEqual([])
+
+    // 2. Module-level const string literal stays silent
+    expect(third(`
+      const HERO = '/img/hero.png'
+      export default function Page() {
+        return <img alt="" src={HERO} />
+      }
+    `)).toEqual([])
+
+    // 3. Literal external URL bound to a local const is reported with its URL, not opaque {...}
+    expect(third(`
+      export default function Page() {
+        const cdn = 'https://cdn.example.com/a.png'
+        return <img alt="" src={cdn} />
+      }
+    `)).toEqual(['[rgpd/third-party-url] <img src="https://cdn.example.com/a.png">'])
+
+    // 4. Reassigned let still warns as unreadable {...}
+    expect(third(`
+      export default function Page({ other }: { other: string }) {
+        let src = '/img/safe.png'
+        src = other
+        return <img alt="" src={src} />
+      }
+    `)).toEqual(['[rgpd/third-party-url] <img src={...}>'])
+
+    // 5. Parameter shadowing a module-level const still warns as unreadable {...}
+    expect(third(`
+      const href = '/styles/app.css'
+      export default function Page({ href }: { href: string }) {
+        return <link rel="stylesheet" href={href} />
+      }
+    `)).toEqual(['[rgpd/third-party-url] <link href={...}>'])
   })
 
   test('a <ConsentGate category="essential"> does not count as a gate, since it always renders', () => {

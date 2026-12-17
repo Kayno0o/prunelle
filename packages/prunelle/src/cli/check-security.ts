@@ -7,7 +7,7 @@ import type { ComplianceConfig } from '../compiler/compliance'
 import type { SecurityHeadersOptions } from '../server/security'
 import { relative } from 'node:path'
 import { parseSync } from 'oxc-parser'
-import { isHiddenPublicPath, walkAllFiles } from '../build/files'
+import { isHiddenPublicPath, isInNodeModules, walkAllFiles } from '../build/files'
 import { browserLoadsAt } from '../build/render-rules'
 import { walk } from '../compiler/ast'
 import { isIgnoredAt, isRuleIgnored, parsePrunelleIgnores } from '../compiler/compliance'
@@ -169,9 +169,50 @@ export function htmlSinkWarnings(files: readonly string[], read: (file: string) 
 
 const CSRF_OFF_RE = /export\s+const\s+csrf\s*=\s*false\b/g
 const VERIFY_WEBHOOK_RE = /\bverifyWebhook\s*\(/
+const UNSAFE_CSRF_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
-/** One warning per route file that exports `csrf = false`: it accepts a cross-site POST, so it must check a signature or a token itself. A route calling `verifyWebhook()` does; another says so with `// prunelle-ignore security/csrf-off` above the export. */
-export function csrfOffWarnings(files: readonly string[], read: (file: string) => string, locate: (file: string, offset: number) => string, compliance?: ComplianceConfig | undefined): string[] {
+function literalString(node: Node | undefined): string | undefined {
+  if (node === undefined || node.type === 'SpreadElement')
+    return undefined
+  const inner = unwrapTsExpr(node)
+  if (inner.type === 'Literal' && typeof inner.value === 'string')
+    return inner.value
+  if (inner.type === 'TemplateLiteral' && inner.expressions.length === 0 && inner.quasis.length === 1)
+    return inner.quasis[0]!.value.cooked ?? inner.quasis[0]!.value.raw
+  return undefined
+}
+
+// The last `csrf` property of an options object literal when its value is literal `false`.
+function csrfFalseProperty(arg: Node | undefined): { start: number } | undefined {
+  if (arg === undefined || arg.type === 'SpreadElement')
+    return undefined
+  const expr = unwrapTsExpr(arg)
+  if (expr.type !== 'ObjectExpression')
+    return undefined
+  let found: { start: number } | undefined
+  for (const prop of expr.properties) {
+    if (prop.type === 'SpreadElement') {
+      found = undefined
+      continue
+    }
+    const key = !prop.computed && prop.key.type === 'Identifier'
+      ? prop.key.name
+      : prop.key.type === 'Literal' && typeof prop.key.value === 'string'
+        ? prop.key.value
+        : undefined
+    if (key !== 'csrf')
+      continue
+    const val = unwrapTsExpr(prop.value)
+    found = val.type === 'Literal' && val.value === false ? { start: prop.start } : undefined
+  }
+  return found
+}
+
+const CSRF_OFF_MESSAGE = '[security/csrf-off] this route skips the cross-site request check, so any site can post to it: keep it only for a webhook, checked with `verifyWebhook()` from `prunelle/server`, or a bearer-token API that verifies its token itself, and say so with `// prunelle-ignore security/csrf-off` above the export; drop `export const csrf = false` for anything a browser form posts to.'
+const PLUGIN_CSRF_OFF_MESSAGE = '[security/csrf-off] this plugin route skips the cross-site request check, so any site can post to it: keep `{ csrf: false }` only for a webhook checked with `verifyWebhook()` from `prunelle/server` or a bearer-token API that verifies its token itself, and say so with `// prunelle-ignore security/csrf-off` above the call.'
+
+/** One warning per route file exporting `csrf = false` and per unsafe-method `api.route(..., { csrf: false })` call in project source files (excluding `node_modules/`). Silenced by `verifyWebhook()` in the file or `// prunelle-ignore security/csrf-off`. */
+export function csrfOffWarnings(files: readonly string[], read: (file: string) => string, locate: (file: string, offset: number) => string, compliance?: ComplianceConfig | undefined, projectFiles: readonly string[] = files): string[] {
   if (isRuleIgnored('security/csrf-off', compliance))
     return []
   const warnings: string[] = []
@@ -182,8 +223,33 @@ export function csrfOffWarnings(files: readonly string[], read: (file: string) =
     const ignores = parsePrunelleIgnores(code)
     for (const match of code.matchAll(CSRF_OFF_RE)) {
       if (!isIgnoredAt(ignores, 'security/csrf-off', match.index))
-        warnings.push(formatDiagnostic(locate(file, match.index), '[security/csrf-off] this route skips the cross-site request check, so any site can post to it: keep it only for a webhook, checked with `verifyWebhook()` from `prunelle/server`, or a bearer-token API that verifies its token itself, and say so with `// prunelle-ignore security/csrf-off` above the export; drop `export const csrf = false` for anything a browser form posts to.', 'warning'))
+        warnings.push(formatDiagnostic(locate(file, match.index), CSRF_OFF_MESSAGE, 'warning'))
     }
+  }
+  for (const file of projectFiles) {
+    if (isInNodeModules(file))
+      continue
+    const code = read(file)
+    if (!code.includes('.route(') || !code.includes('csrf') || VERIFY_WEBHOOK_RE.test(code))
+      continue
+    const ignores = parsePrunelleIgnores(code)
+    const lang = file.endsWith('.tsx') || file.endsWith('.jsx') ? 'tsx' : 'ts'
+    const parsed = parseSync(file, code, { lang, sourceType: 'module' })
+    walk(parsed.program, (node) => {
+      if (node.type !== 'CallExpression')
+        return
+      const callee = unwrapTsExpr(node.callee)
+      if (callee.type !== 'MemberExpression' || callee.computed || callee.property.type !== 'Identifier' || callee.property.name !== 'route')
+        return
+      const method = literalString(node.arguments[0])?.toUpperCase()
+      if (method === undefined || !UNSAFE_CSRF_METHODS.has(method))
+        return
+      const csrfProp = csrfFalseProperty(node.arguments[3])
+      if (csrfProp === undefined)
+        return
+      if (!isIgnoredAt(ignores, 'security/csrf-off', node.start) && !isIgnoredAt(ignores, 'security/csrf-off', csrfProp.start))
+        warnings.push(formatDiagnostic(locate(file, node.start), PLUGIN_CSRF_OFF_MESSAGE, 'warning'))
+    })
   }
   return warnings
 }

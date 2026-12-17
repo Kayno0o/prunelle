@@ -3,6 +3,7 @@
 import type { JSXAttribute, JSXElement } from 'oxc-parser'
 import type { CompilerWarning } from './mistakes'
 import { findAttr } from './compliance-rgaa'
+import type { ConstResolver } from './compliance-urls'
 import { thirdPartyComponentLoads, thirdPartyLoads, unreadableLoads } from './compliance-urls'
 
 export const THIRD_PARTY_FIX = 'self-host it (e.g. the fonts key of prunelle.config.ts or public/) or wrap it in <ConsentGate category="...">'
@@ -15,9 +16,10 @@ export function checkThirdPartyElement(
   isIgnored: (offset: number) => boolean,
   warnings: CompilerWarning[],
   forwarded: WeakSet<JSXAttribute>,
+  resolveConst?: ConstResolver,
 ): void {
   const named = new Set<string>()
-  for (const load of thirdPartyLoads(element, tag)) {
+  for (const load of thirdPartyLoads(element, tag, resolveConst)) {
     named.add(load.attr)
     if (isIgnored(load.start))
       continue
@@ -28,7 +30,7 @@ export function checkThirdPartyElement(
       message: `[rgpd/third-party-url] <${tag} ${load.attr}="${load.url}"> in ${filename} loads a third-party resource without consent: ${THIRD_PARTY_FIX}.`,
     })
   }
-  for (const load of unreadableLoads(element, tag)) {
+  for (const load of unreadableLoads(element, tag, resolveConst)) {
     // An attribute that already names a third-party URL has its warning.
     if (named.has(load.attr) || isIgnored(load.start) || (load.attr === 'src' && forwarded.has(findAttr(element.openingElement.attributes, 'src')!)))
       continue
@@ -47,8 +49,9 @@ export function checkThirdPartyComponent(
   filename: string,
   isIgnored: (offset: number) => boolean,
   warnings: CompilerWarning[],
+  resolveConst?: ConstResolver,
 ): void {
-  for (const load of thirdPartyComponentLoads(element, tag)) {
+  for (const load of thirdPartyComponentLoads(element, tag, resolveConst)) {
     if (isIgnored(load.start))
       continue
     warnings.push({
