@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { Switch } from '../../ui/src/primitives'
 import { action } from '../src/server/action'
 import { raw } from '../src/ssr/index'
 
@@ -114,6 +115,12 @@ test('JSX types refuse unknown tags, unknown attrs, React/Solid spellings, and t
     <form action="/submit" method="post"><button formaction="/alt">Alt</button></form>,
     <meta http-equiv="refresh" content="5" />,
     <form accept-charset="utf-8" />,
+    // Switch requires label, aria-label, or aria-labelledby (#599)
+    <Switch name="a" label="Dark" />,
+    <Switch name="b" aria-label="Dark" />,
+    <Switch name="c" aria-labelledby="h1" />,
+    // @ts-expect-error Switch without label, aria-label, or aria-labelledby is rejected (#599)
+    <Switch name="d" />,
   ]
 
   expect(elements).toBeFunction()
