@@ -54,9 +54,12 @@ jobs:
       - name: Install Chromium & ImageMagick
         run: |
           mkdir -p /tmp/apk-cache
-          apk add --cache-dir /tmp/apk-cache chromium ttf-freefont imagemagick imagemagick-webp imagemagick-heic imagemagick-svg
+          apk upgrade --cache-dir /tmp/apk-cache
+          apk add --upgrade --cache-dir /tmp/apk-cache chromium ttf-freefont imagemagick imagemagick-webp imagemagick-heic imagemagick-svg
           apk cache --cache-dir /tmp/apk-cache clean
-          echo "BUN_CHROME_PATH=$(command -v chromium || command -v chromium-browser)" >> "$GITHUB_ENV"
+          CHROME="$(command -v chromium || command -v chromium-browser)"
+          "$CHROME" --version
+          echo "BUN_CHROME_PATH=$CHROME" >> "$GITHUB_ENV"
 
       # A throwaway Postgres on a loopback port, so the auth and jobs stores run against a real server (the tests skip without the URL).
       - name: Start Postgres
