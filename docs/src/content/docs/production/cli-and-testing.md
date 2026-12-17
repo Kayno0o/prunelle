@@ -162,8 +162,14 @@ it('counts clicks', async () => {
 - `browser.open(path, { reducedMotion?, viewport? })`: Opens a fresh browser context and resolves once eager `load`/`client` islands hydrate (deferred `visible`, `idle`, `interaction`, and `media(...)` islands are left for the test to trigger). `viewport: { width, height }` sets the window size in CSS pixels, such as `{ width: 360, height: 800 }` to test a phone layout; without it the page opens at 1280 by 720.
 - `browser.mount(file, props?, { export?, reducedMotion?, viewport? })`: Puts one component alone on an empty page and opens it, hydrated as in production, so testing an island needs no route of its own. `file` is the component's path from the app's root, `export` names the export to mount (`default` when left out), and `props` travel as JSON. Each component is built once per `testBrowser`, then reused by every later `mount` of it.
 - `page.url`: Live getter reflecting the current browser URL across navigations and redirects.
-- `page.click(sel)`, `page.hover(sel)`, `page.fill(sel, value)`, `page.press(key)`, `page.text(sel)`: Drive and inspect the page (`press('Escape')`, `press('Tab')`, `press('ArrowRight')` exercise the browser's real keyboard pipeline).
+- `page.click(sel)`, `page.hover(sel)`, `page.fill(sel, value)`, `page.press(key)`, `page.text(sel)`, `page.setInputFiles(sel, files)`: Drive and inspect the page (`press('Escape')`, `press('Tab')`, `press('ArrowRight')` exercise the browser's real keyboard pipeline).
+- `page.locator(sel)`, `page.getByRole(role, opts?)`, `page.getByLabel(text, opts?)`, `page.getByText(text, opts?)`: Playwright locators for ARIA role, label, text, and CSS queries.
+- `page.screenshot({ path?, fullPage? })`: Returns a PNG `Buffer` of the viewport (or the full scrollable page with `fullPage: true`), optionally writing it to `path`.
+- `page.route(url, handler)` & `page.waitForResponse(urlOrPredicate, opts?)`: Intercept network requests (`route.fulfill`, `continue`, `abort`, `fallback`) and wait on matching responses.
+- `page.goBack(opts?)` & `page.goForward(opts?)`: Navigate browser history and wait for eager islands to hydrate.
 - `page.waitFor(sel | fn)` & `page.evaluate(fn)`: Wait on DOM state or evaluate expressions in the page.
+- `page.raw`: The underlying Playwright `Page`, structurally typed so apps without `playwright-core` installed still typecheck.
+- `waitForIslands(page, { timeout? })`: Exported from `prunelle/test` for custom Playwright tests (accepts a Playwright `Page`, `page.raw`, or `BrowserPage`). Waits until every eager `<pru-island>` carries its public `data-hydrated=""` attribute (removed on disconnect).
 - `page.errors`: Collects page errors, `console.error` calls, and 4xx/5xx responses.
 - `browser.app` & `browser.origin`: Access the underlying `TestApp` and `http://127.0.0.1:<port>`.
 

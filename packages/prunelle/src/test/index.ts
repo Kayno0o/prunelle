@@ -364,8 +364,24 @@ export async function testApp(options: TestAppOptions): Promise<TestApp> {
   return testing
 }
 
-export { testBrowser } from './browser'
-export type { BrowserPage, BrowserTest, BrowserTestOptions } from './browser'
+export { testBrowser, waitForIslands } from './browser'
+export type {
+  BrowserAriaRole,
+  BrowserFilePayload,
+  BrowserInputFiles,
+  BrowserLocator,
+  BrowserNavigateOptions,
+  BrowserPage,
+  BrowserRequest,
+  BrowserResponse,
+  BrowserRoleOptions,
+  BrowserRoute,
+  BrowserScreenshotOptions,
+  BrowserTest,
+  BrowserTestOptions,
+  RawBrowserPage,
+  WaitForIslandsPage,
+} from './browser'
 export type { StubAnswer, TestClock } from './outside'
 export { WebSocketUpgradeError } from './websocket'
 export type { TestWebSocket, TestWebSocketOptions } from './websocket'
