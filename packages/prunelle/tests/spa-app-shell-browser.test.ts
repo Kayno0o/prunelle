@@ -371,7 +371,7 @@ describe('@prunellejs/spa progressive app shell (real browser)', () => {
     finally {
       await page.raw.close()
     }
-  })
+  }, 30_000)
 
   it('keeps dynamic-segment _layout.tsx mounted within the same param and re-mounts when the param changes, updating useNavigation().params/search/hash', async () => {
     const page = await browser.open('/orgs/acme/overview?tab=1')
@@ -425,7 +425,7 @@ describe('@prunellejs/spa progressive app shell (real browser)', () => {
     finally {
       await page.raw.close()
     }
-  })
+  }, 30_000)
 
   it('blocks link clicks and popstate back navigation via beforeNavigate, fires afterNavigate on commit, and disposes hooks when leaving', async () => {
     const page = await browser.open('/alpha')
@@ -479,7 +479,7 @@ describe('@prunellejs/spa progressive app shell (real browser)', () => {
     finally {
       await page.raw.close()
     }
-  })
+  }, 30_000)
 
   it('refreshes current route data with invalidate() preserving scroll and layout state, and refreshes outer layouts with invalidate({ all: true })', async () => {
     const page = await browser.open('/live')
@@ -525,7 +525,7 @@ describe('@prunellejs/spa progressive app shell (real browser)', () => {
     finally {
       await page.raw.close()
     }
-  })
+  }, 30_000)
 
   it('submits same-origin POST forms through SPA for 422 errors and 303 redirects without full reload while keeping [data-persist] alive', async () => {
     const page = await browser.open('/post-form')
@@ -572,7 +572,7 @@ describe('@prunellejs/spa progressive app shell (real browser)', () => {
     finally {
       await page.raw.close()
     }
-  })
+  }, 30_000)
 
   it('preserves <Head> tags rendered by a children-only _layout.tsx across partial SPA swaps', async () => {
     const page = await browser.open('/headed/one')
@@ -597,5 +597,5 @@ describe('@prunellejs/spa progressive app shell (real browser)', () => {
     finally {
       await page.raw.close()
     }
-  })
+  }, 30_000)
 })

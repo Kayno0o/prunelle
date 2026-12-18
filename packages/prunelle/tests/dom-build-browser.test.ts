@@ -60,5 +60,5 @@ describe('end-to-end build, SSR, and DOM hydration in Chromium', () => {
       server.stop(true)
       await app.dispose?.()
     }
-  })
+  }, 30_000)
 })

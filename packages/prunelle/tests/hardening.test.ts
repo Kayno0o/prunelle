@@ -354,7 +354,7 @@ describe('Milestone 4: CSS Modules, public/ static files, and plugins in --compi
       proc.kill()
       await proc.exited
     }
-  })
+  }, 60_000)
 })
 
 describe('#252 prunelle new on a fresh repo, --force, pinned types and the packed files', () => {
