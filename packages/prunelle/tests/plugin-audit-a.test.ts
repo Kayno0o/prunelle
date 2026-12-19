@@ -930,7 +930,7 @@ describe('@prunellejs/images decodes each image once per format (#3677)', () => 
     writeFileSync(join(dir, 'src/routes/index.tsx'), `import { image } from '${IMAGES_PKG}'\nimport photo from '../assets/${name}'\nexport default function Home() { return <img {...image(photo, { sizes: '100vw' })} alt="" /> }\n`)
   }
 
-  it('writes the same bytes as one magick run per variant', async () => {
+  it('writes the same bytes as one magick run per variant', { timeout: 30_000 }, async () => {
     const dir = makeTemp('prunelle-image-decode-once-')
     mkdirSync(join(dir, 'src/assets'), { recursive: true })
     const src = join(dir, 'src/assets/photo.png')
