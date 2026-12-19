@@ -2,7 +2,7 @@
 
 import type { ActionResult, ServerAction } from './action'
 import type { Middleware, RequestContext } from './http'
-import { invokeActionCore } from './action'
+import { invokeActionCore, setActionName } from './action'
 import { runChain } from './http'
 import { runInRequest } from './request-scope'
 
@@ -68,7 +68,7 @@ export function createActionRegistry(): ActionRegistry {
   const registry: ActionRegistry = {
     register(act, name, url, dirMiddlewares, pluginMiddlewares) {
       ;(act as { url: string }).url = url
-      Object.defineProperty(act, 'name', { value: name, configurable: true })
+      setActionName(act, name)
       dirMiddlewaresByRef.set(act, dirMiddlewares)
       dirMiddlewaresByUrl.set(url, dirMiddlewares)
       handlers.set(url, { act, middlewares: [...pluginMiddlewares, ...dirMiddlewares] })

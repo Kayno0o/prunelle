@@ -49,13 +49,13 @@ interface Bucket {
 const SWEEP_MS = 60_000
 
 // Every store the app made itself and has not closed yet, so `--workers` can tell whether a limiter counts in this process's memory wherever the app made it. A server's own store is not listed: that server asks it directly, and another server's `--workers` warning must not count it.
-const openStores = new Set<{ readonly limiters: number }>()
+const openStores = new Set<Bucket[]>()
 
 /** How many limiters of every open app-made store count in this process's memory. */
 export function memoryLimiters(): number {
   let total = 0
-  for (const store of openStores)
-    total += store.limiters
+  for (const buckets of openStores)
+    total += buckets.length
   return total
 }
 
@@ -90,11 +90,6 @@ function makeRateLimitStore(options: RateLimitStoreOptions, own: boolean): RateL
   const buckets: Bucket[] = []
   let totalKeys = 0
   let timer: ReturnType<typeof setInterval> | undefined
-  const self = {
-    get limiters() {
-      return buckets.length
-    },
-  }
 
   // `slots` is how many hits may stay in the window for the request to fit: `max` for one, `max - cost + 1` for a batch.
   function secondsUntilFree(hits: readonly number[], slots: number, windowMs: number, now: number): number {
@@ -145,7 +140,7 @@ function makeRateLimitStore(options: RateLimitStoreOptions, own: boolean): RateL
       const bucket: Bucket = { entries: new Map(), windowMs, hitCount: 0 }
       buckets.push(bucket)
       if (!own)
-        openStores.add(self)
+        openStores.add(buckets)
       if (timer === undefined) {
         timer = setInterval(sweep, SWEEP_MS)
         timer.unref()
@@ -193,7 +188,7 @@ function makeRateLimitStore(options: RateLimitStoreOptions, own: boolean): RateL
     },
     close() {
       clearInterval(timer)
-      openStores.delete(self)
+      openStores.delete(buckets)
       timer = undefined
     },
   }

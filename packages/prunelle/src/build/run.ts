@@ -37,6 +37,15 @@ import { SERVER_ENTRY_FILE, serverEntrySource } from './server-entry'
 import { findServerWorkers, serverWorkerFiles, workerOutput } from './server-workers'
 import { findUnknownStatusPages } from './status-pages'
 
+export interface CompileOptions {
+  /** Output binary path (defaults to `dist/server-bin`). */
+  outfile?: string | undefined
+  /** Ahead-of-time native machine code compilation via Bun 1.5 (default: true). Pass false to emit a JIT bytecode binary. */
+  aot?: boolean | undefined
+  /** Strip unused Bun and Node.js runtime APIs from the executable (default: same as `aot`). */
+  trim?: boolean | undefined
+}
+
 export interface BuildOptions {
   root: string
   routesDir?: string | undefined
@@ -66,8 +75,8 @@ export interface BuildOptions {
   autoPrerender?: boolean | undefined
   /** Copy `public/` files into `outDir/public` (default: true; disabled in `prunelle dev` where `public/` is served directly). */
   copyPublic?: boolean | undefined
-  /** Compile into a single standalone executable at this path (or true -> dist/server-bin). */
-  compile?: string | boolean | undefined
+  /** Compile into a single standalone executable at this path (or true -> dist/server-bin, or CompileOptions for AOT/trim control). */
+  compile?: string | boolean | CompileOptions | undefined
   /** Run in development mode (keeps NODE_ENV as development and skips production client asset precompression; auto-detected via PRUNELLE_DEV=1). */
   dev?: boolean | undefined
   /** Write `.br` and `.gz` sidecars for client assets, public files and prerendered pages (defaults to `!dev`, or `true` for `--static`). */
@@ -625,6 +634,7 @@ async function landBuild(run: BuildRun, built: BuiltOutput): Promise<void> {
 
   if (options.compile) {
     const { compileExecutable } = await import('./compile')
+    const compileOpts = typeof options.compile === 'object' ? options.compile : undefined
     await compileExecutable({
       root,
       outDir,
@@ -634,6 +644,8 @@ async function landBuild(run: BuildRun, built: BuiltOutput): Promise<void> {
       site: options.site !== undefined ? run.site : undefined,
       defaultPort: run.defaultPort,
       outfile: compileOutfile(options.compile, root, outDir, run.finalOutDir),
+      aot: compileOpts?.aot,
+      trim: compileOpts?.trim,
       resolvePrunelleSpecifier,
       bunPlugins: built.pluginBunPlugins(env, 'compile'),
     })
@@ -646,9 +658,10 @@ async function landBuild(run: BuildRun, built: BuiltOutput): Promise<void> {
 }
 
 /** Where `--compile` writes the binary: a path inside the output folder goes into the stage, so the swap keeps it. */
-function compileOutfile(compile: string | true, root: string, stageDir: string, finalOutDir: string): string {
-  if (compile === true)
+function compileOutfile(compile: string | true | CompileOptions, root: string, stageDir: string, finalOutDir: string): string {
+  const target = typeof compile === 'object' ? compile.outfile : compile
+  if (target === true || target === undefined)
     return join(stageDir, 'server-bin')
-  const outfile = resolve(root, compile)
+  const outfile = resolve(root, target)
   return isInside(finalOutDir, outfile) ? join(stageDir, relative(finalOutDir, outfile)) : outfile
 }

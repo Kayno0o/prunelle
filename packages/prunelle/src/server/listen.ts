@@ -1,5 +1,7 @@
 // The address a server listens on, read the same way by `prunelle start` and by a `--compile` binary: `--port`, `--host`, PORT, HOST, the config's port, and the notice about a loopback-only bind.
 
+import { loopbackBindNotice } from './security'
+
 export interface ListenFlags {
   port?: string | undefined
   /** `--host` with no address binds every interface, as `prunelle start --host` does. */
@@ -42,7 +44,5 @@ export async function listenSettings(flags: ListenFlags, env: Record<string, str
   const port = parsePort(flags.port ?? (env.PORT || configPort), 3000)
   const hostname = flags.host ?? (env.HOST || defaultHost)
   const named = flags.host !== undefined || Boolean(env.HOST)
-  // Loaded here: the security module is not worth the start of every command.
-  const { loopbackBindNotice } = await import('./security')
   return { port, hostname, notice: env.NODE_ENV === 'production' && hostname !== undefined ? loopbackBindNotice(hostname, named) : undefined }
 }

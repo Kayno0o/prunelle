@@ -19,7 +19,7 @@ const BINARY_MAIN_RE = /^\/\$bunfs\//
 export function devFromEnv(): boolean {
   if (process.env[DEV_KEY] !== '1')
     return false
-  const where = BINARY_MAIN_RE.test(Bun.main) ? 'inside a compiled binary' : nodeEnv() === 'production' ? 'with NODE_ENV=production' : undefined
+  const where = (Bun.isStandaloneExecutable || BINARY_MAIN_RE.test(Bun.main)) ? 'inside a compiled binary' : nodeEnv() === 'production' ? 'with NODE_ENV=production' : undefined
   if (where !== undefined)
     throw new Error(`prunelle: PRUNELLE_DEV=1 is set ${where}, where dev mode would open the mail outbox and the other dev-only routes to visitors: unset PRUNELLE_DEV, or use prunelle dev.`)
   return true

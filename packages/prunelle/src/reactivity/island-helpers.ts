@@ -19,9 +19,13 @@ type Store = 'localStorage' | 'sessionStorage'
 const shape = (value: unknown): string => value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value
 
 // Storage that refuses (private mode, quota) or text that no longer parses leaves the initial value, as if nothing was stored.
+function storageArea(store: Store): Storage {
+  return store === 'localStorage' ? localStorage : sessionStorage
+}
+
 function read(store: Store, key: string): unknown {
   try {
-    const text = globalThis[store].getItem(key)
+    const text = storageArea(store).getItem(key)
     return text === null ? undefined : JSON.parse(text)
   }
   catch { return undefined }
@@ -29,8 +33,8 @@ function read(store: Store, key: string): unknown {
 
 function write(store: Store, key: string, value: unknown): boolean {
   try {
-    if (value === undefined) globalThis[store].removeItem(key)
-    else globalThis[store].setItem(key, JSON.stringify(value))
+    if (value === undefined) storageArea(store).removeItem(key)
+    else storageArea(store).setItem(key, JSON.stringify(value))
     return true
   }
   catch { return false }
@@ -64,14 +68,13 @@ export interface CookieSignalOptions<T = unknown> {
 }
 
 const DEFAULT_COOKIE_MAX_AGE = 31_536_000
-const REQ_STORAGE_KEY = Symbol.for('pru.requestScope')
 
 interface SsrRequestBridge {
   ctx: { cookies: { get(name: string): string | undefined } }
 }
 
 function activeServerRequest(): SsrRequestBridge | undefined {
-  return (globalThis as Record<symbol, { getStore(): SsrRequestBridge | undefined } | undefined>)[REQ_STORAGE_KEY]?.getStore()
+  return (globalThis as { __pruRequestScope?: { getStore(): SsrRequestBridge | undefined } }).__pruRequestScope?.getStore()
 }
 
 function decodeCookieValue<T>(raw: string | undefined, initial: T, decode?: (raw: string) => T | undefined): T {

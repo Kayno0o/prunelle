@@ -96,7 +96,7 @@ function isNullSchema(node: Record<string, unknown>): boolean {
 
 function collectEnumValues(node: Record<string, unknown>): string[] | undefined {
   if (Array.isArray(node.enum)) {
-    const vals = node.enum.filter((v): v is string | number => typeof v === 'string' || typeof v === 'number').map(String)
+    const vals = node.enum.filter((v): v is string | number => typeof v === 'string' || typeof v === 'number').map(v => String(v))
     return vals.length > 0 ? vals : undefined
   }
   if (typeof node.const === 'string' || typeof node.const === 'number')

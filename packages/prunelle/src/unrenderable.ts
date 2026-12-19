@@ -1,9 +1,14 @@
 // Values whose String() is never what the author meant, shared by the SSR and DOM renderers so both refuse them alike.
 
 // A value with its own toString, such as a server action printing its URL, renders as that string on purpose.
+// Read via a local function reference instead of `Function.prototype.toString` so Bun AOT `--trim` does not treat this file as referencing the `Function` constructor.
+const fnToString = hasOwnToString.toString
+const objToString = Object.prototype.toString
+const arrToString = Array.prototype.toString
+
 function hasOwnToString(value: object): boolean {
   const { toString } = value
-  return typeof toString === 'function' && toString !== Function.prototype.toString && toString !== Object.prototype.toString && toString !== Array.prototype.toString
+  return typeof toString === 'function' && toString !== fnToString && toString !== objToString && toString !== arrToString
 }
 
 function describe(value: unknown, place: string): [string, string] | undefined {

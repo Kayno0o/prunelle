@@ -280,7 +280,7 @@ export default {
       }
       reader.releaseLock()
       const port = url === '' ? '0' : new URL(url).port
-      const health = () => Bun.spawnSync([binPath, '--health'], { cwd: dir, env: { ...process.env, PORT: port, HOST: host }, stdout: 'pipe', stderr: 'pipe' }).exitCode
+      const health = () => Bun.spawnSync([binPath, '--health'], { cwd: dir, env: { ...process.env, PORT: port, HOST: host }, stdout: 'pipe', stderr: 'pipe' }).exitCode ?? -1
       await run(url, health)
     }
     finally {

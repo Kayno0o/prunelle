@@ -74,7 +74,7 @@ describe('readStringFields: a request body as string fields (#3672)', () => {
   })
 
   test('a malformed JSON body throws, for the caller to answer 400', async () => {
-    expect(readStringFields(post('{', 'application/json'))).rejects.toThrow()
+    await expect(readStringFields(post('{', 'application/json'))).rejects.toThrow()
   })
 })
 

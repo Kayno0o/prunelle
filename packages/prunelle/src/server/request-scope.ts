@@ -16,9 +16,8 @@ export interface PerRequestFn<T> {
   invalidate(): void
 }
 
-const STORAGE_KEY = Symbol.for('pru.requestScope')
 // One storage per process: a test's own copy of prunelle and the app's bundled one must see the same request.
-const storage: AsyncLocalStorage<RequestScope> = ((globalThis as Record<symbol, AsyncLocalStorage<RequestScope> | undefined>)[STORAGE_KEY] ??= new AsyncLocalStorage<RequestScope>())
+const storage: AsyncLocalStorage<RequestScope> = ((globalThis as { __pruRequestScope?: AsyncLocalStorage<RequestScope> }).__pruRequestScope ??= new AsyncLocalStorage<RequestScope>())
 
 export function runInRequest<T>(scope: RequestScope, fn: () => T): T {
   return storage.run(scope, fn)

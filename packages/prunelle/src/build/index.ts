@@ -7,4 +7,4 @@ export { analyzeBundleWeights, checkJsBudget, computeEcoIndex, countDomElements,
 export type { BundleReport, EcoIndexGrade, RouteBundleMetrics, RouteEcoIndex, RouteIsland } from './report'
 export { resolvePrunelleSpecifier } from './resolve'
 export { build } from './run'
-export type { BuildOptions } from './run'
+export type { BuildOptions, CompileOptions } from './run'

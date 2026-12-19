@@ -918,7 +918,7 @@ exit 0
           stdout: 'pipe',
           stderr: 'pipe',
         })
-        return { code: proc.exitCode, out: proc.stdout.toString(), seen: existsSync(join(workDir, 'seen')) ? readFileSync(join(workDir, 'seen'), 'utf8') : '' }
+        return { code: proc.exitCode ?? -1, out: proc.stdout.toString(), seen: existsSync(join(workDir, 'seen')) ? readFileSync(join(workDir, 'seen'), 'utf8') : '' }
       }
 
       expect(run(['https://registry.example.test/'])).toEqual({ code: 1, out: `No LICENSE in ${workDir}: run this from the repository root\n`, seen: '' })
@@ -970,7 +970,7 @@ echo "publish $(basename "$PWD")" >> "${workDir}/log"
             stdout: 'pipe',
             stderr: 'pipe',
           })
-          return { code: proc.exitCode, out: proc.stdout.toString() + proc.stderr.toString(), log: existsSync(join(workDir, 'log')) ? readFileSync(join(workDir, 'log'), 'utf8') : '' }
+          return { code: proc.exitCode ?? -1, out: proc.stdout.toString() + proc.stderr.toString(), log: existsSync(join(workDir, 'log')) ? readFileSync(join(workDir, 'log'), 'utf8') : '' }
         }
         return { workDir, run }
       }

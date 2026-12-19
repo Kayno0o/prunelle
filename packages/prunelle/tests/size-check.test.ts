@@ -42,7 +42,7 @@ function makeComplexFunction(name: string, branches: number): string {
 function runCli(args: string[]): { exitCode: number, stdout: string, stderr: string } {
   const proc = Bun.spawnSync(['bun', SCRIPT, ...args], { stdout: 'pipe', stderr: 'pipe' })
   return {
-    exitCode: proc.exitCode,
+    exitCode: proc.exitCode ?? -1,
     stdout: proc.stdout.toString(),
     stderr: proc.stderr.toString(),
   }

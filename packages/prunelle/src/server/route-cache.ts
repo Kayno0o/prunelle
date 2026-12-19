@@ -341,7 +341,7 @@ export class RouteCache {
     if (render !== undefined && !render.valid)
       return undefined
     const utf8 = routeTextEncoder.encode(html)
-    const rawBytes = utf8.byteLength
+    const rawBytes = Number(utf8.byteLength)
     if (this.#maxEntries <= 0 || this.#maxBytes <= 0 || rawBytes > this.#maxBytes)
       return undefined
     this.#failedUntil.delete(key)

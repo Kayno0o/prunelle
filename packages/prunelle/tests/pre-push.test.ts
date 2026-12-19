@@ -264,7 +264,7 @@ await runPrePush('refs/heads/main ${head} refs/heads/main ${base}\\n', { root: $
     const { dir, base, head } = repo('good')
     const script = join(dir, 'interrupt.ts')
     writeFileSync(script, `import { runPrePush } from ${JSON.stringify(join(import.meta.dir, '../../../scripts/pre-push'))}
-await runPrePush('refs/heads/main ${head} refs/heads/main ${base}\\n', { root: ${JSON.stringify(dir)}, run: async () => { console.log('running'); return await new Promise<boolean>(() => {}) } })
+await runPrePush('refs/heads/main ${head} refs/heads/main ${base}\\n', { root: ${JSON.stringify(dir)}, run: async () => { console.log('running'); return await new Promise<boolean>(() => { setTimeout(() => {}, 60_000) }) } })
 `)
     const child = Bun.spawn([process.execPath, script], { cwd: dir, env: withoutGitVars(), stdout: 'pipe', stderr: 'inherit' })
     const reader = child.stdout.getReader()

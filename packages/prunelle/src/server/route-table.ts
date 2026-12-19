@@ -336,9 +336,11 @@ async function renderPageDocument(
   const resolvedHead = headOut instanceof Promise ? await headOut : headOut
   const paramsTag = deps.hasSpa === true ? routeParamsMetaTag(ctx.params) : ''
   const headWithParams = paramsTag === '' ? resolvedHead.head : `${resolvedHead.head}${paramsTag}`
-  const docHead = pageLang === undefined
-    ? { ...resolvedHead, head: headWithParams }
-    : { ...resolvedHead, head: headWithParams, lang: pageLang, htmlAttrs: { ...resolvedHead.htmlAttrs, lang: pageLang } }
+  const docHead = pageLang === undefined && paramsTag === ''
+    ? resolvedHead
+    : pageLang === undefined
+      ? { head: headWithParams, lang: resolvedHead.lang, htmlAttrs: resolvedHead.htmlAttrs, styleHashes: resolvedHead.styleHashes }
+      : { head: headWithParams, lang: pageLang, htmlAttrs: { ...resolvedHead.htmlAttrs, lang: pageLang }, styleHashes: resolvedHead.styleHashes }
   rctx.headFlushed = true
   const renderedIslands = resolveRenderedIslands(rctx, body)
   const isStreamed = rctx.pending.length > 0

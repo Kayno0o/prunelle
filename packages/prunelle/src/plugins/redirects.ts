@@ -86,7 +86,7 @@ export function redirectProblems(redirects: Record<string, RedirectTarget>): str
     else if (to.startsWith('/') && !to.startsWith('//'))
       targets.set(pathOnly(from), pathOnly(to))
     if (!isRedirectStatus(status))
-      problems.push(`redirects "${from}" has status ${status}: use ${listOf(REDIRECT_STATUSES.map(String), 'or')}`)
+      problems.push(`redirects "${from}" has status ${status}: use ${listOf(REDIRECT_STATUSES.map(s => String(s)), 'or')}`)
   }
   const reported = new Set<string>()
   for (const from of targets.keys()) {

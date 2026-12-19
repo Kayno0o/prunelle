@@ -101,6 +101,12 @@ export interface ServerAction<Input, Output> {
 
 export { actionHash } from './action-hash'
 
+const actionNames = new WeakMap<object, string>()
+
+export function setActionName(act: object, name: string): void {
+  actionNames.set(act, name)
+}
+
 export function action<S extends StandardSchemaV1, Output>(
   schema: S,
   handler: (input: InferOutput<S>, ctx: ActionContext) => Output | Response | Promise<Output | Response>,
@@ -134,7 +140,7 @@ export function action(
   const fn = (async (input: unknown) => {
     const scope = currentRequest()
     if (scope === undefined)
-      throw new Error(`prunelle: ${fn.name || 'a server action'} was called outside a request; call it from a route, load(), middleware or another action, or with app.submit in a test.`)
+      throw new Error(`prunelle: ${actionNames.get(fn) || 'a server action'} was called outside a request; call it from a route, load(), middleware or another action, or with app.submit in a test.`)
     return scope.actions.invoke(fn, input, scope.ctx)
   }) as unknown as ServerAction<unknown, unknown> & { url: string }
 

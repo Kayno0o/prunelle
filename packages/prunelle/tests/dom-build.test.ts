@@ -1069,7 +1069,7 @@ test('a re-export chain past the limit fails the build naming the file, instead 
     for (let i = 0; i < 12; i++)
       writeFileSync(join(dir, `src/c/w${i}.ts`), `export { default } from './${i === 11 ? 'Counter' : `w${i + 1}`}'\n`)
     writeFileSync(join(dir, 'src/routes/index.tsx'), `import W from '../c/w0'\nexport default function Page() { return <main><W /></main> }\n`)
-    expect(build({ root: dir, minify: false })).rejects.toThrow(/^prunelle compiler: "default" is re-exported through more than 8 files in src\/c\/w\d+\.ts: /)
+    await expect(build({ root: dir, minify: false })).rejects.toThrow(/^prunelle compiler: "default" is re-exported through more than 8 files in src\/c\/w\d+\.ts: /)
   }
   finally {
     rmSync(dir, { recursive: true, force: true })

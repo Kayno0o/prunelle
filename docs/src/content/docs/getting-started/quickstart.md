@@ -7,7 +7,7 @@ order: 2
 
 ## Requirements
 
-- **Bun 1.4+** (`bun --version`)
+- **Bun 1.5+** (`bun --version`)
 
 ## Create a project
 

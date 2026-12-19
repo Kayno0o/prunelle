@@ -51,7 +51,7 @@ for (const [label, makeStore] of storeKinds) {
       expect(viaLink.status).toBe(403)
       expect(await viaLink.json()).toMatchObject({ code: 'signin.banned' })
       app.clearCookies()
-      expect(auth.createSessionForUser(alice.id, { request: new Request('http://localhost/'), url: new URL('http://localhost/'), locals: {} } as never)).rejects.toBeInstanceOf(AuthBanned)
+      await expect(auth.createSessionForUser(alice.id, { request: new Request('http://localhost/'), url: new URL('http://localhost/'), locals: {} } as never)).rejects.toBeInstanceOf(AuthBanned)
 
       expect(await auth.listEvents(alice.id)).toMatchObject([{ kind: 'account.banned', detail: 'chargeback fraud', actorId: admin.id }])
     }

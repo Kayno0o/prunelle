@@ -109,7 +109,7 @@ export async function respondRegion(
   if (title !== undefined)
     headers['x-pru-title'] = encodeURIComponent(title)
   if (icon !== undefined)
-    headers['x-pru-icon'] = icon.replace(ATTR_ENTITY_RE, entity => ATTR_ENTITIES[entity]!).replace(NOT_HEADER_SAFE_RE, encodeURIComponent)
+    headers['x-pru-icon'] = icon.replace(ATTR_ENTITY_RE, entity => ATTR_ENTITIES[entity]!).replace(NOT_HEADER_SAFE_RE, ch => encodeURIComponent(ch))
   if (buildId !== undefined)
     headers['x-pru-build'] = buildId
   return new Response(outHtml, { status: 200, headers })

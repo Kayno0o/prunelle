@@ -167,7 +167,7 @@ prunelle build [--analyze] [--max-js 40kb]  # Production build; per-route island
 prunelle build --static                     # Pure static HTML export (or --auto-prerender for cacheable pages)
 prunelle eco --declaration                  # RGESN criteria prunelle can judge, and a draft eco-design declaration page
 prunelle rgpd --draft                       # Personal data the app processes, and a draft privacy notice and record of processing
-prunelle build --compile [out]              # Single standalone executable
+prunelle build --compile [out] [--no-aot] [--no-trim]  # Single standalone AOT executable
 prunelle start [--port 3000] [--host [addr]] [--workers n] # Serve the built app or static export, reloading each new build
 bunx @prunellejs/upgrade [--no-install]     # Move an app on kay v2 or an older prunelle onto this release (`prunelle upgrade` points here)
 prunelle a11y [--draft [dest]]              # Scan with axe-core in Chromium, map findings to RGAA criteria, draft /accessibilite (not an audit)

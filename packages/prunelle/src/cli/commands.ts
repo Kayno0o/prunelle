@@ -162,7 +162,9 @@ function buildCommand(cwd: string): Commands[string] {
       const { values, positionals: [dir] } = parse(args, 'prunelle build [options] [dir]: builds the app into dist/', {
         'static': { type: 'boolean', description: 'export plain HTML files instead of a server' },
         'auto-prerender': { type: 'boolean', description: 'prerender static pages that read nothing from the request or clock' },
-        'compile': { type: 'string', optional: { bare: '' }, description: 'also produce one binary, at [out] when given' },
+        'compile': { type: 'string', optional: { bare: '' }, description: 'also produce one AOT native binary, at [out] when given' },
+        'no-aot': { type: 'boolean', description: 'with --compile, emit a JIT bytecode binary instead of AOT machine code' },
+        'no-trim': { type: 'boolean', description: 'with --compile, keep unused Bun and Node.js runtime APIs in the binary' },
         'analyze': { type: 'boolean', description: 'list each island with why it is one' },
         'json': { type: 'boolean', description: 'with --analyze, print the bundle report as JSON' },
         'max-js': { type: 'string', description: 'fail a route whose eager JS gzips over this size (40kb, or bytes)' },
@@ -170,8 +172,14 @@ function buildCommand(cwd: string): Commands[string] {
       }, { positionals: ['[dir]'], exits: [[0, 'the build succeeded'], [1, 'the build failed, or a route is over --max-js'], USAGE_EXIT] })
       if (values.json === true && values.analyze !== true)
         return badUsage('--json requires --analyze: pass prunelle build --analyze --json')
+      if ((values['no-aot'] === true || values['no-trim'] === true) && values.compile === undefined)
+        return badUsage('--no-aot and --no-trim require --compile')
       const maxJs = values['max-js'] === undefined ? undefined : parseSize(values['max-js'])
-      const compile = values.compile === undefined ? undefined : values.compile === '' ? true : values.compile
+      const compile = values.compile === undefined
+        ? undefined
+        : values['no-aot'] === true || values['no-trim'] === true
+          ? { outfile: values.compile === '' ? undefined : values.compile, aot: values['no-aot'] !== true, trim: values['no-trim'] !== true ? undefined : false }
+          : values.compile === '' ? true : values.compile
       const analyzeJson = values.analyze === true && values.json === true
       const { build } = await import('../build/run')
       const t0 = performance.now()

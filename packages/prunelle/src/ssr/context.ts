@@ -99,18 +99,20 @@ interface RenderScope {
   formFields: ReadonlyMap<string, FieldConstraint> | undefined
 }
 
-const STORAGE_KEY = Symbol.for('pru.render.storage')
-const SCOPE_STORAGE_KEY = Symbol.for('pru.render.scope.storage')
-const RENDER_FAST_KEY = Symbol.for('pru.render.fastState')
 interface RenderFastState {
   syncCtx: RenderContext | undefined
   alsDepth: number
   scopeDepth: number
   pendingSuspense: number
 }
-const renderStorage: AsyncLocalStorage<RenderContext> = ((globalThis as Record<symbol, AsyncLocalStorage<RenderContext> | undefined>)[STORAGE_KEY] ??= new AsyncLocalStorage<RenderContext>())
-const scopeStorage: AsyncLocalStorage<RenderScope> = ((globalThis as Record<symbol, AsyncLocalStorage<RenderScope> | undefined>)[SCOPE_STORAGE_KEY] ??= new AsyncLocalStorage<RenderScope>())
-const renderFast: RenderFastState = ((globalThis as Record<symbol, RenderFastState | undefined>)[RENDER_FAST_KEY] ??= { syncCtx: undefined, alsDepth: 0, scopeDepth: 0, pendingSuspense: 0 })
+const renderGlobals = globalThis as {
+  __pruRenderStorage?: AsyncLocalStorage<RenderContext>
+  __pruScopeStorage?: AsyncLocalStorage<RenderScope>
+  __pruRenderFastState?: RenderFastState
+}
+const renderStorage: AsyncLocalStorage<RenderContext> = (renderGlobals.__pruRenderStorage ??= new AsyncLocalStorage<RenderContext>())
+const scopeStorage: AsyncLocalStorage<RenderScope> = (renderGlobals.__pruScopeStorage ??= new AsyncLocalStorage<RenderScope>())
+const renderFast: RenderFastState = (renderGlobals.__pruRenderFastState ??= { syncCtx: undefined, alsDepth: 0, scopeDepth: 0, pendingSuspense: 0 })
 let fallbackFormAction: { url: string, action: unknown } | undefined
 let fallbackFormFields: ReadonlyMap<string, FieldConstraint> | undefined
 

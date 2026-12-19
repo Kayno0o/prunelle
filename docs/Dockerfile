@@ -2,7 +2,7 @@
 # Build from the repository root:
 #   docker build -f docs/Dockerfile --build-arg SITE_URL=https://prunelle.kaynooo.fr -t prunelle-docs .
 
-FROM oven/bun:1.4.5-alpine AS builder
+FROM oven/bun:1.5.0-alpine AS builder
 RUN apk add --no-cache imagemagick imagemagick-webp imagemagick-heic imagemagick-svg ttf-freefont
 
 WORKDIR /repo

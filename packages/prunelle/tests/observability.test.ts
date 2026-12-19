@@ -223,7 +223,7 @@ describe('compiled binary --health probes /_pru/health (#8)', () => {
         env: { ...process.env, PORT: port, HOST: '127.0.0.1' },
         stdout: 'pipe',
         stderr: 'pipe',
-      }).exitCode
+      }).exitCode ?? -1
     }
     finally {
       proc.kill()

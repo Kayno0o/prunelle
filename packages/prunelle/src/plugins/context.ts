@@ -2,7 +2,6 @@
 
 import type { ServiceKey, UserDataService } from './services'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { SERVICE_READER_KEY } from '../use-service'
 import { mergeUserDataServices, USER_DATA_SERVICE } from './services'
 
 export interface AppRuntimeContext {
@@ -34,10 +33,14 @@ export interface CreateAppContextOptions {
   onRegisterPublicFile?: ((relPath: string) => void) | undefined
 }
 
-const APP_STORAGE_KEY = Symbol.for('pru.app.storage')
+const appGlobals = globalThis as {
+  __pruAppStorage?: AsyncLocalStorage<AppRuntimeContext>
+  __pruAppFastState?: AppFastState
+  __pruImportState?: ImportFallbackState
+  __pruServiceReader?: <T>(key: ServiceKey<T>) => T | undefined
+}
 const appStorage: AsyncLocalStorage<AppRuntimeContext> = (
-  (globalThis as Record<symbol, AsyncLocalStorage<AppRuntimeContext> | undefined>)[APP_STORAGE_KEY]
-    ??= new AsyncLocalStorage<AppRuntimeContext>()
+  appGlobals.__pruAppStorage ??= new AsyncLocalStorage<AppRuntimeContext>()
 )
 
 interface AppFastState {
@@ -46,10 +49,8 @@ interface AppFastState {
   alsDepth: number
 }
 
-const APP_FAST_STATE_KEY = Symbol.for('pru.app.fastState')
 const appFastState: AppFastState = (
-  (globalThis as Record<symbol, AppFastState | undefined>)[APP_FAST_STATE_KEY]
-    ??= { depth: 0, activeCtx: undefined, alsDepth: 0 }
+  appGlobals.__pruAppFastState ??= { depth: 0, activeCtx: undefined, alsDepth: 0 }
 )
 
 export function createAppContext(options: CreateAppContextOptions): AppRuntimeContext {
@@ -133,10 +134,8 @@ interface ImportFallbackState {
   inImport: AsyncLocalStorage<boolean>
 }
 
-const IMPORT_STATE_KEY = Symbol.for('pru.app.importState')
 const importState: ImportFallbackState = (
-  (globalThis as Record<symbol, ImportFallbackState | undefined>)[IMPORT_STATE_KEY]
-    ??= { current: undefined, tail: Promise.resolve(), inImport: new AsyncLocalStorage<boolean>() }
+  appGlobals.__pruImportState ??= { current: undefined, tail: Promise.resolve(), inImport: new AsyncLocalStorage<boolean>() }
 )
 
 async function runImporting<T>(ctx: AppRuntimeContext, load: () => Promise<T>): Promise<T> {
@@ -195,4 +194,4 @@ export function getAppContext(): AppRuntimeContext | undefined {
 }
 
 // Every copy of this module reads the same shared state, so whichever installed first serves them all.
-(globalThis as Record<symbol, unknown>)[SERVICE_READER_KEY] ??= <T>(key: ServiceKey<T>): T | undefined => getAppContext()?.inject(key)
+appGlobals.__pruServiceReader ??= <T>(key: ServiceKey<T>): T | undefined => getAppContext()?.inject(key)

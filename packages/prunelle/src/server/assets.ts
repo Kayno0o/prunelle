@@ -58,13 +58,15 @@ export const STATIC_MIME: Readonly<Record<string, string>> = {
   '.zip': 'application/zip',
 }
 
+const STATIC_MIME_MAP = new Map<string, string>(Object.entries(STATIC_MIME))
+
 /** MIME type for a file extension, falling back to `application/octet-stream`. */
 export function staticMime(ext: string): string {
-  return STATIC_MIME[ext.toLowerCase()] ?? 'application/octet-stream'
+  return STATIC_MIME_MAP.get(ext.toLowerCase()) ?? 'application/octet-stream'
 }
 
 function prerenderedMime(ext: string, filePath: string | undefined): string {
-  const mapped = STATIC_MIME[ext.toLowerCase()]
+  const mapped = STATIC_MIME_MAP.get(ext.toLowerCase())
   if (mapped !== undefined)
     return mapped
   if (filePath !== undefined) {

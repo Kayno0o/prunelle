@@ -207,7 +207,7 @@ export function mergeVaryValue(existing: string | null | undefined, token: strin
   if (!existing)
     return token
   const lowerToken = token.toLowerCase()
-  const parts = existing.split(',').map(p => p.trim()).filter(Boolean)
+  const parts = existing.split(',').map(p => p.trim()).filter(p => p.length > 0)
   if (parts.some(p => p.toLowerCase() === lowerToken))
     return parts.join(', ')
   return `${parts.join(', ')}, ${token}`

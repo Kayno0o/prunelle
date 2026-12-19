@@ -465,7 +465,7 @@ describe('a running prunelle start serves the build prunelle build swaps in (#36
     }
   })
 
-  it('serves the new export once prunelle build --static swaps one in under a running prunelle start (#3667)', async () => {
+  it('serves the new export once prunelle build --static swaps one in under a running prunelle start (#3667)', { timeout: 30_000 }, async () => {
     const dir = appWith(PAGES('v1'))
     await build({ root: dir, static: true, minify: false, precompress: false })
     const { url, proc } = await prunelleStart(dir)

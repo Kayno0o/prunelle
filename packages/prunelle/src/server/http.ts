@@ -185,6 +185,8 @@ export type PrunelleServer = Server<WebSocketHandlers>
 export interface ServeOptions {
   /** Lets other processes listen on the same port (`SO_REUSEPORT`, Linux), the kernel spreading connections across them: `prunelle start --workers` sets it. */
   reusePort?: boolean | undefined
+  /** Serve HTTP/2 alongside HTTP/1.1 (overrides `http2` in `prunelle.config.ts`; Bun 1.5+). */
+  http2?: boolean | undefined
 }
 
 export interface PrunelleApp {

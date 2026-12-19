@@ -85,7 +85,12 @@ export function createNavigation(config: NavigationConfig | undefined, assetPref
 const KEEP_SCROLL_MARK = ` ${KEEP_SCROLL_ATTR}`
 const TAG_NAME_RE = /^([a-z][a-z0-9:-]*)/i
 const ATTR_NAME_RE = /^[a-z0-9_:-]+/i
-const RAW_TEXT_TAGS = new Set(['script', 'style', 'textarea', 'title'])
+const RAW_TEXT_CLOSE_RE = new Map<string, RegExp>([
+  ['script', /<\/script\s*>/gi],
+  ['style', /<\/style\s*>/gi],
+  ['textarea', /<\/textarea\s*>/gi],
+  ['title', /<\/title\s*>/gi],
+])
 
 function findTagEnd(html: string, start: number): number {
   for (let i = start; i < html.length; i++) {
@@ -209,8 +214,8 @@ function scanKeepScrollBody(body: string): boolean {
       if (markAt !== -1 && markAt < gt && scanTagKeepScroll(body, attrsStart, selfClosing ? gt - 1 : gt, seen))
         found = true
     }
-    if (!selfClosing && RAW_TEXT_TAGS.has(tag)) {
-      const closeRe = new RegExp(`</${tag}\\s*>`, 'gi')
+    const closeRe = !selfClosing ? RAW_TEXT_CLOSE_RE.get(tag) : undefined
+    if (closeRe !== undefined) {
       closeRe.lastIndex = gt + 1
       const closeMatch = closeRe.exec(body)
       if (closeMatch === null)

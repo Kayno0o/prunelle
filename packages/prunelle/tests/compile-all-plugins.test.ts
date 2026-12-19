@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'bun:test'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { connect as connectHttp2 } from 'node:http2'
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { build } from '../src/build/index'
+import { createServer } from '../src/server/index'
 import { startCompiled } from './helpers/compiled'
 import { linkWorkspacePackages, useTempFixtures } from './helpers/fixtures'
 
@@ -81,9 +83,89 @@ describe('every first-party plugin in a compiled binary', () => {
     const server = await startCompiled(binPath, runDir)
     try {
       const res = await fetch(`${server.url}/`)
-      expect(res.status).toBe(200)    }
+      expect(res.status).toBe(200)
+    }
     finally {
       await server.stop()
     }
   }, 120_000)
+
+  it('builds a trimmed AOT binary smaller than JIT by default and supports { aot: false, trim: false } fallback', async () => {
+    const root = makeTemp('prunelle-compile-aot-')
+    linkWorkspacePackages(root)
+    const runDir = makeTemp('prunelle-compile-aot-run-')
+    mkdirSync(join(root, 'src/routes'), { recursive: true })
+    writeFileSync(join(root, 'prunelle.config.ts'), `import { defineConfig } from 'prunelle/config'\nexport default defineConfig({ lang: 'en', compliance: { legalNotice: false } })\n`)
+    writeFileSync(join(root, 'src/routes/index.tsx'), `export function load() { return { ok: true } }\nexport default function Home({ data }: { data: { ok: boolean } }) { return <main><h1>{data.ok ? 'AOT OK' : 'NO'}</h1></main> }\n`)
+    writeFileSync(join(root, 'src/routes/about.tsx'), `export const prerender = true\nexport default function About() { return <main><h1>Static About</h1></main> }\n`)
+    const aotBin = join(runDir, 'server-aot')
+    const jitBin = join(runDir, 'server-jit')
+
+    await build({ root, compile: aotBin, warnings: false })
+    await build({ root, compile: { outfile: jitBin, aot: false, trim: false }, warnings: false })
+
+    expect(statSync(aotBin).size).toBeLessThan(statSync(jitBin).size)
+
+    for (const bin of [aotBin, jitBin]) {
+      const server = await startCompiled(bin, runDir)
+      try {
+        const dyn = await fetch(`${server.url}/`)
+        expect(dyn.status).toBe(200)
+        expect(await dyn.text()).toContain('AOT OK')
+        const stat = await fetch(`${server.url}/about`)
+        expect(stat.status).toBe(200)
+        expect(await stat.text()).toContain('Static About')
+      }
+      finally {
+        await server.stop()
+      }
+    }
+  }, 120_000)
+
+  it('serves HTTP/2 (h2c) alongside HTTP/1.1 when http2: true is configured', async () => {
+    const root = makeTemp('prunelle-http2-')
+    linkWorkspacePackages(root)
+    mkdirSync(join(root, 'src/routes'), { recursive: true })
+    writeFileSync(join(root, 'prunelle.config.ts'), `import { defineConfig } from 'prunelle/config'\nexport default defineConfig({ lang: 'en', http2: true, compliance: { legalNotice: false } })\n`)
+    writeFileSync(join(root, 'src/routes/index.tsx'), `export default function Home() { return <main><h1>H2 Ready</h1></main> }\n`)
+    await build({ root, warnings: false })
+
+    const app = await createServer({ root })
+    const server = app.serve(0, '127.0.0.1')
+    try {
+      const h1 = await fetch(`http://127.0.0.1:${server.port}/`)
+      expect(h1.status).toBe(200)
+      expect(await h1.text()).toContain('H2 Ready')
+
+      const h2Result = await new Promise<{ status: number, body: string }>((resolve, reject) => {
+        const client = connectHttp2(`http://127.0.0.1:${server.port}`)
+        client.on('error', reject)
+        const req = client.request({ ':path': '/' })
+        let status = 0
+        let body = ''
+        req.on('response', (headers) => {
+          status = Number(headers[':status'] ?? 0)
+        })
+        req.setEncoding('utf8')
+        req.on('data', (chunk: string) => {
+          body += chunk
+        })
+        req.on('end', () => {
+          client.close()
+          resolve({ status, body })
+        })
+        req.on('error', (err) => {
+          client.close()
+          reject(err)
+        })
+        req.end()
+      })
+      expect(h2Result.status).toBe(200)
+      expect(h2Result.body).toContain('H2 Ready')
+    }
+    finally {
+      server.stop(true)
+      await app.dispose?.()
+    }
+  }, 30_000)
 })

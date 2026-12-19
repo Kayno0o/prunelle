@@ -22,18 +22,16 @@ export interface SearchParamOptions<T> {
   serialize?: ((value: T) => string) | undefined
 }
 
-const REQ_STORAGE_KEY = Symbol.for('pru.requestScope')
-
 interface SsrUrlBridge {
   ctx: { url: URL }
 }
 
 function activeServerUrl(): URL | undefined {
-  return (globalThis as Record<symbol, { getStore(): SsrUrlBridge | undefined } | undefined>)[REQ_STORAGE_KEY]?.getStore()?.ctx.url
+  return (globalThis as { __pruRequestScope?: { getStore(): SsrUrlBridge | undefined } }).__pruRequestScope?.getStore()?.ctx.url
 }
 
 function activeServerScope(): SsrUrlBridge | undefined {
-  return (globalThis as Record<symbol, { getStore(): SsrUrlBridge | undefined } | undefined>)[REQ_STORAGE_KEY]?.getStore()
+  return (globalThis as { __pruRequestScope?: { getStore(): SsrUrlBridge | undefined } }).__pruRequestScope?.getStore()
 }
 
 let listeners: Set<() => void> | undefined

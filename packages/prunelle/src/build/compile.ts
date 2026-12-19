@@ -17,12 +17,22 @@ export interface CompileExecutableOptions {
   site?: string | undefined
   defaultPort?: number | undefined
   outfile: string
+  /** Ahead-of-time native machine code compilation via Bun 1.5 (default: true). */
+  aot?: boolean | undefined
+  /** Strip unused Bun and Node.js runtime APIs from the executable (default: same as `aot`). */
+  trim?: boolean | undefined
   resolvePrunelleSpecifier: (specifier: string) => string | undefined
   bunPlugins?: BunPlugin[] | undefined
 }
 
+const COMPILE_SPECIFIER_SHIMS: Readonly<Record<string, string>> = {
+  'prunelle': join(import.meta.dir, '../compile-root.ts'),
+  'prunelle/server': join(import.meta.dir, '../server/compile-public.ts'),
+  'prunelle/config': join(import.meta.dir, '../plugins/compile-config.ts'),
+}
+
 export async function compileExecutable(opts: CompileExecutableOptions): Promise<void> {
-  const { root, outDir, clientDir, manifest, assetPrefix, site, defaultPort, outfile, resolvePrunelleSpecifier, bunPlugins = [] } = opts
+  const { root, outDir, clientDir, manifest, assetPrefix, site, defaultPort, outfile, aot = true, trim = aot, resolvePrunelleSpecifier, bunPlugins = [] } = opts
   // Beside the server bundle, so the entrypoints share dist/server as their root and a worker is embedded where the bundle's `new URL('./x.worker.js', import.meta.url)` points.
   const entryPath = join(outDir, 'server', '__compile_entry.ts')
   const entryJs = join(outDir, 'server', SERVER_ENTRY_FILE)
@@ -75,8 +85,10 @@ export async function compileExecutable(opts: CompileExecutableOptions): Promise
   const healthPath = `${assetPrefix.replace(/\/$/, '')}/health`
   const code = [
     ...imports,
+    // Static imports for CLI flags & lifecycle; `_entry.js` is imported with a static literal path after `--health` so health probes skip server module initialization while Bun 1.5 AOT still analyzes and trims it statically.
+    `import { listenFlags, listenSettings, parsePort } from ${JSON.stringify(listen)};`,
+    `import { handleSignals } from ${JSON.stringify(lifecycle)};`,
     // The flags and checks of `prunelle start`: `--port`, `--host`, an invalid port refused, the loopback notice.
-    `const { listenFlags, listenSettings, parsePort } = await import(${JSON.stringify(listen)});`,
     `const failUsage = (error: unknown): never => { console.error(error instanceof Error ? error.message : String(error)); process.exit(2); };`,
     `const flags = listenFlags(Bun.argv.slice(2));`,
     `const formatHost = (h: string) => h.includes(':') && !h.startsWith('[') ? \`[\${h}]\` : h;`,
@@ -84,7 +96,6 @@ export async function compileExecutable(opts: CompileExecutableOptions): Promise
     `const _envKey = 'NODE_ENV';`,
     `process.env[_envKey] ??= 'production';`,
     `const { createApp, prunelleConfig } = await import(${JSON.stringify(entryJs)});`,
-    `const { handleSignals } = await import(${JSON.stringify(lifecycle)});`,
     `const listening = await listenSettings(flags, process.env, prunelleConfig.port, undefined).catch(failUsage);`,
     `const { port, hostname } = listening;`,
     `const manifest = ${JSON.stringify(manifest)};`,
@@ -106,6 +117,9 @@ export async function compileExecutable(opts: CompileExecutableOptions): Promise
       name: 'prunelle-compile-resolve',
       setup(b) {
         b.onResolve({ filter: /^prunelle(?:\/.*)?$/ }, (args) => {
+          const shim = COMPILE_SPECIFIER_SHIMS[args.path]
+          if (shim !== undefined)
+            return { path: shim }
           const resolved = resolvePrunelleSpecifier(args.path)
           return resolved !== undefined ? { path: resolved } : undefined
         })
@@ -117,7 +131,13 @@ export async function compileExecutable(opts: CompileExecutableOptions): Promise
         // Bun embeds a Worker file only when it is an entrypoint too.
         entrypoints: [entryPath, ...(manifest.workers ?? []).map(file => join(outDir, file))],
         // The host passes the environment: a .env or bunfig.toml (with its preload) in whatever cwd the binary starts in is not the app's.
-        compile: { outfile, autoloadDotenv: false, autoloadBunfig: false },
+        compile: {
+          outfile,
+          autoloadDotenv: false,
+          autoloadBunfig: false,
+          ...(aot ? { aot: true } : {}),
+          ...(trim ? { trim: true } : {}),
+        },
         minify: true,
         plugins: [prunelleResolvePlugin, ...bunPlugins],
       })

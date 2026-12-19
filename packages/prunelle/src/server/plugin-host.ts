@@ -18,6 +18,7 @@ import { enforceRequirements } from '../plugins/requires'
 import { normalizeConsentConfig, registerConsentRoute } from './consent'
 import { createCors } from './cors'
 import { registerCspReportRoute } from './csp-report'
+import { nodeEnv } from './env'
 import { appSurface } from './surface'
 import { assertRateLimit, createServerRateLimitStore, hitFor, tooManyRequests } from './rate-limit'
 import { assertMaxBodySize, assertResponseSchema, assertStandardSchemaOption, normalizeSecurity } from './route-contract'
@@ -102,8 +103,8 @@ function middlewareAppliesToPath(entry: ScopedMiddleware, path: string, kind: Re
 
 /** Whether a path scope covers some URL of a route pattern: `/m/vip` covers `/m/:id` for `/m/vip`, and `/m` covers it whole. */
 function scopeMayCover(scope: string, routePath: string, exact?: boolean): boolean {
-  const scopeSegs = scope.split('/').filter(Boolean)
-  const routeSegs = routePath.split('/').filter(Boolean)
+  const scopeSegs = scope.split('/').filter(s => s.length > 0)
+  const routeSegs = routePath.split('/').filter(s => s.length > 0)
   if (exact === true && scopeSegs.length !== routeSegs.length) {
     if (!(routeSegs.length > 0 && routeSegs.at(-1)!.startsWith('*') && routeSegs.length - 1 <= scopeSegs.length))
       return false
@@ -370,7 +371,7 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
       registerCspReportRoute(registerRouteFor('pru:csp-report'), options.notifyError)
 
     if (config.prerender !== true || config.static === true) {
-      const production = !options.dev && (appCtx.nodeEnv ?? process.env.NODE_ENV) === 'production'
+      const production = !options.dev && (appCtx.nodeEnv ?? nodeEnv()) === 'production'
       await runWithAppContext(appCtx, () => enforceRequirements(plugins, { root: options.root, site: options.site, consentCategories: consentConfig?.categories ?? [], store: config.store }, production))
     }
     for (const plugin of plugins) {

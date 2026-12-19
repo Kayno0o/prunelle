@@ -440,6 +440,8 @@ export interface ServerRuntimeConfig {
   onError?: ((info: ServerErrorInfo) => void) | undefined
   /** How the server logs: unhandled errors as JSON lines, and an access log. */
   log?: LogConfig | undefined
+  /** Serve HTTP/2 alongside HTTP/1.1 on `Bun.serve` (h2c prior knowledge without TLS, ALPN h2 with TLS; Bun 1.5+). */
+  http2?: boolean | undefined
   plugins?: PrunellePlugin[] | undefined
 }
 

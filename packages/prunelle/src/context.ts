@@ -71,17 +71,15 @@ export interface ServerContextBridge {
 
 declare const PRUNELLE_BROWSER: boolean | undefined
 
-const BRIDGE_KEY = /* @__PURE__ */ Symbol.for('pru.server.context.bridge')
-
 function getServerBridge(): ServerContextBridge | undefined {
   if (typeof PRUNELLE_BROWSER !== 'undefined' && PRUNELLE_BROWSER)
     return undefined
-  return (globalThis as Record<symbol, ServerContextBridge | undefined>)[BRIDGE_KEY]
+  return (globalThis as { __pruServerContextBridge?: ServerContextBridge }).__pruServerContextBridge
 }
 
 /** Internal: registered by prunelle's SSR runtime on the server so `Head`, `Suspense`, `useContext`, and `useId` stay request-scoped without pulling `node:async_hooks` into client bundles. */
 export function registerServerContextBridge(bridge: ServerContextBridge): void {
-  ;(globalThis as Record<symbol, ServerContextBridge | undefined>)[BRIDGE_KEY] = bridge
+  ;(globalThis as { __pruServerContextBridge?: ServerContextBridge }).__pruServerContextBridge = bridge
 }
 
 /** Collects document `<head>` tags during SSR; no-op in the browser. */
