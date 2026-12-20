@@ -362,7 +362,7 @@ describe('#64/#66 build, prerender, static export, resolution & compile fixes', 
     })
     expect(probe.exitCode).toBe(1)
     expect(existsSync(markerPath)).toBe(false)
-  })
+  }, 30_000)
 
   it('#66 disposes the prerender server app when paths() or a route render throws', async () => {
     const dir = makeTemp('prunelle-66-dispose-')

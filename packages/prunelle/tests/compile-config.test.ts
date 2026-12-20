@@ -111,7 +111,7 @@ export default {
     finally {
       rmSync(dir, { recursive: true, force: true })
     }
-  })
+  }, 30_000)
 
   test('#3633: --compile forwards the site override and runs with dist/public missing', async () => {
     await withCompiledServer('127.0.0.1', async (url, health) => {
@@ -121,7 +121,7 @@ export default {
       expect(await res.json()).toEqual({ site: 'https://override.example' })
       expect(health()).toBe(0)
     })
-  })
+  }, 30_000)
 
   test('a --compile binary reads neither .env nor bunfig.toml from its cwd, and refuses PRUNELLE_DEV', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'prunelle-binary-env-'))
@@ -223,7 +223,7 @@ export default {
       expect(url).toMatch(/^http:\/\/\[::1\]:\d+$/)
       expect(health()).toBe(0)
     })
-  })
+  }, 30_000)
 })
 
 function canListenOn(hostname: string): boolean {

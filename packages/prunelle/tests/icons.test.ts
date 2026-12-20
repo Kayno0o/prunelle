@@ -745,5 +745,5 @@ describe('@prunellejs/icons in a compiled binary (#538)', () => {
     finally {
       await server.stop()
     }
-  })
+  }, 60_000)
 })

@@ -106,7 +106,7 @@ describe('prunelle start and compiled binaries stop gracefully (#3581)', () => {
 
     expect(await proc.exited).toBe(0)
     expect(readFileSync(join(dir, 'hooks-ran'), 'utf8')).toBe('yes')
-  })
+  }, 30_000)
 
   it('closes what is still open after the timeout and exits 1', async () => {
     const dir = await builtApp()

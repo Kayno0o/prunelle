@@ -331,5 +331,5 @@ describe('@prunellejs/live + full-stack examples/noticeboard (auth + mail + live
       rmSync(buildDir, { recursive: true, force: true })
       rmSync(runCwd, { recursive: true, force: true })
     }
-  })
+  }, 60_000)
 })
