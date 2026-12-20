@@ -518,6 +518,36 @@ describe('#3633 prunelle dev config propagation, cleanup, shutdown race, and dyn
       await srv.stop()
     }
   })
+
+  it('disposes module-owned timers via Bun.ModuleGraph when devServer stops', async () => {
+    const dir = makeTemp('prunelle-dev-graph-dispose-')
+    linkWorkspacePackages(dir)
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    const key = `__pruGraphTick_${Math.random().toString(36).slice(2)}`
+    const g = globalThis as Record<string, unknown>
+    g[key] = 0
+    writeFileSync(join(dir, 'src/routes/index.tsx'), [
+      `const g = globalThis as Record<string, number>`,
+      `setInterval(() => { g[${JSON.stringify(key)}] = (g[${JSON.stringify(key)}] ?? 0) + 1 }, 10)`,
+      `export default function Home() { return <p>ticking</p> }`,
+      '',
+    ].join('\n'))
+
+    const srv = await devServer({ root: dir, port: 0 })
+    try {
+      const res = await fetch(srv.url)
+      expect(res.status).toBe(200)
+      await Bun.sleep(45)
+      expect(Number(g[key])).toBeGreaterThan(0)
+    }
+    finally {
+      await srv.stop()
+    }
+    const afterStop = Number(g[key])
+    await Bun.sleep(60)
+    expect(Number(g[key])).toBe(afterStop)
+    Reflect.deleteProperty(g, key)
+  })
 })
 
 describe('#108 the config watcher scans each import with its own loader', () => {

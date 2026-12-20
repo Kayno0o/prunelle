@@ -1,15 +1,22 @@
-// prunelle dev's module store: each build's server files, copied so an unchanged chunk keeps its loaded instance.
+// prunelle dev's module store: each generation runs in its own `Bun.ModuleGraph`, so unchanged chunks keep their loaded instance across incremental saves while full reloads and `stop()` dispose old graphs, releasing their module cache, timers and handles.
 
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 
-// Bun never unloads a module, so each build's server files are copied into a generation store.
-// Only `_entry.js` is imported, with its hash: the code lives in content-named chunks, so an unchanged chunk keeps its loaded instance across saves.
-// A failed import starts a new generation, since Bun keeps a module that failed to evaluate.
+function createGraph(): Bun.ModuleGraph {
+  return new Bun.ModuleGraph({
+    onError(error, kind) {
+      console.error(`[prunelle dev] module graph ${kind}:`, error)
+    },
+  })
+}
+
 export function createModuleStore(storeRoot: string) {
   const hashes = new Map<string, string>()
   let generation = 0
   let stale = false
+  let activeGraph: Bun.ModuleGraph | undefined
+  const retiredGraphs: Bun.ModuleGraph[] = []
   const generationDir = (g: number): string => join(storeRoot, `g${g}`)
   return {
     reloadAll(): void {
@@ -31,6 +38,10 @@ export function createModuleStore(storeRoot: string) {
         stale = false
         hashes.clear()
         generation++
+        if (activeGraph !== undefined) {
+          retiredGraphs.push(activeGraph)
+          activeGraph = undefined
+        }
         // The previous generation stays for requests the old app is still serving.
         rmSync(generationDir(generation - 2), { recursive: true, force: true })
       }
@@ -53,15 +64,30 @@ export function createModuleStore(storeRoot: string) {
     },
     importFrom(serverDir: string) {
       const storeDir = generationDir(generation)
+      activeGraph ??= createGraph()
+      const graph = activeGraph
       return async (path: string): Promise<Record<string, unknown>> => {
         const rel = relative(serverDir, path).replaceAll('\\', '/')
         try {
-          return await import(`${join(storeDir, rel)}?v=${hashes.get(rel)}`)
+          return await graph.import(`${join(storeDir, rel)}?v=${hashes.get(rel)}`) as Record<string, unknown>
         }
         catch (err) {
           stale = true
           throw err
         }
+      }
+    },
+    /** Disposes retired `Bun.ModuleGraph` generations once the previous app has finished shutting down. */
+    flushDisposed(): void {
+      while (retiredGraphs.length > 0)
+        retiredGraphs.shift()!.dispose()
+    },
+    /** Disposes the active and any retired `Bun.ModuleGraph` instances on dev server shutdown. */
+    dispose(): void {
+      this.flushDisposed()
+      if (activeGraph !== undefined) {
+        activeGraph.dispose()
+        activeGraph = undefined
       }
     },
   }

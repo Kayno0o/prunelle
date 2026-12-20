@@ -49,7 +49,7 @@ function allowedOriginsOf(cfg: { site?: string | undefined, trustedOrigins?: rea
   return [cfg.site, ...cfg.trustedOrigins ?? []].filter((o): o is string => typeof o === 'string' && o !== '')
 }
 
-async function finishDevStop(queue: { stop: () => Promise<void> }, app: PrunelleApp | undefined, devRoot: string, recycled: boolean): Promise<void> {
+async function finishDevStop(queue: { stop: () => Promise<void> }, app: PrunelleApp | undefined, modules: { dispose: () => void }, devRoot: string, recycled: boolean): Promise<void> {
   await queue.stop()
   try {
     await app?.dispose?.()
@@ -57,6 +57,7 @@ async function finishDevStop(queue: { stop: () => Promise<void> }, app: Prunelle
   catch (err) {
     console.warn(`[prunelle dev] the app failed to dispose: ${errorText(err)}`)
   }
+  modules.dispose()
   if (recycled)
     cleanDevArtifacts(devRoot)
   else
@@ -236,6 +237,7 @@ export async function devServer(options: DevServerOptions): Promise<{
     const prev = current?.app
     current = { app: nextApp, outDir }
     await prev?.dispose?.()
+    modules.flushDisposed()
   }
 
   async function runSingleBuild({ cssOnly, publicOnly, resetCache, reloadAll }: PendingBuild): Promise<void> {
@@ -334,7 +336,7 @@ export async function devServer(options: DevServerOptions): Promise<{
       hub?.close()
       watchers.close()
       server.stop(true)
-      stopPromise = finishDevStop(queue, current?.app, devRoot, recycled)
+      stopPromise = finishDevStop(queue, current?.app, modules, devRoot, recycled)
       return stopPromise
     },
   }
