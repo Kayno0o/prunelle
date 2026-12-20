@@ -40,13 +40,13 @@ export function resolveParamMatchers(
 ): ParamMatcherMap {
   if (manifestMatchers === undefined)
     return BUILTIN_PARAM_MATCHERS
-  const merged: Record<string, ParamMatcher> = { ...BUILTIN_PARAM_MATCHERS }
+  const entries: [string, ParamMatcher][] = Object.entries(BUILTIN_PARAM_MATCHERS)
   for (const [name, modKey] of Object.entries(manifestMatchers)) {
     const fn = extractMatcherFn(modules[modKey])
     if (fn !== undefined)
-      merged[name] = fn
+      entries.push([name, fn])
   }
-  return merged
+  return Object.fromEntries(entries)
 }
 
 export interface ParsedPatternSegment {

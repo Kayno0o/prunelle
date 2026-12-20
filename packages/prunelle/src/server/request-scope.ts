@@ -3,6 +3,7 @@
 import type { ActionRegistry } from './action-registry'
 import type { RequestContext } from './http'
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { setStandaloneRequestReader } from '../reactivity/request-bridge'
 
 export interface RequestScope {
   ctx: RequestContext
@@ -16,8 +17,15 @@ export interface PerRequestFn<T> {
   invalidate(): void
 }
 
+declare const PRUNELLE_STANDALONE: boolean | undefined
+
 // One storage per process: a test's own copy of prunelle and the app's bundled one must see the same request.
-const storage: AsyncLocalStorage<RequestScope> = ((globalThis as { __pruRequestScope?: AsyncLocalStorage<RequestScope> }).__pruRequestScope ??= new AsyncLocalStorage<RequestScope>())
+const storage: AsyncLocalStorage<RequestScope> = typeof PRUNELLE_STANDALONE !== 'undefined' && PRUNELLE_STANDALONE
+  ? new AsyncLocalStorage<RequestScope>()
+  : ((globalThis as { __pruRequestScope?: AsyncLocalStorage<RequestScope> }).__pruRequestScope ??= new AsyncLocalStorage<RequestScope>())
+
+if (typeof PRUNELLE_STANDALONE !== 'undefined' && PRUNELLE_STANDALONE)
+  setStandaloneRequestReader(() => storage.getStore())
 
 export function runInRequest<T>(scope: RequestScope, fn: () => T): T {
   return storage.run(scope, fn)
@@ -25,6 +33,19 @@ export function runInRequest<T>(scope: RequestScope, fn: () => T): T {
 
 export function currentRequest(): RequestScope | undefined {
   return storage.getStore()
+}
+
+/** No-op action registry for compiled binaries with zero actions: keeps `runInRequest()` intact without pulling action or `HTMLRewriter` code. */
+export function createEmptyActionRegistry(): ActionRegistry {
+  const registry: ActionRegistry = {
+    register() {},
+    byUrl: () => undefined,
+    rateLimited: () => false,
+    maxBodySize: floor => floor,
+    invoke: async () => ({ ok: false, error: 'Not Found', status: 404 }),
+    run: (ctx, fn) => runInRequest({ ctx, actions: registry }, fn),
+  }
+  return registry
 }
 
 /** Memoizes `fn()` once per active HTTP request (shared across `_layout.tsx`, `load()`, page, and helpers); passes through outside a request and evicts rejected promises. */

@@ -30,7 +30,9 @@ export interface Db extends PrunellePlugin {
   readonly sql: SQL
 }
 
-const EMBEDDED_FILE = join(import.meta.dir, 'embedded.ts')
+declare const PRUNELLE_STANDALONE: boolean | undefined
+
+const EMBEDDED_FILE = typeof PRUNELLE_STANDALONE !== 'undefined' && PRUNELLE_STANDALONE ? '' : join(import.meta.dir, 'embedded.ts')
 
 // A `--compile` binary runs away from the app's folder, so the server build writes the migrations into the module it reads them from: the binary bundles that build, or this module itself when it stayed external.
 // Only one plugin's `onLoad` wins that module, so every `createDb()` of an app registers its folder here and each plugin embeds them all.

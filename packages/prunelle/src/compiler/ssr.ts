@@ -38,6 +38,8 @@ export interface CompileSsrOptions {
   externalTypes?: LocalTypeMap | undefined
   /** Project root for dev-only `data-pru-src="file:line:col"` attributes; omit in production. */
   devSourceRoot?: string | undefined
+  /** Emit TypeScript annotations on compiler-synthesized helpers so Bun 1.5 AOT compiles `.tsx` routes under strict tsconfig without errors. */
+  preserveTypes?: boolean | undefined
 }
 
 export interface CompileResult {
@@ -140,7 +142,7 @@ function containsAwaitOrSpecial(root: Node, requireJsxReturn: boolean): boolean 
 }
 
 /** Emits a synchronous `__pruSyncDefault` sibling when `export default async` contains zero `await`s and returns JSX directly, keeping `export default` async intact. */
-function maybeEmitSyncDefault(program: Program, code: string, editor: SourceEditor, nextId: () => number): void {
+function maybeEmitSyncDefault(preserveTypes: boolean, program: Program, code: string, editor: SourceEditor, nextId: () => number): void {
   if (code.includes('__pruSyncDefault'))
     return
   let exportDecl: ExportDefaultDeclaration | undefined
@@ -153,6 +155,7 @@ function maybeEmitSyncDefault(program: Program, code: string, editor: SourceEdit
   if (exportDecl === undefined)
     return
   const decl = exportDecl.declaration
+  const restParam = preserveTypes ? '..._a: Parameters<typeof __pruSyncDefault>' : '..._a'
   if (decl.type === 'FunctionDeclaration' && decl.async === true && !decl.generator && decl.body !== null) {
     if (decl.id !== null && isReferencedOutside(program, decl.id.name, decl.start, decl.end))
       return
@@ -166,17 +169,17 @@ function maybeEmitSyncDefault(program: Program, code: string, editor: SourceEdit
       editor.replace(decl.end, decl.end, ';')
     if (decl.id !== null) {
       const defVar = `_pruDef${nextId()}`
-      editor.append(`\nconst ${defVar} = async function ${decl.id.name}(..._a) { return __pruSyncDefault(..._a); }; export default ${defVar};\n`)
+      editor.append(`\nconst ${defVar} = async function ${decl.id.name}(${restParam}) { return __pruSyncDefault(..._a); }; export default ${defVar};\n`)
     }
     else {
-      editor.append('\nexport default async function (..._a) { return __pruSyncDefault(..._a); }\n')
+      editor.append(`\nexport default async function (${restParam}) { return __pruSyncDefault(..._a); }\n`)
     }
   }
   else if (decl.type === 'ArrowFunctionExpression' && decl.async === true) {
     if (!isAwaitFreeJsxBody(decl) || code.slice(decl.start, decl.start + 5) !== 'async')
       return
     editor.replace(exportDecl.start, decl.start + 5, 'export const __pruSyncDefault =')
-    editor.append('\nexport default async (..._a) => __pruSyncDefault(..._a);\n')
+    editor.append(`\nexport default async (${restParam}) => __pruSyncDefault(..._a);\n`)
   }
 }
 
@@ -195,8 +198,10 @@ export function compileSsr(filename: string, code: string, options: CompileSsrOp
   const jsxNodes = analysis.jsxNodes
   const { directAwaitNodes, dynamicChildNodes } = precomputeSsrSubtreeFlags(program)
 
+  const preserveTypes = options.preserveTypes === true && /\.tsx?$/.test(filename)
   const env: SsrEnv = {
     filename,
+    preserveTypes,
     analysis,
     islands: options.islands,
     devSrc: createDevSourceAttr(filename, code, options.devSourceRoot),
@@ -223,7 +228,7 @@ export function compileSsr(filename: string, code: string, options: CompileSsrOp
     return undefined
   })
 
-  maybeEmitSyncDefault(program, code, editor, env.nextId)
+  maybeEmitSyncDefault(preserveTypes, program, code, editor, env.nextId)
 
   if (used.size > 0) {
     const specifiers = [...used].sort().map(name => `${name} as ${alias(name)}`).join(', ')

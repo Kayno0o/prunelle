@@ -49,7 +49,11 @@ import { buildFastCachedPages, compileRouteTable, createCompiledRouteRenderer } 
 import { actionRoutePrefix, createAncestorMiddlewareLookup, fastPathname, inferRoutesServerPrefix, methodNotAllowed } from './routing'
 import { buildSecurityHeaderEntries, isLoopbackHost, resolveHstsValue, resolveTrustProxy, verifyOrigin } from './security'
 import { hasActionErrorCookie, isRead, serveHandlers } from './serve-handlers'
-import { SHARED_STORE } from './shared-store'
+import { createEmptyActionRegistry } from './request-scope'
+import { SHARED_STORE } from './shared-store-key'
+
+declare const PRUNELLE_SERVER_HTTP2: boolean | undefined
+declare const PRUNELLE_SERVER_ACTIONS: boolean | undefined
 import { createStreamTracker } from './stream'
 import { createBunWebSocketHandler, createUpgradeHandler } from './websocket'
 import { perProcessState } from './workers'
@@ -295,7 +299,9 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
     parent: parentAppCtx, registerPublicFromDisk: files.registerPublicFromDisk, consent, manifest, plugins, lang,
   })
 
-  const actions = createActionRegistry()
+  const actions = typeof PRUNELLE_SERVER_ACTIONS === 'undefined' || PRUNELLE_SERVER_ACTIONS
+    ? createActionRegistry()
+    : createEmptyActionRegistry()
   const pluginHost = await startPlugins({
     plugins, config, manifest, appCtx: serverAppCtx, root: serverRoot, outDir: serverOutDir, assetPrefix, site, dev: isDev,
     devExposed: config.devHost !== undefined && !isLoopbackHost(config.devHost), trustProxy, trustedOriginsList: csrfOrigins, trustedOrigins, notifyError,
@@ -326,7 +332,8 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
     const paramMatchers = resolveParamMatchers(manifest.paramMatchers, modules)
     const routePathByFile = new Map(manifest.routes.map(r => [r.file, r.path]))
     const ancestorMiddlewaresFor = createAncestorMiddlewareLookup(manifest, modules, routesPrefix, paramMatchers)
-    registerManifestActions({ manifest, modules, actions, routesPrefix, routePathByFile, middlewaresFor, middlewaresForPaths })
+    if (typeof PRUNELLE_SERVER_ACTIONS === 'undefined' || PRUNELLE_SERVER_ACTIONS)
+      registerManifestActions({ manifest, modules, actions, routesPrefix, routePathByFile, middlewaresFor, middlewaresForPaths })
     const hasFavicon = hasPublicFavicon(manifest, publicMap, serverPublicDir)
     const fallbacks = createFallbackPages({ manifest, modules, routesPrefix, paramMatchers, lang, alwaysLoadRuntime, navigation: navigation.html, hasFavicon, dev: isDev, document, htmlHeaders, notifyError, finish })
     ;({ renderError, renderDenied } = fallbacks)
@@ -353,9 +360,11 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
     }
     renderCompiledRoute = createCompiledRouteRenderer(compiledRouteDeps)
     fastCachedPages = buildFastCachedPages(compiledTable.cacheableStaticRoutes, compiledRouteDeps, withHsts)
-    dispatchAction = createActionDispatcher({
-      actions, rewrites: pluginHost.rewrites, trustedOrigins, trustProxy, httpsSite, consent, rateLimits: pluginHost.rateLimits, isDev, refuseCrossSite, checkBodyLimit, holdToGlobalCap, finish, notifyError, renderError,
-    })
+    dispatchAction = typeof PRUNELLE_SERVER_ACTIONS === 'undefined' || PRUNELLE_SERVER_ACTIONS
+      ? createActionDispatcher({
+          actions, rewrites: pluginHost.rewrites, trustedOrigins, trustProxy, httpsSite, consent, rateLimits: pluginHost.rateLimits, isDev, refuseCrossSite, checkBodyLimit, holdToGlobalCap, finish, notifyError, renderError,
+        })
+      : async () => new Response('Not Found', { status: 404 })
   }
   catch (error) {
     await pluginHost.dispose()
@@ -524,10 +533,17 @@ function appFacade(deps: AppFacadeDeps): PrunelleApp {
     let server: PrunelleServer | undefined
     const h = handlers(() => server)
     const reusePort = serveOptions.reusePort === true
-    const http2 = serveOptions.http2 ?? config.http2 === true
-    server = h.websocket !== undefined
-      ? Bun.serve<WebSocketHandlers>({ port, hostname, reusePort, idleTimeout: 30, maxRequestBodySize: deps.maxRequestBodySize, development: false, ...(http2 ? { http2: true } : {}), routes: h.routes, error: h.error, fetch: h.fetch, websocket: h.websocket })
-      : (Bun.serve({ port, hostname, reusePort, idleTimeout: 30, maxRequestBodySize: deps.maxRequestBodySize, development: false, ...(http2 ? { http2: true } : {}), routes: h.routes, error: h.error, fetch: h.fetch as (req: Request) => Response | Promise<Response> }) as unknown as PrunelleServer)
+    const http2 = (typeof PRUNELLE_SERVER_HTTP2 === 'undefined' || PRUNELLE_SERVER_HTTP2) && (serveOptions.http2 ?? config.http2 === true)
+    if (h.websocket !== undefined) {
+      server = http2
+        ? Bun.serve<WebSocketHandlers>({ port, hostname, reusePort, idleTimeout: 30, maxRequestBodySize: deps.maxRequestBodySize, development: false, http2: true, routes: h.routes, error: h.error, fetch: h.fetch, websocket: h.websocket })
+        : Bun.serve<WebSocketHandlers>({ port, hostname, reusePort, idleTimeout: 30, maxRequestBodySize: deps.maxRequestBodySize, development: false, routes: h.routes, error: h.error, fetch: h.fetch, websocket: h.websocket })
+    }
+    else {
+      server = (http2
+        ? Bun.serve({ port, hostname, reusePort, idleTimeout: 30, maxRequestBodySize: deps.maxRequestBodySize, development: false, http2: true, routes: h.routes, error: h.error, fetch: h.fetch as (req: Request) => Response | Promise<Response> })
+        : Bun.serve({ port, hostname, reusePort, idleTimeout: 30, maxRequestBodySize: deps.maxRequestBodySize, development: false, routes: h.routes, error: h.error, fetch: h.fetch as (req: Request) => Response | Promise<Response> })) as unknown as PrunelleServer
+    }
     return server
   }
   return {

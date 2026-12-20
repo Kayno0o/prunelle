@@ -126,7 +126,9 @@ function emitGrammarStyles(ctx: BuildPluginContext, grammar: GrammarName): void 
   }
 }
 
-const LABELS_DIR = join(import.meta.dir, 'labels')
+declare const PRUNELLE_STANDALONE: boolean | undefined
+
+const LABELS_DIR = typeof PRUNELLE_STANDALONE !== 'undefined' && PRUNELLE_STANDALONE ? '' : join(import.meta.dir, 'labels')
 const LABELS_FILTER = new RegExp(`^${LABELS_DIR.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\\\/](copy|dialog|dnd|filedrop|pagination|palette|select|table|toaster)\\.ts$`)
 const FRENCH_RE = /^fr(?:-|$)/i
 
@@ -164,6 +166,17 @@ function labelsPlugin(lang: string | undefined, multiLocale: boolean | undefined
 }
 
 export function ui(options: UiPluginOptions = {}): PrunellePlugin {
+  if (typeof PRUNELLE_STANDALONE !== 'undefined' && PRUNELLE_STANDALONE) {
+    let assetPrefix = '/_pru'
+    return definePlugin({
+      name: '@prunellejs/ui',
+      inlineScripts: [FALLBACK_GUARD],
+      server(api) {
+        assetPrefix = api.assetPrefix
+      },
+      transformHtml: html => withPlatformFallback(html, assetPrefix),
+    })
+  }
   const grammar = options.grammar === undefined ? 'editorial' : options.grammar
   const emit = resolveEmitGrammars(options.emitGrammars)
   let assetPrefix = '/_pru'

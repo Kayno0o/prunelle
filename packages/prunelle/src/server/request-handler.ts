@@ -17,6 +17,8 @@ import type { createStreamTracker } from './stream'
 import { maybeCompressResponse } from './compress'
 import { withPluginHtmlCsp } from './document'
 import { devErrorResponse } from './errors'
+
+declare const PRUNELLE_STANDALONE: boolean | undefined
 import { bodyRefusal, capRequestBody } from './body-cap'
 import { acceptsHtml, enforceRequestBodyLimit, getDeniedInfo, makeRequestContext, runChain } from './http'
 import { createTiming, formatServerTiming, noteRoute, runTimedChain, withRequestId } from './health'
@@ -470,7 +472,7 @@ export function createRequestHandler(deps: RequestHandlerDeps) {
     }
     catch (error) {
       notifyError(error, request, 'route', requestId)
-      return withHsts(withRequestId(isDev ? devErrorResponse(error, request) : serverError(), requestId), request)
+      return withHsts(withRequestId(isDev && (typeof PRUNELLE_STANDALONE === 'undefined' || !PRUNELLE_STANDALONE) ? devErrorResponse(error, request) : serverError(), requestId), request)
     }
   }
 }

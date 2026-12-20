@@ -1,9 +1,12 @@
 // Compile-time runtime shim for `prunelle` on the server: omits browser-only dynamic `import()` paths in `dom/action.ts` and `dom/regions.ts`.
 
 import type { ActionForm, ClientAction, UseActionOptions } from './dom/action'
+import type { ServiceKey } from './plugins/services'
 import type { ActionResult, ServerAction } from './server/action'
+import { getAppContext } from './plugins/context'
 import { signal } from './reactivity/index'
 import type { Signal } from './reactivity/index'
+import { registerFormAction } from './ssr/context'
 
 export { animate } from './animate'
 export { Catch, ConsentBanner, ConsentGate, ConsentPreferences, CookieTable, createContext, Head, provideContext, Region, Suspense, useContext, useId } from './context'
@@ -15,7 +18,9 @@ export { resource } from './reactivity/resource'
 export { patchSearchParams, searchParam } from './reactivity/search-param'
 export { selector } from './reactivity/selector'
 export { reconcile, snapshot, store } from './reactivity/store'
-export { useService } from './use-service'
+export function useService<T>(key: ServiceKey<T>): T | undefined {
+  return getAppContext()?.inject(key)
+}
 
 /** Server-side `useAction()` shim for compiled binaries: exposes reactive initial state and the action URL without bundling client DOM submit helpers. */
 export function useAction<Input, Output>(
@@ -38,7 +43,7 @@ export function useAction<Input, Output>(
     get action() {
       const u = action.url || String(action)
       if ('__pruAction' in action)
-        (globalThis as { __pruAct?: (url: string, act: unknown) => void }).__pruAct?.(u, action)
+        registerFormAction(u, action)
       return u
     },
     onSubmit: async (): Promise<ActionResult<Output> | undefined> => undefined,

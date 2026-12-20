@@ -26,8 +26,12 @@ export async function collectRequirements(plugins: readonly PrunellePlugin[], ct
   return { unmet, failed }
 }
 
+declare const PRUNELLE_STANDALONE: boolean | undefined
+
 // Once per process, on globalThis since each build's server bundle has its own copy of this module: `prunelle dev` and a test file start many servers on the same plugins.
-const warned: Set<string> = (globalThis as { __pruRequiresWarned?: Set<string> }).__pruRequiresWarned ??= new Set<string>()
+const warned: Set<string> = typeof PRUNELLE_STANDALONE !== 'undefined' && PRUNELLE_STANDALONE
+  ? new Set<string>()
+  : ((globalThis as { __pruRequiresWarned?: Set<string> }).__pruRequiresWarned ??= new Set<string>())
 
 /** Throws listing every unmet requirement when `production`, else warns once about each. */
 export async function enforceRequirements(plugins: readonly PrunellePlugin[], ctx: RequiresPluginContext, production: boolean): Promise<void> {

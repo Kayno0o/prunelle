@@ -20,18 +20,20 @@ const CONFIG_KEYS = [...RUNTIME_CONFIG_KEYS, ...Object.keys(BUILD_KEYS)]
 export function pickRuntimeConfig(config: PrunelleConfig | undefined): ServerRuntimeConfig {
   if (config === undefined)
     return {}
-  const runtime: Record<string, unknown> = {}
+  const entries: [string, unknown][] = []
   for (const [key, value] of Object.entries(config)) {
     if (!BUILD_KEY_SET.has(key))
-      runtime[key] = value
+      entries.push([key, value])
   }
-  return runtime as ServerRuntimeConfig
+  return Object.fromEntries(entries) as ServerRuntimeConfig
 }
 
 // Edit distance, two neighbours swapped counting as one edit.
 function editDistance(a: string, b: string): number {
   let before: number[] = []
-  let previous = Array.from({ length: b.length + 1 }, (_, j) => j)
+  let previous: number[] = []
+  for (let j = 0; j <= b.length; j++)
+    previous.push(j)
   for (let i = 0; i < a.length; i++) {
     const current = [i + 1]
     for (let j = 0; j < b.length; j++) {

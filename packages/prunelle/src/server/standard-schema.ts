@@ -71,13 +71,16 @@ export function formatSchemaIssues(issues: ReadonlyArray<StandardSchemaIssue>): 
 }
 
 function buildValidationFailure(issues: ReadonlyArray<StandardSchemaIssue>): ValidationFailure {
-  const fieldErrors: Record<string, string> = {}
+  const seen = new Set<string>()
+  const entries: [string, string][] = []
   for (const issue of issues) {
     const key = formatIssuePath(issue)
-    if (!Object.hasOwn(fieldErrors, key))
-      Object.defineProperty(fieldErrors, key, { value: issue.message, enumerable: true, writable: true, configurable: true })
+    if (!seen.has(key)) {
+      seen.add(key)
+      entries.push([key, issue.message])
+    }
   }
-  return { ok: false, issues, fieldErrors }
+  return { ok: false, issues, fieldErrors: Object.fromEntries(entries) }
 }
 
 export function validateSchemaSync<S extends StandardSchemaV1>(

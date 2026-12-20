@@ -168,4 +168,51 @@ describe('every first-party plugin in a compiled binary', () => {
       await app.dispose?.()
     }
   }, 30_000)
+
+  it('blocks code generation from strings by default in AOT binaries and allows opting out with allowEval', async () => {
+    const root = makeTemp('prunelle-compile-no-eval-')
+    linkWorkspacePackages(root)
+    const runDir = makeTemp('prunelle-compile-no-eval-run-')
+    mkdirSync(join(root, 'src/routes'), { recursive: true })
+    writeFileSync(join(root, 'prunelle.config.ts'), `import { defineConfig } from 'prunelle/config'\nexport default defineConfig({ lang: 'en', compliance: { legalNotice: false } })\n`)
+    writeFileSync(join(root, 'src/routes/eval-check.ts'), [
+      'export function GET() {',
+      '  try {',
+      '    const fn = new Function("return 42")',
+      '    return new Response(String(fn()))',
+      '  }',
+      '  catch (err) {',
+      '    return new Response(err instanceof Error ? err.name : String(err), { status: 403 })',
+      '  }',
+      '}',
+      '',
+    ].join('\n'))
+    const strictBin = join(runDir, 'server-strict')
+    const allowBin = join(runDir, 'server-allow-eval')
+
+    await build({ root, compile: strictBin, warnings: false })
+    await build({ root, compile: { outfile: allowBin, allowEval: true }, warnings: false })
+
+    expect(statSync(strictBin).size).toBeLessThan(statSync(allowBin).size)
+
+    const strictServer = await startCompiled(strictBin, runDir)
+    try {
+      const res = await fetch(`${strictServer.url}/eval-check`)
+      expect(res.status).toBe(403)
+      expect(await res.text()).toBe('EvalError')
+    }
+    finally {
+      await strictServer.stop()
+    }
+
+    const allowServer = await startCompiled(allowBin, runDir)
+    try {
+      const res = await fetch(`${allowServer.url}/eval-check`)
+      expect(res.status).toBe(200)
+      expect(await res.text()).toBe('42')
+    }
+    finally {
+      await allowServer.stop()
+    }
+  }, 120_000)
 })

@@ -15,6 +15,8 @@ import { bodyRefusal, BodyTooLargeError } from './body-cap'
 import { cancelQuietly } from './discard'
 import { addedInlineStyleHashes, headTagStyleHashes, mergeStyleHashes, resolveRenderedIslands, revivePreload } from './document'
 import { devErrorPage, devErrorText, devErrorView } from './dev-error'
+
+declare const PRUNELLE_STANDALONE: boolean | undefined
 import { acceptsHtml, wantsJson } from './http'
 import { errorJsonLine } from './request-log'
 import { hasPublicFavicon } from './page'
@@ -92,7 +94,7 @@ export function createErrorNotifier(onError: ((info: ServerErrorInfo) => void) |
       const idSuffix = requestId !== undefined ? ` [${requestId}]` : ''
       if (options.format === 'json')
         console.error(errorJsonLine(normalized, request, source, requestId))
-      else if (options.dev === true)
+      else if (options.dev === true && (typeof PRUNELLE_STANDALONE === 'undefined' || !PRUNELLE_STANDALONE))
         console.error(`prunelle: unhandled error in ${source} ${request.method} ${new URL(request.url).pathname}${idSuffix}\n${devErrorLog(normalized)}`)
       else
         console.error(`prunelle: unhandled error in ${source} ${request.method} ${new URL(request.url).pathname}${idSuffix}`, normalized)
@@ -400,7 +402,7 @@ export function createFallbackPages(options: FallbackPagesOptions) {
       if (rendered !== undefined)
         return rendered
     }
-    if (options.dev && req !== undefined)
+    if (options.dev && req !== undefined && (typeof PRUNELLE_STANDALONE === 'undefined' || !PRUNELLE_STANDALONE))
       return devErrorResponse(error, req)
     if (candidates.length > 0) {
       return new Response(req?.method === 'HEAD' ? null : minimalStatusHtml(500, 'Internal Server Error', options.lang), {
@@ -457,7 +459,7 @@ export function createFallbackPages(options: FallbackPagesOptions) {
     if (error instanceof BodyTooLargeError)
       return finish(bodyRefusal(request), request, cookieStore, ctx?.requestId)
     if (wantsJson(request)) {
-      const res = options.dev
+      const res = options.dev && (typeof PRUNELLE_STANDALONE === 'undefined' || !PRUNELLE_STANDALONE)
         ? devErrorResponse(error, request)
         : (request.method === 'HEAD'
             ? new Response(null, { status: 500, headers: { 'content-type': 'application/json; charset=utf-8' } })

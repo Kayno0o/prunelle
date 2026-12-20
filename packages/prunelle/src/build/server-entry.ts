@@ -18,21 +18,30 @@ export interface ServerEntryOptions {
   config?: { file: string, source: string } | undefined
   /** Absolute path of prunelle's `server/app-entry.ts`, bundled from source like the app's own `prunelle/server` imports. */
   assembler: string
+  /** Absolute path of prunelle's `plugins/types` for typed AOT entries in apps without `node_modules/prunelle`. */
+  configTypes?: string | undefined
+  /** Emit TypeScript annotations so Bun 1.5 AOT compiles the server entry and route modules with full static types. */
+  typed?: boolean | undefined
 }
 
 export function serverEntrySource(options: ServerEntryOptions): string {
   const lines: string[] = []
-  const { config } = options
+  const { config, typed = false } = options
+  const importPath = (file: string): string => typed ? file.replace(/\.tsx?$/, '') : file
+  if (typed) {
+    lines.push(`import type { AppEntryOptions } from ${JSON.stringify(options.assembler)}`)
+    lines.push(`import type { PrunelleConfig } from ${JSON.stringify(options.configTypes ?? 'prunelle/config')}`)
+  }
   if (config !== undefined)
-    lines.push(`import * as configModule from ${JSON.stringify(config.file)}`)
-  options.modules.forEach((m, i) => lines.push(`import * as m${i} from ${JSON.stringify(m.file)}`))
+    lines.push(`import * as configModule from ${JSON.stringify(importPath(config.file))}`)
+  options.modules.forEach((m, i) => lines.push(`import * as m${i} from ${JSON.stringify(importPath(m.file))}`))
   lines.push(`import { createAppFromEntry, withSiteConfigPlugin } from ${JSON.stringify(options.assembler)}`)
-  lines.push(`export const prunelleConfig = ${config !== undefined ? 'withSiteConfigPlugin(configModule.default ?? {})' : '{}'}`)
-  lines.push(`export const modules = {${options.modules.map((m, i) => ` ${JSON.stringify(m.key)}: m${i},`).join('')} }`)
+  lines.push(`export const prunelleConfig${typed ? ': PrunelleConfig' : ''} = ${config !== undefined ? (typed ? 'withSiteConfigPlugin((configModule.default ?? {}) as PrunelleConfig)' : 'withSiteConfigPlugin(configModule.default ?? {})') : '{}'}`)
+  lines.push(`export const modules${typed ? ': Record<string, Record<string, unknown>>' : ''} = {${options.modules.map((m, i) => ` ${JSON.stringify(m.key)}: m${i},`).join('')} }`)
   const sources = options.modules.map((m, i) => ` ${JSON.stringify(m.source)}: m${i},`)
   if (config !== undefined)
     sources.push(` ${JSON.stringify(config.source)}: configModule,`)
-  lines.push(`export const sources = {${sources.join('')} }`)
-  lines.push('export function createApp(options) { return createAppFromEntry(prunelleConfig, modules, options) }')
+  lines.push(`export const sources${typed ? ': Record<string, Record<string, unknown>>' : ''} = {${sources.join('')} }`)
+  lines.push(`export function createApp(options${typed ? ': AppEntryOptions' : ''}) { return createAppFromEntry(prunelleConfig, modules, options) }`)
   return `${lines.join('\n')}\n`
 }

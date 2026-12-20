@@ -44,6 +44,7 @@ import { emitCatch, emitSuspense } from './ssr-prunelle-tags'
 /** The state one `compileSsr` call shares across its emitters. */
 export interface SsrEnv {
   filename: string
+  preserveTypes?: boolean | undefined
   analysis: ModuleAnalysis
   islands: ReadonlyMap<string, IslandBinding> | undefined
   devSrc: ReturnType<typeof createDevSourceAttr>
@@ -158,8 +159,8 @@ function flushIntoString(strVar: string, parts: StringParts, stmts: string[]): v
   }
 }
 
-function bufferBody(bufVar: string, stmts: readonly string[]): string {
-  return `const ${bufVar} = []; ${stmts.join(' ')} return ${bufVar}.join("");`
+function bufferBody(bufVar: string, stmts: readonly string[], isTs = false): string {
+  return `const ${bufVar}${isTs ? ': string[]' : ''} = []; ${stmts.join(' ')} return ${bufVar}.join("");`
 }
 
 function isSingleLoopChild(meaningful: readonly JSXChild[], jsxNodes: WeakSet<Node>): boolean {
@@ -431,9 +432,10 @@ function emitLoopSlot(env: SsrEnv, slot: LoopSlot, emit: Sink): void {
     }
 
     const target = compileSubExpression(match.target)
+    const isTs = env.preserveTypes === true
     const norm = isDefinitelyArray(match.target, env.exprContext) ? '' : ` if (${arrVar} && !Array.isArray(${arrVar})) ${arrVar} = Array.from(${arrVar});`
     pushStmt(
-      `let ${arrVar} = ${target};${norm} if (${arrVar}) for (let ${idxVar} = 0; ${idxVar} < ${arrVar}.length; ${idxVar}++) { const ${itemParam} = ${arrVar}[${idxVar}]; ${prefixCode}${bodyCode} }`,
+      `let ${arrVar} = ${target};${norm} if (${arrVar}) for (let ${idxVar} = 0; ${idxVar} < ${arrVar}.length; ${idxVar}++) { const ${itemParam} = ${arrVar}[${idxVar}]${isTs ? '!' : ''}; ${prefixCode}${bodyCode} }`,
     )
   }
   else if (match.isJsxBody) {
@@ -580,7 +582,7 @@ export function emitComponent(env: SsrEnv, node: JSXElement, tag: string, parts:
 
   if (islandInfo !== undefined) {
     const target = onRaw !== undefined ? new StringParts() : parts
-    emitIsland({ use, nextId, markersAt }, { island: islandInfo, tag, call, start: node.start, propEntries, allStaticProps, staticPropsObj, hydrateExpr, staticHydrate, hasChildren, childExpr, childrenHaveAwait }, target)
+    emitIsland({ use, nextId, markersAt, preserveTypes: env.preserveTypes }, { island: islandInfo, tag, call, start: node.start, propEntries, allStaticProps, staticPropsObj, hydrateExpr, staticHydrate, hasChildren, childExpr, childrenHaveAwait }, target)
     if (onRaw !== undefined)
       onRaw(`${use('raw')}(${target.toExpr()})`)
     return
@@ -602,14 +604,15 @@ export function emitComponent(env: SsrEnv, node: JSXElement, tag: string, parts:
   // Lazy memoized getter for non-async dynamic/component children so Providers & context components run before their children!
   if (childrenHaveDynamic && !childrenHaveAwait) {
     const cVar = `_c${nextId()}`
-    const propsWithGetter = [...propEntries, `get children() { return ${cVar} === undefined ? (${cVar} = ${wrappedChild}) : ${cVar} }`].join(', ')
-    emitOut(`${call}((() => { let ${cVar}; return { ${propsWithGetter} }; })())`)
+    const fVar = `_f${nextId()}`
+    const isTs = env.preserveTypes === true
+    const propsWithGetter = [...propEntries, `get children() { return ${cVar} === undefined ? (${cVar} = ${fVar}()) : ${cVar} }`].join(', ')
+    emitOut(`${call}((() => { const ${fVar} = () => ${wrappedChild}; let ${cVar}${isTs ? `: ReturnType<typeof ${fVar}> | undefined` : ''}; return { ${propsWithGetter} }; })())`)
     return
   }
 
   if (hasChildren)
     propEntries.push(`children: ${wrappedChild}`)
 
-  const propsObj = propEntries.length > 0 ? `{ ${propEntries.join(', ')} }` : '{}'
-  emitOut(`${call}(${propsObj})`)
+  emitOut(propEntries.length > 0 ? `${call}({ ${propEntries.join(', ')} })` : env.preserveTypes === true ? `${use('ssrCall')}(${call})` : `${call}({})`)
 }

@@ -398,74 +398,91 @@ export function etagMatches(ifNoneMatch: string | null, etag: string): boolean {
 
 const NEVER_DECLARED = (): boolean => false
 
+class ServerRequestContext implements RequestContext {
+  request: Request
+  url: URL
+  params: Record<string, string>
+  cookies: CookieStore
+  locals: PrunelleLocals
+  input?: unknown
+  query?: unknown
+  readonly requestId: string
+  json = json
+  text = text
+  deny = deny
+  private readonly _trustProxy: TrustProxy
+  private readonly _remoteIp: string | undefined
+  private readonly _consentConfig: NormalizedConsentConfig | undefined
+  private _cachedConsent: RequestConsent | undefined
+  private _cachedConsentRaw: string | undefined
+  private _cachedIp: string | undefined
+  private _ipComputed = false
+  private _cachedRedirect: RequestContext['redirect'] | undefined
+
+  constructor(request: Request, params: Record<string, string>, opts: RequestContextOptions | undefined) {
+    this._trustProxy = opts?.trustProxy ?? false
+    this._remoteIp = opts?.remoteIp
+    this._consentConfig = opts?.consent
+    this.request = request
+    this.url = opts?.url ?? new URL(request.url)
+    this.params = params
+    this.locals = {}
+    this.requestId = opts?.requestId ?? resolveFallbackRequestId(request, this._trustProxy)
+    this.cookies = CookieStore.fromRequest(
+      request,
+      this._trustProxy,
+      opts?.httpsSite === true,
+      this._consentConfig !== undefined ? category => this.consent.has(category) : undefined,
+      this._consentConfig !== undefined ? category => this._consentConfig!.categorySet.has(category) : NEVER_DECLARED,
+    )
+  }
+
+  get consent(): RequestConsent {
+    const cfg = this._consentConfig
+    const raw = cfg !== undefined ? this.cookies.get(cfg.cookieName) : undefined
+    if (this._cachedConsent === undefined || raw !== this._cachedConsentRaw) {
+      this._cachedConsentRaw = raw
+      this._cachedConsent = createRequestConsent(raw, cfg, () => {
+        const locale = (this.locals as { locale?: unknown }).locale
+        return typeof locale === 'string' && locale !== '' ? locale : undefined
+      })
+    }
+    return this._cachedConsent
+  }
+
+  get ip(): string | undefined {
+    if (!this._ipComputed) {
+      this._ipComputed = true
+      this._cachedIp = getClientIp(this.request, this._trustProxy, this._remoteIp)
+    }
+    return this._cachedIp
+  }
+
+  set ip(val: string | undefined) {
+    this._ipComputed = true
+    this._cachedIp = val
+  }
+
+  get region(): string | undefined {
+    return requestedRegion(this.request)
+  }
+
+  get redirect(): RequestContext['redirect'] {
+    return this._cachedRedirect ??= makeRedirect(this.request, this._trustProxy, this.url)
+  }
+
+  status = (code: number): void => {
+    RESPONSE_STATUS.set(this, checkedStatus(code))
+  }
+}
+
 export function makeRequestContext(
   request: Request,
   params: Record<string, string>,
   opts?: RequestContextOptions,
 ): { ctx: RequestContext, cookieStore: CookieStore } {
-  const trustProxy = opts?.trustProxy ?? false
-  const remoteIp = opts?.remoteIp
-  const consentConfig = opts?.consent
-  let cachedConsent: RequestConsent | undefined
-  let cachedConsentRaw: string | undefined
-  const locals: PrunelleLocals = {}
-  const resolveLocale = (): string | undefined => {
-    const locale = (locals as { locale?: unknown }).locale
-    return typeof locale === 'string' && locale !== '' ? locale : undefined
-  }
-  const getConsent = (): RequestConsent => {
-    const raw = consentConfig !== undefined ? cookieStore.get(consentConfig.cookieName) : undefined
-    if (cachedConsent === undefined || raw !== cachedConsentRaw) {
-      cachedConsentRaw = raw
-      cachedConsent = createRequestConsent(raw, consentConfig, resolveLocale)
-    }
-    return cachedConsent
-  }
-  const cookieStore = CookieStore.fromRequest(
-    request,
-    trustProxy,
-    opts?.httpsSite === true,
-    consentConfig !== undefined ? category => getConsent().has(category) : undefined,
-    consentConfig !== undefined ? category => consentConfig.categorySet.has(category) : NEVER_DECLARED,
-  )
-  const requestId = opts?.requestId ?? resolveFallbackRequestId(request, trustProxy)
-  let cachedIp: string | undefined
-  let ipComputed = false
-  let cachedRedirect: RequestContext['redirect'] | undefined
-  const url = opts?.url ?? new URL(request.url)
-  const ctx: RequestContext = {
-    request,
-    url,
-    params,
-    cookies: cookieStore,
-    get consent() {
-      return getConsent()
-    },
-    locals,
-    requestId,
-    get ip() {
-      if (!ipComputed) {
-        ipComputed = true
-        cachedIp = getClientIp(request, trustProxy, remoteIp)
-      }
-      return cachedIp
-    },
-    set ip(val: string | undefined) {
-      ipComputed = true
-      cachedIp = val
-    },
-    get region() {
-      return requestedRegion(request)
-    },
-    json,
-    text,
-    get redirect() {
-      return cachedRedirect ??= makeRedirect(request, trustProxy, url)
-    },
-    deny,
-    status: (code) => { RESPONSE_STATUS.set(ctx, checkedStatus(code)) },
-  }
-  return { ctx, cookieStore }
+  const ctx = new ServerRequestContext(request, params, opts)
+  return { ctx, cookieStore: ctx.cookies }
 }
 
 /** True when the client sent or asked for JSON: such requests get JSON errors, not pages. */

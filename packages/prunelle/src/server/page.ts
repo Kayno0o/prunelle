@@ -97,12 +97,12 @@ export function isPlainObject(v: unknown): v is Record<string, unknown> {
 
 // The keys of `obj` the island reads, as an object even when it holds none of them: the island reads `data.x` as the server did, on an object.
 function pickObjectKeys(obj: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
-  const picked: Record<string, unknown> = {}
+  const entries: [string, unknown][] = []
   for (const k of keys) {
     if (Object.hasOwn(obj, k))
-      Object.defineProperty(picked, k, { value: obj[k], enumerable: true, writable: true, configurable: true })
+      entries.push([k, obj[k]])
   }
-  return picked
+  return Object.fromEntries(entries)
 }
 
 export function pickPageIslandProps(data: unknown, entry: RouteManifestEntry, mod: LoadedPageModule): Record<string, unknown> {

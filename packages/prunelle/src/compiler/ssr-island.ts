@@ -9,6 +9,7 @@ export interface IslandEmitter {
   use: (name: string) => string
   nextId: () => number
   markersAt: (offset: number) => boolean
+  preserveTypes?: boolean | undefined
 }
 
 /** One island element, its props serialized and its server children compiled. */
@@ -37,6 +38,9 @@ export function emitIsland(em: IslandEmitter, c: IslandCall, parts: StringParts)
   const callPropsCode = slotVar === undefined ? propsCode : `{ ${[...propEntries, slotProp].join(', ')} }`
   const withSlot = (expr: string): string => slotVar === undefined ? expr : `((${slotVar}) => ${expr})(${em.use('ssrSlot')}(${childExpr}))`
   const slotArg = slotVar === undefined ? '' : `, ${slotVar}`
+  const callExpr = em.preserveTypes === true && propEntries.length === 0 && slotVar === undefined
+    ? `${em.use('ssrCall')}(${call})`
+    : `${call}(${callPropsCode})`
   const resolvedHydrate = staticHydrate ?? (hydrateExpr === undefined ? island.defaultHydrate : undefined)
   const safeStaticProps = allStaticProps
     && !Object.hasOwn(staticPropsObj, '__k')
@@ -55,7 +59,7 @@ export function emitIsland(em: IslandEmitter, c: IslandCall, parts: StringParts)
     const hydrateArg = resolvedHydrate !== undefined ? JSON.stringify(resolvedHydrate) : 'undefined'
     const renderArg = resolvedHydrate === 'client'
       ? 'undefined'
-      : `() => ${em.use('ssrChild')}(${call}(${callPropsCode}))`
+      : `() => ${em.use('ssrChild')}(${callExpr})`
     const expr = `${em.use('ssrIslandStatic')}(${JSON.stringify(island.chunk)}, ${JSON.stringify(openTag)}, ${renderArg}, ${hydrateArg}, ${JSON.stringify(tag)}${slotArg})`
     parts.pushExpr(withSlot(expr))
     return
@@ -63,7 +67,7 @@ export function emitIsland(em: IslandEmitter, c: IslandCall, parts: StringParts)
 
   const hydrateArg = hydrateExpr ?? (island.defaultHydrate !== undefined ? JSON.stringify(island.defaultHydrate) : 'undefined')
   if (!childrenHaveAwait && safeStaticProps && (hydrateExpr === undefined || staticHydrate !== undefined)) {
-    parts.pushExpr(withSlot(`${em.use('ssrIsland')}(${JSON.stringify(island.chunk)}, () => ${em.use('ssrChild')}(${call}(${callPropsCode})), ${propsCode}, ${hydrateArg}, false, ${JSON.stringify(tag)}${slotArg})`))
+    parts.pushExpr(withSlot(`${em.use('ssrIsland')}(${JSON.stringify(island.chunk)}, () => ${em.use('ssrChild')}(${callExpr}), ${propsCode}, ${hydrateArg}, false, ${JSON.stringify(tag)}${slotArg})`))
     return
   }
 

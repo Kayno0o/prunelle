@@ -2,10 +2,10 @@
 
 import type { AppRuntimeContext } from '../plugins/context'
 import type { RouteCache } from './route-cache'
-import type { SharedStore } from './shared-store'
+import type { SharedStore } from './shared-store-key'
 import { getAppContext } from '../plugins/context'
 import { serviceKey } from '../plugins/services'
-import { SHARED_STORE } from './shared-store'
+import { SHARED_STORE } from './shared-store-key'
 
 /** A path (`'/posts/hello'`), the pages under one (`'/posts/*'`), or a tag the route declares in `export const cache = { maxAge, tags }`. */
 export type CacheTarget = string | { tag: string }

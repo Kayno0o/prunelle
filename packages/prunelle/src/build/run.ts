@@ -6,7 +6,8 @@
 import type { ComplianceConfig } from '../compiler/compliance'
 import type { AppRuntimeContext } from '../plugins/context'
 import type { PrunellePlugin } from '../plugins/index'
-import type { BudgetConfig } from '../plugins/types'
+import type { BudgetConfig, PrunelleConfig } from '../plugins/types'
+import type { CompileSourceContext } from './compile'
 import type { BuildCache } from './graph'
 import type { ActionsByFile } from './islands'
 import type { BuildManifest } from './manifest'
@@ -23,7 +24,6 @@ import { actionHash } from '../server/action-hash'
 import { recordCachedPluginAssets, refreshCacheWatches, relocateCache, restoreCachedPluginAssets } from './cache-state'
 import { assertSafeOutDir, fileSize, isHiddenPublicPath, isInNodeModules, normalizeAssetPrefix, relPosix, walkAllFiles, walkRoutes } from './files'
 import { ModuleGraph } from './graph'
-import { isInside } from './is-inside'
 import { formatIslandValueWarnings } from './island-promote'
 import { formatIslandSchemaWarnings } from './island-validation-weight'
 import { planIslands } from './islands'
@@ -44,6 +44,8 @@ export interface CompileOptions {
   aot?: boolean | undefined
   /** Strip unused Bun and Node.js runtime APIs from the executable (default: same as `aot`). */
   trim?: boolean | undefined
+  /** Allow runtime `eval()`/`new Function()`/`node:vm` inside AOT binaries (default: false). */
+  allowEval?: boolean | undefined
 }
 
 export interface BuildOptions {
@@ -95,6 +97,7 @@ const STATIC_STAGE_PREFIX = '.static-stage-'
 /** Everything one build run needs, resolved once from the options and `prunelle.config.ts`. */
 interface BuildRun {
   options: BuildOptions
+  fileConfig: PrunelleConfig
   root: string
   plugins: PrunellePlugin[]
   routesDir: string
@@ -168,7 +171,7 @@ export async function build(options: BuildOptions): Promise<BuildManifest> {
   })
 
   const run: BuildRun = {
-    options, root, plugins: resolvePlugins(keepSiteConfigPlugin(options.plugins, fileConfig.plugins)), routesDir, publicDir, finalOutDir, stageDir, outDir, stageSuffix, assetPrefix, site,
+    options, fileConfig, root, plugins: resolvePlugins(keepSiteConfigPlugin(options.plugins, fileConfig.plugins)), routesDir, publicDir, finalOutDir, stageDir, outDir, stageSuffix, assetPrefix, site,
     lang: options.lang ?? fileConfig.lang, publicEnv: fileConfig.publicEnv, budget, defaultPort: fileConfig.port, compliance: fileConfig.compliance,
     consentMaxAge: fileConfig.consent?.maxAge, autoPrerender: options.autoPrerender ?? fileConfig.autoPrerender ?? false, minify: options.minify ?? true, isDev, precompress: options.precompress ?? (options.static === true ? true : !isDev), nodeEnv: effectiveNodeEnv, appCtx, publicFiles,
   }
@@ -407,11 +410,13 @@ async function runBuild(run: BuildRun, bundleModPromise: Promise<typeof import('
   const serverRoot = serverRootFor(root, routesDir, standaloneActionFiles.length > 0, customMatcherFiles.length > 0, hasConfigFile, workers.size > 0)
   const toOutRel = (srcFile: string): string =>
     relPosix(outDir, join(serverDir, relative(serverRoot, srcFile).replace(/\.(tsx|ts)$/, '.js')))
+  const activeConfigSrc = hasConfigFile ? configSrc : undefined
+  const serverEntryModules = bundledModules.map(file => ({ file, key: toOutRel(file), source: relPosix(root, file) }))
   const serverEntry = {
     file: join(serverRoot, SERVER_ENTRY_FILE),
     source: serverEntrySource({
-      modules: bundledModules.map(file => ({ file, key: toOutRel(file), source: relPosix(root, file) })),
-      config: hasConfigFile ? { file: configSrc, source: relPosix(root, configSrc) } : undefined,
+      modules: serverEntryModules,
+      config: activeConfigSrc !== undefined ? { file: activeConfigSrc, source: relPosix(root, activeConfigSrc) } : undefined,
       assembler: 'prunelle/internal/app-entry',
     }),
   }
@@ -499,20 +504,37 @@ async function runBuild(run: BuildRun, bundleModPromise: Promise<typeof import('
   writeManifest()
   // Run advisory warnings and IDE route types while background Brotli Q11 compression finishes on libuv workers.
   emitBuildWarnings(run, graph, allRouteFiles, islands.promotedWarnings)
-  if (!isDev && options.warnings !== false) {
-    for (const warning of formatIslandValueWarnings(islands.valueUses, root, graph, f => graph.source(f), run.compliance))
-      console.warn(warning)
-    for (const warning of formatIslandSchemaWarnings(graph, islands, f => graph.source(f), run.compliance, { metafile: client.metafile, clientDir, assetPrefix, islandChunks: client.islandChunks }))
-      console.warn(warning)
-  }
+  if (!isDev && options.warnings !== false)
+    emitIslandWarnings(run, graph, islands, client, clientDir, assetPrefix)
   if (existsSync(join(root, 'tsconfig.json')))
     (await import('./route-types')).writeRouteTypes(root, routesDir, pageFiles, serverEntries)
   const analyzeOrigins = wantsAnalyze
     ? (await import('./report')).islandOrigins(islands, client.islandChunks, graph, root)
     : undefined
 
-  await landBuild(run, { manifest, writeManifest, host, env, pluginBunPlugins, assets, builtClientAssets, consolidatedCssAssets: consolidated.emitted, hasNotFoundFile, metafile: client.metafile, analyzeOrigins, outPublicDir, pendingPrecompress: client.precompressPromise })
+  const compileSource = compileSourceFor(run, env, activeConfigSrc, serverRoot, client.islandChunks, serverEntryModules, workers)
+
+  await landBuild(run, { manifest, writeManifest, host, env, pluginBunPlugins, assets, builtClientAssets, consolidatedCssAssets: consolidated.emitted, hasNotFoundFile, metafile: client.metafile, analyzeOrigins, outPublicDir, pendingPrecompress: client.precompressPromise, compileSource })
   return manifest
+}
+
+function emitIslandWarnings(
+  run: BuildRun,
+  graph: ModuleGraph,
+  islands: ReturnType<typeof planIslands>,
+  client: { metafile: Bun.BuildOutput['metafile'], islandChunks: Map<string, string> },
+  clientDir: string,
+  assetPrefix: string,
+): void {
+  const { root, compliance } = run
+  for (const warning of formatIslandValueWarnings(islands.valueUses, root, graph, f => graph.source(f), compliance))
+    console.warn(warning)
+  for (const warning of formatIslandSchemaWarnings(graph, islands, f => graph.source(f), compliance, { metafile: client.metafile, clientDir, assetPrefix, islandChunks: client.islandChunks }))
+    console.warn(warning)
+}
+
+function compileSourceFor(run: BuildRun, env: CompileSourceContext['env'], configSrc: string | undefined, serverRoot: string, islandChunks: Map<string, string>, bundledModules: CompileSourceContext['bundledModules'], workers: ReturnType<typeof findServerWorkers>['workers']): CompileSourceContext | undefined {
+  return run.options.compile ? { env, fileConfig: run.fileConfig, configSrc, serverRoot, islandChunks, bundledModules, workerFiles: serverWorkerFiles(workers) } : undefined
 }
 
 interface BuiltOutput {
@@ -529,6 +551,7 @@ interface BuiltOutput {
   analyzeOrigins: Map<string, IslandOrigin> | undefined
   outPublicDir: string
   pendingPrecompress?: Promise<void> | undefined
+  compileSource?: CompileSourceContext | undefined
 }
 
 async function resolveBudget(maxJs: number | undefined, budget: BudgetConfig | undefined): Promise<BuildRun['budget']> {
@@ -633,7 +656,7 @@ async function landBuild(run: BuildRun, built: BuiltOutput): Promise<void> {
   }
 
   if (options.compile) {
-    const { compileExecutable } = await import('./compile')
+    const { compileExecutable, compileOutfile } = await import('./compile')
     const compileOpts = typeof options.compile === 'object' ? options.compile : undefined
     await compileExecutable({
       root,
@@ -646,6 +669,8 @@ async function landBuild(run: BuildRun, built: BuiltOutput): Promise<void> {
       outfile: compileOutfile(options.compile, root, outDir, run.finalOutDir),
       aot: compileOpts?.aot,
       trim: compileOpts?.trim,
+      allowEval: compileOpts?.allowEval,
+      source: built.compileSource,
       resolvePrunelleSpecifier,
       bunPlugins: built.pluginBunPlugins(env, 'compile'),
     })
@@ -655,13 +680,4 @@ async function landBuild(run: BuildRun, built: BuiltOutput): Promise<void> {
     swapStage(outDir, run.finalOutDir, run.stageSuffix)
     relocateCache(options.cache, outDir, run.finalOutDir)
   }
-}
-
-/** Where `--compile` writes the binary: a path inside the output folder goes into the stage, so the swap keeps it. */
-function compileOutfile(compile: string | true | CompileOptions, root: string, stageDir: string, finalOutDir: string): string {
-  const target = typeof compile === 'object' ? compile.outfile : compile
-  if (target === true || target === undefined)
-    return join(stageDir, 'server-bin')
-  const outfile = resolve(root, target)
-  return isInside(finalOutDir, outfile) ? join(stageDir, relative(finalOutDir, outfile)) : outfile
 }

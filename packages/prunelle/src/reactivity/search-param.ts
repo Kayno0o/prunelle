@@ -4,7 +4,10 @@ import type { Signal } from './index'
 import { getOwner, onCleanup, signal } from './index'
 import { inServerRender } from './server-seed'
 
+import { getStandaloneRequest } from './request-bridge'
+
 declare const PRUNELLE_BROWSER: boolean | undefined
+declare const PRUNELLE_STANDALONE: boolean | undefined
 
 export type SearchParamValue = string | number | boolean | null | undefined
 
@@ -27,10 +30,14 @@ interface SsrUrlBridge {
 }
 
 function activeServerUrl(): URL | undefined {
+  if (typeof PRUNELLE_STANDALONE !== 'undefined' && PRUNELLE_STANDALONE)
+    return getStandaloneRequest()?.ctx.url
   return (globalThis as { __pruRequestScope?: { getStore(): SsrUrlBridge | undefined } }).__pruRequestScope?.getStore()?.ctx.url
 }
 
 function activeServerScope(): SsrUrlBridge | undefined {
+  if (typeof PRUNELLE_STANDALONE !== 'undefined' && PRUNELLE_STANDALONE)
+    return getStandaloneRequest()
   return (globalThis as { __pruRequestScope?: { getStore(): SsrUrlBridge | undefined } }).__pruRequestScope?.getStore()
 }
 

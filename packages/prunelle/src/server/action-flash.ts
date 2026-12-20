@@ -122,40 +122,45 @@ export function buildActionErrorFlash(
   allowed: ReadonlySet<string>,
 ): string {
   const trimmedError = error.length > 256 ? error.slice(0, 256) : error
-  const base: ActionErrorFlash = {
-    action: actionUrl,
-    error: trimmedError,
-  }
+  let safeErrors: Record<string, string> | undefined
   if (fieldErrors !== undefined) {
-    const safeErrors: Record<string, string> = Object.create(null)
-    base.fieldErrors = safeErrors
+    const errorEntries: [string, string][] = []
     for (const [k, msg] of Object.entries(fieldErrors)) {
       const trimmed = msg.length > 256 ? msg.slice(0, 256) : msg
-      safeErrors[k] = trimmed
-      if (encodedFlashSize(base) > MAX_FLASH_COOKIE_BYTES) {
-        delete safeErrors[k]
+      errorEntries.push([k, trimmed])
+      const candidateErrors = Object.fromEntries(errorEntries)
+      if (encodedFlashSize({ action: actionUrl, error: trimmedError, fieldErrors: candidateErrors }) > MAX_FLASH_COOKIE_BYTES) {
+        errorEntries.pop()
         break
       }
+      safeErrors = candidateErrors
     }
+    safeErrors ??= {}
   }
 
-  const values: Record<string, string> = Object.create(null)
+  const base: ActionErrorFlash = safeErrors !== undefined
+    ? { action: actionUrl, error: trimmedError, fieldErrors: safeErrors }
+    : { action: actionUrl, error: trimmedError }
+
+  let values: Record<string, string> | undefined
   if (rawBody !== null && typeof rawBody === 'object') {
+    const valueEntries: [string, string][] = []
     for (const [k, v] of Object.entries(rawBody as Record<string, unknown>)) {
       if (typeof v !== 'string' || v.length > MAX_FLASH_FIELD_CHARS || !allowed.has(k))
         continue
-      values[k] = v
-      const candidate: ActionErrorFlash = { ...base, values }
+      valueEntries.push([k, v])
+      const candidateValues = Object.fromEntries(valueEntries)
+      const candidate: ActionErrorFlash = { ...base, values: candidateValues }
       if (encodedFlashSize(candidate) > MAX_FLASH_COOKIE_BYTES) {
-        delete values[k]
+        valueEntries.pop()
         break
       }
+      values = candidateValues
     }
   }
 
-  const finalFlash: ActionErrorFlash = {
-    ...base,
-    ...(Object.keys(values).length > 0 ? { values } : {}),
-  }
+  const finalFlash: ActionErrorFlash = values !== undefined
+    ? { ...base, values }
+    : base
   return signPayload(FLASH_PURPOSE, JSON.stringify(finalFlash))
 }

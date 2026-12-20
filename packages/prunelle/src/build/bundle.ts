@@ -1,20 +1,18 @@
 // The two Bun.build passes: the client (runtime + island chunks + standalone CSS) and the server (routes compiled for SSR).
 
-import type { BunPlugin, PluginBuilder } from 'bun'
-import type { IslandBinding } from '../compiler/index'
+import type { BunPlugin } from 'bun'
 import type { BuildPluginTarget, PrunellePlugin } from '../plugins/index'
 import type { Asides } from './asides'
 import type { ClientTransforms } from './client-plugin'
 import type { BuildCache, ModuleGraph } from './graph'
 import type { ActionsByFile, IslandPlan } from './islands'
 import type { ServerWorkers } from './server-workers'
-import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { pluginSetsLang } from '../compiler/compliance'
-import { compileSsr } from '../compiler/ssr'
-import { clientPlugin, PRUNELLE_SPECIFIER_FILTER, localIslandExports, TS_FILTER } from './client-plugin'
+import { clientPlugin, localIslandExports } from './client-plugin'
 import { buildAsides } from './asides'
-import { isInNodeModules, isTsFile, relPosix, runBunBuild } from './files'
+import { isInNodeModules, relPosix, runBunBuild } from './files'
 import { isInside } from './is-inside'
 import { stampFiles, stampsMatch } from './graph'
 import { clientRuntimeFeatures, entryStaticImports, hydrateStrategies, islandLoaderFeatures, writeClientEntries } from './client-entries'
@@ -23,17 +21,17 @@ export { runParallelIslandBuild }
 import { recordMetafileOutputs, scanEnvLeaks, standaloneCssFiles } from './client-outputs'
 
 export { standaloneCssFiles }
-import { clientLeakError, islandKey } from './islands'
+import { clientLeakError } from './islands'
 import { pluginHookError } from './plugin-host'
 import { runParallelIslandBuild } from './parallel-island-build'
 import { precompressFiles } from './precompress'
 import { graphUsesRegion } from './reach'
 import { PUBLIC_ENV_FILE, publicEnvDefines, publicEnvModule, writePublicEnvFile } from './public-env'
-import { PRUNELLE_SRC_ROOT, resolvePrunelleSpecifier, resolvesFromRoot } from './resolve'
-import { nameModuleState } from './seed-ids'
-import { rewriteWorkerUrls, serverWorkerFiles } from './server-workers'
+import { createServerBundlePlugin } from './server-plugin'
+
+export { createServerBundlePlugin }
+import { serverWorkerFiles } from './server-workers'
 import { mergingSupports } from './supports'
-import { createTsxReach } from './tsx-reach'
 
 export interface BundleEnv {
   root: string
@@ -116,8 +114,6 @@ function reuseDirFiles(srcDir: string, dstDir: string, relFiles?: readonly strin
   return count > 0
 }
 
-const PRUNELLE_SCOPE_RE = /^@prunellejs\//
-
 export function pluginBunPlugins(env: Pick<BundleEnv, 'plugins' | 'root' | 'assetPrefix' | 'minify' | 'lang'>, target: BuildPluginTarget): BunPlugin[] {
   const { root, assetPrefix, minify, lang } = env
   const multiLocale = pluginSetsLang(env.plugins)
@@ -128,7 +124,7 @@ export function pluginBunPlugins(env: Pick<BundleEnv, 'plugins' | 'root' | 'asse
 }
 
 /** Plugin `transform` hooks, applied in order to every module the bundles load. The first throw is kept in `failure`, since Bun turns it into a log line. */
-function pluginTransforms(plugins: PrunellePlugin[]): ClientTransforms {
+export function pluginTransforms(plugins: PrunellePlugin[]): ClientTransforms {
   const list = plugins.filter(p => typeof p.transform === 'function')
   const transforms: ClientTransforms = {
     active: list.length > 0,
@@ -444,16 +440,6 @@ function rememberClientBuild(
   }
 }
 
-// A path under node_modules that a link leads to app sources, such as a workspace package.
-function isLinkedSource(resolved: string): boolean {
-  try {
-    return !isInNodeModules(realpathSync(resolved))
-  }
-  catch {
-    return false
-  }
-}
-
 function hasInstalledPrunellePkg(outDir: string): boolean {
   if (outDir.includes(`${sep}.prunelle-cache${sep}`))
     return false
@@ -466,60 +452,9 @@ function hasInstalledPrunellePkg(outDir: string): boolean {
   }
 }
 
-// Where the server build takes each import from: `prunelle` stays external (bare specifier for portable app builds, or PRUNELLE_SRC_ROOT for cache/external/test dirs), packages that render components are bundled for the SSR compiler, and the rest stay external.
-function resolveServerImports(b: PluginBuilder, isDev: boolean, root: string, outDir: string, reachesTsx: (file: string) => boolean, externalOutDir: boolean): void {
-  const hasPrunellePkg = !isDev && !externalOutDir && hasInstalledPrunellePkg(outDir)
-  b.onResolve({ filter: PRUNELLE_SPECIFIER_FILTER }, (args) => {
-    const resolved = resolvePrunelleSpecifier(args.path)
-    if (resolved === undefined)
-      return undefined
-    return hasPrunellePkg ? { path: args.path, external: true } : { path: resolved, external: true }
-  })
-  b.onResolve({ filter: new RegExp(`^${RegExp.escape(`${PRUNELLE_SRC_ROOT}/`)}`) }, args => ({ path: args.path, external: true }))
-  b.onResolve({ filter: PRUNELLE_SCOPE_RE }, (args) => {
-    try {
-      return { path: Bun.resolveSync(args.path, args.resolveDir || root) }
-    }
-    catch {
-      return undefined
-    }
-  })
-  b.onLoad({ filter: /.*/, namespace: 'prunelle-server-css' }, () => ({ contents: '', loader: 'js' }))
-  b.onResolve({ filter: /^[^./]/ }, (args) => {
-    if (args.path === 'bun' || args.path.startsWith('bun:') || args.path.startsWith('node:') || args.path.startsWith('~icons/') || args.path.startsWith('virtual:') || isAbsolute(args.path))
-      return undefined
-    let resolved: string | undefined
-    try {
-      resolved = Bun.resolveSync(args.path, args.resolveDir || root)
-    }
-    catch {
-      try {
-        resolved = Bun.resolveSync(args.path, root)
-      }
-      catch {
-        return undefined
-      }
-    }
-    if (resolved.endsWith('.css'))
-      return resolved.endsWith('.module.css') ? { path: resolved } : { path: resolved, namespace: 'prunelle-server-css' }
-    if (resolved.endsWith('.tsx') || reachesTsx(resolved))
-      return { path: resolved }
-    if (isTsFile(resolved)) {
-      if (!isInNodeModules(resolved))
-        return { path: resolved }
-      if (isDev && isLinkedSource(resolved))
-        return { path: resolved }
-    }
-    if (externalOutDir)
-      return { path: resolved, external: true }
-    // The output resolves a bare import from the app: a dependency only the importing package can see (an isolated install keeps it under that package) is bundled, so a moved dist still runs (#567).
-    return resolvesFromRoot(args.path, resolved, root) ? undefined : { path: resolved }
-  })
-}
-
 /** `entry` is the generated `_entry.js`, an in-memory file bundled beside `entries` so it shares their chunks. */
 export async function buildServer(env: BundleEnv, entries: string[], serverRoot: string, islandChunks: Map<string, string>, entry: { file: string, source: string }): Promise<string[]> {
-  const { root, outDir, serverDir, graph, cache, islands } = env
+  const { root, outDir, serverDir, cache, islands } = env
   const splitServer = env.splitServer ?? env.isDev
   const transforms = pluginTransforms(env.plugins)
   const externalOutDir = !isInside(root, outDir, { orSame: true })
@@ -558,69 +493,16 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
     return []
   }
 
-  const reachesTsx = createTsxReach(graph)
-
-  const serverLoadFilter = islands.seedsModuleState || transforms.active || workers.size > 0 ? TS_FILTER : /\.tsx$/
-  const serverPlugin: BunPlugin = {
-    name: 'prunelle-server',
-    setup(b) {
-      resolveServerImports(b, env.isDev, root, outDir, reachesTsx, externalOutDir)
-      const loadModule = (args: { path: string }): { contents: string, loader: 'ts' | 'tsx' } | undefined => {
-        if (!args.path.endsWith('.tsx')) {
-          if (isInNodeModules(args.path) || isInside(args.path, PRUNELLE_SRC_ROOT))
-            return undefined
-          const raw = graph.source(args.path)
-          const named = islands.seedsModuleState ? nameModuleState(raw, args.path, relPosix(root, args.path), 'server') : raw
-          const transformed = transforms.active ? transforms.apply(named, args.path, 'server') : named
-          return transformed !== raw ? { contents: transformed, loader: 'ts' } : undefined
-        }
-        const analysis = graph.analyses.get(args.path)
-        const rawBindings = islands.pageBindings.get(args.path)
-        const isInteractive = analysis?.isInteractive === true
-        // Island code of another module may render any component of a module it imports; in its own module, only the code an island reaches.
-        const emitMarkers = islands.reach.has(args.path) || (isInteractive && analysis.browserSpans)
-        const extTypes = graph.externalTypesFor(args.path)
-        let islandMap: Map<string, IslandBinding> | undefined
-        let key = `${env.isDev ? 'd:' : ''}${islands.seedsModuleState ? 'n' : ''}${isInteractive ? '1' : '0'}:${emitMarkers === true ? '1' : emitMarkers === false ? '0' : 's'}|t=${transforms.key}${extTypes.key}`
-        if (rawBindings !== undefined) {
-          islandMap = new Map()
-          for (const [localName, target] of rawBindings) {
-            const chunk = islandChunks.get(islandKey(target))
-            if (chunk !== undefined) {
-              islandMap.set(localName, { id: target.id, chunk, defaultHydrate: target.defaultHydrate })
-              key += `|${localName}=${chunk}:${target.defaultHydrate ?? ''}`
-            }
-          }
-        }
-        const stamp = graph.stamp(args.path)
-        const cachedSsr = stamp !== undefined ? cache?.ssrCompiled.get(args.path) : undefined
-        if (cachedSsr !== undefined && cachedSsr.mtimeMs === stamp!.mtimeMs && cachedSsr.size === stamp!.size && cachedSsr.key === key)
-          return { contents: cachedSsr.code, loader: 'tsx' }
-        const compiled = compileSsr(args.path, graph.source(args.path), {
-          analysis,
-          externalTypes: extTypes.types,
-          islands: islandMap,
-          isIsland: isInteractive,
-          emitMarkers,
-          devSourceRoot: env.isDev ? root : undefined,
-        } as Parameters<typeof compileSsr>[2])
-        const code = transforms.apply(islands.seedsModuleState ? nameModuleState(compiled.code, args.path, relPosix(root, args.path), 'server') : compiled.code, args.path, 'server')
-        if (cache !== undefined && stamp !== undefined)
-          cache.ssrCompiled.set(args.path, { mtimeMs: stamp.mtimeMs, size: stamp.size, key, code })
-        return { contents: code, loader: 'tsx' }
-      }
-      b.onLoad({ filter: serverLoadFilter }, (args) => {
-        const loaded = loadModule(args)
-        const urls = workers.get(args.path)
-        if (urls === undefined)
-          return loaded
-        return {
-          contents: rewriteWorkerUrls(loaded?.contents ?? graph.source(args.path), urls, serverRoot, splitServer && env.compile !== true, workerFiles.includes(args.path) ? args.path : undefined, args.path),
-          loader: loaded?.loader ?? (args.path.endsWith('.tsx') ? 'tsx' : 'ts'),
-        }
-      })
-    },
-  }
+  const serverPlugin = createServerBundlePlugin({
+    env,
+    serverRoot,
+    islandChunks,
+    transforms,
+    splitServer,
+    externalOutDir,
+    hasPrunellePkg: !env.isDev && !externalOutDir && hasInstalledPrunellePkg(outDir),
+    workerFiles,
+  })
 
   const serverResult = await runBunBuild('server', env.root, () => {
     if (transforms.failure !== undefined)

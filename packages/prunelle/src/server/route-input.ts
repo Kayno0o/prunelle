@@ -20,14 +20,14 @@ export function isStandardSchema(value: unknown): value is StandardSchemaV1 {
 
 // A key repeated in the query becomes an array, the way a form's repeated field does.
 function queryObject(url: URL, skipTracking = false): Record<string, string | string[]> {
-  const out: Record<string, string | string[]> = {}
+  const entries: [string, string | string[]][] = []
   for (const key of new Set(url.searchParams.keys())) {
     if (skipTracking && isTrackingParam(key))
       continue
     const values = url.searchParams.getAll(key)
-    Object.defineProperty(out, key, { value: values.length === 1 ? values[0]! : values, enumerable: true, writable: true, configurable: true })
+    entries.push([key, values.length === 1 ? values[0]! : values])
   }
-  return out
+  return Object.fromEntries(entries)
 }
 
 const invalid = (error: string): Response => Response.json({ ok: false, status: 400, error }, { status: 400 })
@@ -47,7 +47,7 @@ export function withQuerySchema(mod: LoadedPageModule, file: string): LoadedPage
       const checked = await validateSchema(query, queryObject(ctx.url, true))
       if (!checked.ok)
         return ctx.deny(400, 'Validation failed', checked.fieldErrors)
-      Object.defineProperty(ctx, 'query', { value: checked.value, enumerable: true, configurable: true })
+      ;(ctx as RequestContext & { query?: unknown }).query = checked.value
       return load(ctx)
     },
   }

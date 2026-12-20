@@ -70,15 +70,24 @@ export interface ServerContextBridge {
 }
 
 declare const PRUNELLE_BROWSER: boolean | undefined
+declare const PRUNELLE_STANDALONE: boolean | undefined
+
+let standaloneBridge: ServerContextBridge | undefined
 
 function getServerBridge(): ServerContextBridge | undefined {
   if (typeof PRUNELLE_BROWSER !== 'undefined' && PRUNELLE_BROWSER)
     return undefined
+  if (typeof PRUNELLE_STANDALONE !== 'undefined' && PRUNELLE_STANDALONE)
+    return standaloneBridge
   return (globalThis as { __pruServerContextBridge?: ServerContextBridge }).__pruServerContextBridge
 }
 
 /** Internal: registered by prunelle's SSR runtime on the server so `Head`, `Suspense`, `useContext`, and `useId` stay request-scoped without pulling `node:async_hooks` into client bundles. */
 export function registerServerContextBridge(bridge: ServerContextBridge): void {
+  if (typeof PRUNELLE_STANDALONE !== 'undefined' && PRUNELLE_STANDALONE) {
+    standaloneBridge = bridge
+    return
+  }
   ;(globalThis as { __pruServerContextBridge?: ServerContextBridge }).__pruServerContextBridge = bridge
 }
 

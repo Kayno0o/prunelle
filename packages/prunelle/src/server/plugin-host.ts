@@ -23,7 +23,10 @@ import { appSurface } from './surface'
 import { assertRateLimit, createServerRateLimitStore, hitFor, tooManyRequests } from './rate-limit'
 import { assertMaxBodySize, assertResponseSchema, assertStandardSchemaOption, normalizeSecurity } from './route-contract'
 import { validateRouteInput } from './route-input'
-import { openSharedStore, SHARED_STORE } from './shared-store'
+import { openSharedStore } from './shared-store'
+import { SHARED_STORE } from './shared-store-key'
+
+declare const PRUNELLE_SERVER_SHARED_STORE: boolean | undefined
 import type { RequestPath } from './request-path'
 import type { RouteMatch } from './router'
 import { shadowedPages, shadowMessage } from './plugin-route-shadow'
@@ -322,7 +325,9 @@ function createRouteTables(
 
 export async function createServerPluginHost(options: ServerPluginHostOptions) {
   const { plugins, config, manifest, appCtx, trustedOrigins, trustProxy } = options
-  const shared = config.store === undefined ? undefined : openSharedStore(config.store, options.root)
+  const shared = (typeof PRUNELLE_SERVER_SHARED_STORE === 'undefined' || PRUNELLE_SERVER_SHARED_STORE) && config.store !== undefined
+    ? openSharedStore(config.store, options.root)
+    : undefined
   if (shared !== undefined)
     appCtx.provide(SHARED_STORE, shared)
   // The counters of every limited route and action of this server, dropped with it.

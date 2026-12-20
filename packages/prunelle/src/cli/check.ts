@@ -38,7 +38,7 @@ import { unknownCacheTagWarnings } from './check-cache'
 import { experimentalPlugins } from './check-tiers'
 import { csrfOffWarnings, externalRedirectWarnings, htmlSinkWarnings, proxyWithoutSiteWarnings, publicDotfileWarnings, securityConfigWarnings } from './check-security'
 import type { TypecheckRun } from './typecheck'
-import { formatTypecheckError, runTypecheck, typeErrors } from './typecheck'
+import { formatTypecheckError, runAotCheck, runTypecheck, typeErrors } from './typecheck'
 
 export type { TypecheckRun }
 
@@ -359,6 +359,21 @@ async function typecheckInto(root: string, skip: boolean, errors: string[]): Pro
   return run
 }
 
+async function aotCheckInto(root: string, routeFiles: readonly string[], current: TypecheckRun, errors: string[], warnings: string[]): Promise<TypecheckRun> {
+  const configPath = join(root, 'prunelle.config.ts')
+  const aotEntries = [...routeFiles, ...(existsSync(configPath) ? [configPath] : [])]
+  const aotRes = await runAotCheck(root, aotEntries)
+  const seenErrors = new Set(errors)
+  for (const err of aotRes.errors) {
+    if (!seenErrors.has(err)) {
+      seenErrors.add(err)
+      errors.push(err)
+    }
+  }
+  warnings.push(...aotRes.warnings)
+  return aotRes.run.ran ? aotRes.run : current
+}
+
 function collectSecurityWarnings(input: {
   root: string
   publicDir: string
@@ -387,7 +402,7 @@ function collectSecurityWarnings(input: {
   ]
 }
 
-export async function checkProject(rootDir: string, options: { skipTypecheck?: boolean } = {}): Promise<CheckResult> {
+export async function checkProject(rootDir: string, options: { skipTypecheck?: boolean, aot?: boolean } = {}): Promise<CheckResult> {
   const root = resolve(rootDir)
   const errors: string[] = []
 
@@ -559,7 +574,9 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
   // 3f. Plugin check(ctx) hooks
   await runPluginChecks(plugins, { root, routesDir, publicDir, outDir, assetPrefix, site, consentCategories, store: loadedConfig.store, ignore: compliance?.ignore ?? [], routes: pageFiles.map(file => ({ path: fileToRoutePath(routesDir, file), file, layouts: pageLayoutFiles(routesDir, file, graph.analyses.get(file)) })), analyses, sources }, errors, warnings)
 
-  const typecheck = await typecheckInto(root, options.skipTypecheck === true, errors)
+  let typecheck = await typecheckInto(root, options.skipTypecheck === true, errors)
+  if (options.aot === true)
+    typecheck = await aotCheckInto(root, routeFiles, typecheck, errors, warnings)
 
   return { ok: errors.length === 0, checkedFiles: files.length, errors, warnings, experimental: experimentalPlugins(plugins), typecheck }
 }

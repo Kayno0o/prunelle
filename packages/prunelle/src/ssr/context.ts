@@ -105,18 +105,29 @@ interface RenderFastState {
   scopeDepth: number
   pendingSuspense: number
 }
+declare const PRUNELLE_STANDALONE: boolean | undefined
+declare const PRUNELLE_SERVER_COOKIE_TABLE: boolean | undefined
+declare const PRUNELLE_SERVER_CONSENT: boolean | undefined
+
 const renderGlobals = globalThis as {
   __pruRenderStorage?: AsyncLocalStorage<RenderContext>
   __pruScopeStorage?: AsyncLocalStorage<RenderScope>
   __pruRenderFastState?: RenderFastState
 }
-const renderStorage: AsyncLocalStorage<RenderContext> = (renderGlobals.__pruRenderStorage ??= new AsyncLocalStorage<RenderContext>())
-const scopeStorage: AsyncLocalStorage<RenderScope> = (renderGlobals.__pruScopeStorage ??= new AsyncLocalStorage<RenderScope>())
-const renderFast: RenderFastState = (renderGlobals.__pruRenderFastState ??= { syncCtx: undefined, alsDepth: 0, scopeDepth: 0, pendingSuspense: 0 })
+const renderStorage: AsyncLocalStorage<RenderContext> = typeof PRUNELLE_STANDALONE !== 'undefined' && PRUNELLE_STANDALONE
+  ? new AsyncLocalStorage<RenderContext>()
+  : (renderGlobals.__pruRenderStorage ??= new AsyncLocalStorage<RenderContext>())
+const scopeStorage: AsyncLocalStorage<RenderScope> = typeof PRUNELLE_STANDALONE !== 'undefined' && PRUNELLE_STANDALONE
+  ? new AsyncLocalStorage<RenderScope>()
+  : (renderGlobals.__pruScopeStorage ??= new AsyncLocalStorage<RenderScope>())
+const renderFast: RenderFastState = typeof PRUNELLE_STANDALONE !== 'undefined' && PRUNELLE_STANDALONE
+  ? { syncCtx: undefined, alsDepth: 0, scopeDepth: 0, pendingSuspense: 0 }
+  : (renderGlobals.__pruRenderFastState ??= { syncCtx: undefined, alsDepth: 0, scopeDepth: 0, pendingSuspense: 0 })
 let fallbackFormAction: { url: string, action: unknown } | undefined
 let fallbackFormFields: ReadonlyMap<string, FieldConstraint> | undefined
 
-;(globalThis as { __pruAct?: (url: string, action: unknown) => void }).__pruAct = (url, action) => {
+/** Records the action URL read by `useAction()` during SSR so `<form action={form.action}>` gets its hidden CSRF field. */
+export function registerFormAction(url: string, action: unknown): void {
   if (url === '')
     return
   const ctx = currentRenderContext()
@@ -124,6 +135,10 @@ let fallbackFormFields: ReadonlyMap<string, FieldConstraint> | undefined
     (ctx.formActions ??= new Map()).set(url, action)
   else
     fallbackFormAction = { url, action }
+}
+
+if (typeof PRUNELLE_STANDALONE === 'undefined' || !PRUNELLE_STANDALONE) {
+  ;(globalThis as { __pruAct?: (url: string, action: unknown) => void }).__pruAct = registerFormAction
 }
 
 function currentScope(ctx: RenderContext): RenderScope | undefined {
@@ -545,14 +560,20 @@ function requestLocale(): string | undefined {
 }
 
 export function ConsentBanner(props: ConsentBannerProps): Html {
+  if (typeof PRUNELLE_SERVER_CONSENT !== 'undefined' && !PRUNELLE_SERVER_CONSENT)
+    return raw('')
   return raw(renderConsentBanner(currentRenderContext()?.consent, props, requestLocale()))
 }
 
 export function ConsentPreferences(props: ConsentTexts): Html {
+  if (typeof PRUNELLE_SERVER_CONSENT !== 'undefined' && !PRUNELLE_SERVER_CONSENT)
+    return raw('')
   return raw(renderConsentPreferences(currentRenderContext()?.consent, props, requestLocale()))
 }
 
 export function CookieTable(props: CookieTableProps): Html {
+  if (typeof PRUNELLE_SERVER_COOKIE_TABLE !== 'undefined' && !PRUNELLE_SERVER_COOKIE_TABLE)
+    return raw('')
   return raw(renderCookieTable(getAppContext()?.inject(COOKIE_INVENTORY), props, requestLocale()))
 }
 

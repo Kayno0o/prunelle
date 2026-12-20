@@ -186,23 +186,30 @@ export class FormFieldConflict extends Error {
   }
 }
 
-function appendFormValue(target: Record<string, unknown>, key: string, value: FormDataEntryValue, forceArray: boolean, rawKey: string): void {
-  if (!Object.hasOwn(target, key)) {
-    setField(target, key, forceArray ? [value] : value)
+function appendFormValue(target: Map<string, unknown>, key: string, value: FormDataEntryValue, forceArray: boolean, rawKey: string): void {
+  if (!target.has(key)) {
+    target.set(key, forceArray ? [value] : value)
     return
   }
-  const prev = target[key]
-  if (isPlainRecord(prev))
+  const prev = target.get(key)
+  if (prev instanceof Map)
     throw new FormFieldConflict(rawKey)
   if (Array.isArray(prev))
     prev.push(value)
   else
-    setField(target, key, [prev, value])
+    target.set(key, [prev, value])
+}
+
+function mapToRecord(map: Map<string, unknown>): Record<string, unknown> {
+  const entries: [string, unknown][] = []
+  for (const [k, v] of map)
+    entries.push([k, v instanceof Map ? mapToRecord(v) : v])
+  return Object.fromEntries(entries)
 }
 
 /** Parses `FormData` into a plain record, mapping trailing `[]` names to arrays and dotted names (`a.b`, `a.b.c`) to nested objects safely; throws `FormFieldConflict` when a name both holds a value and nests others. */
 export function parseFormData(formData: FormData): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
+  const out = new Map<string, unknown>()
   for (const [rawKey, val] of formData.entries()) {
     const forceArray = rawKey.length > 2 && rawKey.endsWith('[]')
     const key = forceArray ? rawKey.slice(0, -2) : rawKey
@@ -218,21 +225,22 @@ export function parseFormData(formData: FormData): Record<string, unknown> {
       continue
     }
     let cur = out
-    for (const seg of parts.slice(0, -1)) {
-      if (!Object.hasOwn(cur, seg)) {
-        const next: Record<string, unknown> = {}
-        setField(cur, seg, next)
+    for (let i = 0; i < parts.length - 1; i++) {
+      const seg = parts[i]!
+      if (!cur.has(seg)) {
+        const next = new Map<string, unknown>()
+        cur.set(seg, next)
         cur = next
         continue
       }
-      const held = cur[seg]
-      if (!isPlainRecord(held))
+      const held = cur.get(seg)
+      if (!(held instanceof Map))
         throw new FormFieldConflict(rawKey)
       cur = held
     }
     appendFormValue(cur, parts[parts.length - 1]!, val, forceArray, rawKey)
   }
-  return out
+  return mapToRecord(out)
 }
 
 async function parseActionBody(boundedReq: Request): Promise<unknown> {
@@ -293,26 +301,34 @@ function getAtPath(obj: Record<string, unknown>, path: readonly string[]): { has
   return { has: true, value: cur[leaf] }
 }
 
-function setAtPath(obj: Record<string, unknown>, path: readonly string[], value: unknown, remove = false): boolean {
-  let cur = obj
-  for (let i = 0; i < path.length - 1; i++) {
-    const seg = path[i]!
-    if (!Object.hasOwn(cur, seg) || !isPlainRecord(cur[seg]))
-      return false
-    const cloned = { ...cur[seg] }
-    setField(cur, seg, cloned)
-    cur = cloned
+function withPathUpdate(obj: Record<string, unknown>, path: readonly string[], depth: number, value: unknown, remove: boolean): Record<string, unknown> | undefined {
+  const seg = path[depth]!
+  if (depth === path.length - 1) {
+    const entries: [string, unknown][] = []
+    let replaced = false
+    for (const [k, v] of Object.entries(obj)) {
+      if (k === seg) {
+        replaced = true
+        if (!remove)
+          entries.push([k, value])
+      }
+      else {
+        entries.push([k, v])
+      }
+    }
+    if (!replaced && !remove)
+      entries.push([seg, value])
+    return Object.fromEntries(entries)
   }
-  const leaf = path[path.length - 1]!
-  if (remove)
-    delete cur[leaf]
-  else
-    setField(cur, leaf, value)
-  return true
-}
-
-function setField(target: Record<string, unknown>, key: string, value: unknown): void {
-  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true })
+  if (!Object.hasOwn(obj, seg) || !isPlainRecord(obj[seg]))
+    return undefined
+  const updatedChild = withPathUpdate(obj[seg], path, depth + 1, value, remove)
+  if (updatedChild === undefined)
+    return undefined
+  const entries: [string, unknown][] = []
+  for (const [k, v] of Object.entries(obj))
+    entries.push([k, k === seg ? updatedChild : v])
+  return Object.fromEntries(entries)
 }
 
 // Coerces known array fields declared in the schema's JSON Schema before validation so single-checked or unchecked checkbox groups work regardless of custom/localized error messages.
@@ -331,12 +347,10 @@ function coerceFormArraysFromSchema(schema: StandardSchemaV1, body: Record<strin
     if (current.has) {
       if (Array.isArray(current.value))
         continue
-      out ??= { ...body }
-      setAtPath(out, path, [current.value])
+      out = withPathUpdate(out ?? body, path, 0, [current.value], false) ?? out
     }
     else if (constraint.required === true) {
-      out ??= { ...body }
-      setAtPath(out, path, [])
+      out = withPathUpdate(out ?? body, path, 0, [], false) ?? out
     }
   }
   return { body: out ?? body, hasJsonSchema: true }
@@ -365,7 +379,7 @@ function looksLikeFormArrayMismatch(issue: StandardSchemaIssue): boolean {
 
 // A form sends one checked box as a single value and none as nothing, so a field the schema wants as an array fails. Each failing field whose issue looks like a missing/non-array type mismatch is retried as an array, and the array is kept only where it clears that field's issue.
 async function retryWithFormArrays(schema: StandardSchemaV1, body: Record<string, unknown>, failed: ValidationFailure): Promise<ValidationResult<unknown>> {
-  const retried: Record<string, unknown> = { ...body }
+  let retried: Record<string, unknown> = body
   const wrapped = new Map<string, string[]>()
   for (const issue of failed.issues) {
     const path = issuePathSegments(issue)
@@ -377,8 +391,11 @@ async function retryWithFormArrays(schema: StandardSchemaV1, body: Record<string
     const current = getAtPath(retried, path)
     if (Array.isArray(current.value) || !looksLikeFormArrayMismatch(issue))
       continue
-    if (setAtPath(retried, path, current.has ? [current.value] : []))
+    const next = withPathUpdate(retried, path, 0, current.has ? [current.value] : [], false)
+    if (next !== undefined) {
+      retried = next
       wrapped.set(pathKey, path)
+    }
   }
   if (wrapped.size === 0)
     return failed
@@ -393,22 +410,29 @@ async function retryWithFormArrays(schema: StandardSchemaV1, body: Record<string
     if (kept.includes(pathKey))
       continue
     const orig = getAtPath(body, path)
-    setAtPath(retried, path, orig.value, !orig.has)
+    retried = withPathUpdate(retried, path, 0, orig.value, !orig.has) ?? retried
   }
   return kept.length === wrapped.size ? second : validateSchema(schema, retried)
 }
 
-function flattenFlashBody(rawBody: unknown, prefix = '', out: Record<string, unknown> = Object.create(null), depth = 0): unknown {
+function collectFlashEntries(rawBody: unknown, prefix: string, entries: [string, string][], depth: number): void {
   if (!isPlainRecord(rawBody) || depth > MAX_NESTED_DEPTH)
-    return depth === 0 ? rawBody : out
+    return
   for (const [k, v] of Object.entries(rawBody)) {
     const full = prefix === '' ? k : `${prefix}.${k}`
     if (typeof v === 'string')
-      setField(out, full, v)
+      entries.push([full, v])
     else if (isPlainRecord(v))
-      flattenFlashBody(v, full, out, depth + 1)
+      collectFlashEntries(v, full, entries, depth + 1)
   }
-  return out
+}
+
+function flattenFlashBody(rawBody: unknown): unknown {
+  if (!isPlainRecord(rawBody))
+    return rawBody
+  const entries: [string, string][] = []
+  collectFlashEntries(rawBody, '', entries, 0)
+  return Object.fromEntries(entries)
 }
 
 /** Programmatic action invocation with Standard Schema validation (used by `ServerPluginAPI.invokeAction` inside middleware chains). */

@@ -798,7 +798,7 @@
     "BuildOptions": "interface { root: string; routesDir?: string | undefined; outDir?: string | undefined; publicDir?: string | undefined; minify?: boolean | undefined; assetPrefix?: string | undefined; site?: string | undefined; lang?: string | undefined; plugins?: Array<PrunellePlugin> | undefined; cache?: BuildCache | undefined; analyze?: boolean | undefined; analyzeJson?: boolean | undefined; onAnalyze?: ((report: BundleReport) => void) | undefined; maxJs?: number | undefined; static?: boolean | undefined; prerender?: boolean | undefined; autoPrerender?: boolean | undefined; copyPublic?: boolean | undefined; compile?: CompileOptions | boolean | string | undefined; dev?: boolean | undefined; precompress?: boolean | undefined; splitServer?: boolean | undefined; nodeEnv?: string | undefined; warnings?: boolean | undefined }",
     "BundleReport": "interface { routes: Array<RouteBundleMetrics>; totalJsGzip: number; totalCssGzip: number; topModules: Array<{ path: string; bytes: number; }> }",
     "checkJsBudget": "value: (report: BundleReport, maxBytes: number, source?: string) => void",
-    "CompileOptions": "interface { outfile?: string | undefined; aot?: boolean | undefined; trim?: boolean | undefined }",
+    "CompileOptions": "interface { outfile?: string | undefined; aot?: boolean | undefined; trim?: boolean | undefined; allowEval?: boolean | undefined }",
     "computeEcoIndex": "value: (inputs: EcoIndexInputs) => Omit<RouteEcoIndex, \"url\">",
     "countDomElements": "value: (html: string) => number",
     "createBuildCache": "value: () => BuildCache",

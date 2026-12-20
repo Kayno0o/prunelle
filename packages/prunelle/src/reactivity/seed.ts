@@ -4,6 +4,7 @@ import type { Signal } from './index'
 import { batch, nameSeed } from './index'
 
 declare const PRUNELLE_BROWSER: boolean | undefined
+declare const PRUNELLE_STANDALONE: boolean | undefined
 
 type Entry = [id: string, path: string[], value?: unknown, deleted?: 1]
 
@@ -64,6 +65,8 @@ function initialEntriesFor(id: string): [Element, Entry][] | undefined {
 }
 
 function register(id: string, apply: (entry: Entry) => void): void {
+  if (typeof PRUNELLE_STANDALONE !== 'undefined' && PRUNELLE_STANDALONE)
+    return
   ;(globalThis as unknown as Record<symbol, unknown>)[RESEED_KEY] = reseed
   registry.set(id, apply)
   const items = initialEntriesFor(id)

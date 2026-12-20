@@ -86,13 +86,14 @@ function checkCommand(cwd: string): Commands[string] {
     run: async (args) => {
       const { values, positionals: [dir] } = parse(args, 'prunelle check [options] [dir]: reports every mistake prunelle can find in the app: the compile, the config, the routes and the types', {
         'no-typecheck': { type: 'boolean', description: 'skip the TypeScript check' },
+        'aot': { type: 'boolean', description: 'also run Bun 1.5 AOT checks and report in-loop slow-path warnings' },
         'json': { type: 'boolean', description: 'print { ok, checkedFiles, typecheck, errors, warnings, experimental } as JSON, each diagnostic with file, line, col, severity and message, and experimental the experimental plugins the config uses' },
         'strict': { type: 'boolean', description: 'fail on a warning too' },
         'root': ROOT,
       }, { positionals: ['[dir]'], exits: [[0, 'no error found (warnings count only with --strict)'], [1, 'at least one error found, or a warning with --strict'], USAGE_EXIT] })
       const { checkProject, diagnosticData } = await import('./check')
       const t0 = performance.now()
-      const res = await checkProject(rootOf(cwd, values.root, dir), { skipTypecheck: values['no-typecheck'] === true })
+      const res = await checkProject(rootOf(cwd, values.root, dir), { skipTypecheck: values['no-typecheck'] === true, aot: values.aot === true })
       const ms = (performance.now() - t0).toFixed(1)
       const failed = !res.ok || (values.strict === true && res.warnings.length > 0)
       if (values.json === true) {
@@ -165,6 +166,7 @@ function buildCommand(cwd: string): Commands[string] {
         'compile': { type: 'string', optional: { bare: '' }, description: 'also produce one AOT native binary, at [out] when given' },
         'no-aot': { type: 'boolean', description: 'with --compile, emit a JIT bytecode binary instead of AOT machine code' },
         'no-trim': { type: 'boolean', description: 'with --compile, keep unused Bun and Node.js runtime APIs in the binary' },
+        'allow-eval': { type: 'boolean', description: 'with --compile, allow eval()/new Function()/node:vm instead of blocking code generation from strings' },
         'analyze': { type: 'boolean', description: 'list each island with why it is one' },
         'json': { type: 'boolean', description: 'with --analyze, print the bundle report as JSON' },
         'max-js': { type: 'string', description: 'fail a route whose eager JS gzips over this size (40kb, or bytes)' },
@@ -172,13 +174,13 @@ function buildCommand(cwd: string): Commands[string] {
       }, { positionals: ['[dir]'], exits: [[0, 'the build succeeded'], [1, 'the build failed, or a route is over --max-js'], USAGE_EXIT] })
       if (values.json === true && values.analyze !== true)
         return badUsage('--json requires --analyze: pass prunelle build --analyze --json')
-      if ((values['no-aot'] === true || values['no-trim'] === true) && values.compile === undefined)
-        return badUsage('--no-aot and --no-trim require --compile')
+      if ((values['no-aot'] === true || values['no-trim'] === true || values['allow-eval'] === true) && values.compile === undefined)
+        return badUsage('--no-aot, --no-trim and --allow-eval require --compile')
       const maxJs = values['max-js'] === undefined ? undefined : parseSize(values['max-js'])
       const compile = values.compile === undefined
         ? undefined
-        : values['no-aot'] === true || values['no-trim'] === true
-          ? { outfile: values.compile === '' ? undefined : values.compile, aot: values['no-aot'] !== true, trim: values['no-trim'] !== true ? undefined : false }
+        : values['no-aot'] === true || values['no-trim'] === true || values['allow-eval'] === true
+          ? { outfile: values.compile === '' ? undefined : values.compile, aot: values['no-aot'] !== true, trim: values['no-trim'] !== true ? undefined : false, allowEval: values['allow-eval'] === true ? true : undefined }
           : values.compile === '' ? true : values.compile
       const analyzeJson = values.analyze === true && values.json === true
       const { build } = await import('../build/run')

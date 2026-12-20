@@ -23,11 +23,13 @@ import type { FastHandler, FastStaticPageOptions } from './routing'
 import type { TrustProxy } from './security'
 import type { LayoutMeta } from './spa-layouts'
 import type { StreamTracker } from './stream'
-import { runWithAppContext } from '../plugins/index'
+import { runWithAppContext } from '../plugins/context'
 import { createRenderContext, hasRenderedRegions, runWithRenderContext } from '../ssr/context'
 import { raw, renderDocument, ssrChild, ssrIsland } from '../ssr/index'
 import { ACTION_ERROR_COOKIE, getActionError, hydrateActionErrorFlash } from './action'
 import { markFlashedFields } from './field-errors'
+
+declare const PRUNELLE_SERVER_ACTIONS: boolean | undefined
 import { compressedHtmlResponse, compressedHtmlStream, markCompressionHandled, mergeVaryValue } from './compress'
 import { createCors } from './cors'
 import { cancelQuietly, markHandled } from './discard'
@@ -293,7 +295,7 @@ type RenderedPageOutput =
   | { kind: 'html', html: string, headers: Record<string, string>, status: number }
 
 async function consumeActionFlash(html: string, ctx: RequestContext, hasFlash: boolean): Promise<string> {
-  if (!hasFlash)
+  if (!hasFlash || (typeof PRUNELLE_SERVER_ACTIONS !== 'undefined' && !PRUNELLE_SERVER_ACTIONS))
     return html
   ctx.cookies.delete(ACTION_ERROR_COOKIE)
   return markFlashedFields(html, getActionError(ctx.locals))
@@ -307,6 +309,12 @@ function isPrefetchOrRefresh(request: Request): boolean {
     return true
   const secPurpose = (request.headers.get('sec-purpose') ?? '').toLowerCase()
   return secPurpose.includes('prefetch') || secPurpose.includes('prerender')
+}
+
+function detectActionErrorFlash(ctx: RequestContext): boolean {
+  if (typeof PRUNELLE_SERVER_ACTIONS !== 'undefined' && !PRUNELLE_SERVER_ACTIONS)
+    return false
+  return ctx.request.method === 'GET' && !isPrefetchOrRefresh(ctx.request) && hasActionErrorCookie(ctx.request) && hydrateActionErrorFlash(ctx)
 }
 
 async function renderPageDocument(
@@ -558,7 +566,7 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
     if (isRegion && requestedRegion(ctx.request) === undefined)
       return invalidRegionResponse(ctx.request)
 
-    const hasFlash = ctx.request.method === 'GET' && !isPrefetchOrRefresh(ctx.request) && hasActionErrorCookie(ctx.request) && hydrateActionErrorFlash(ctx)
+    const hasFlash = detectActionErrorFlash(ctx)
     const cacheSpec = deps.routeCache !== undefined && !isRegion && !hasFlash && isCacheableRequest(ctx.request) ? entry.cache : undefined
     const cacheKey = cacheSpec !== undefined ? routeCacheKey(ctx.url) : undefined
     let inflight: PromiseWithResolvers<RouteCacheSingleflightResult | undefined> | undefined

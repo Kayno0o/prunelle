@@ -4,7 +4,10 @@ import type { Signal, SignalOptions } from './index'
 import { domEffect, getOwner, onCleanup, onMount, signal, untrack } from './index'
 import { inServerRender } from './server-seed'
 
+import { getStandaloneRequest } from './request-bridge'
+
 declare const PRUNELLE_BROWSER: boolean | undefined
+declare const PRUNELLE_STANDALONE: boolean | undefined
 
 /** A signal that starts as `source()`, may be written by the island, and takes `source()` again whenever what it reads changes. */
 export function linked<T>(source: () => T, options?: SignalOptions<T>): Signal<T> {
@@ -74,6 +77,8 @@ interface SsrRequestBridge {
 }
 
 function activeServerRequest(): SsrRequestBridge | undefined {
+  if (typeof PRUNELLE_STANDALONE !== 'undefined' && PRUNELLE_STANDALONE)
+    return getStandaloneRequest()
   return (globalThis as { __pruRequestScope?: { getStore(): SsrRequestBridge | undefined } }).__pruRequestScope?.getStore()
 }
 

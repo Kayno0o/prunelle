@@ -16,7 +16,15 @@ const SPA_ISLAND_STYLE_TAG = '<style>pru-island,pru-slot,pru-s{display:contents}
 /** Path prefixes a plugin asks spa to leave to the browser, such as the endpoints of a one-time link: the plugin provides it, and spa adds it to its own `skipPaths`. */
 const SPA_SKIP_PATHS_SERVICE = serviceKey<readonly string[]>('prunelle.spa.skipPaths')
 
+declare const PRUNELLE_STANDALONE: boolean | undefined
+
 export function spa(options?: SpaOptions): PrunellePlugin {
+  if (typeof PRUNELLE_STANDALONE !== 'undefined' && PRUNELLE_STANDALONE) {
+    return definePlugin({
+      name: '@prunellejs/spa',
+      after: ['@prunellejs/auth'],
+    })
+  }
   return definePlugin({
     name: '@prunellejs/spa',
     after: ['@prunellejs/auth'],

@@ -34,16 +34,20 @@ const loggable = (value: string): string => {
 const text = (value: unknown): string | undefined => typeof value === 'string' && value !== '' ? value : undefined
 
 function violation(directive: unknown, blockedUrl: unknown, page: unknown, sourceFile: unknown, line: unknown): CspViolation | undefined {
-  const fields = { directive: text(directive), blockedUrl: text(blockedUrl), page: text(page) }
-  if (fields.directive === undefined || fields.page === undefined)
+  const dir = text(directive)
+  const pg = text(page)
+  if (dir === undefined || pg === undefined)
     return undefined
-  const found: CspViolation = { directive: fields.directive, blockedUrl: fields.blockedUrl ?? 'inline', page: fields.page }
+  const blocked = text(blockedUrl) ?? 'inline'
   const file = text(sourceFile)
+  const validLine = typeof line === 'number' && line > 0 ? line : undefined
+  if (file !== undefined && validLine !== undefined)
+    return { directive: dir, blockedUrl: blocked, page: pg, sourceFile: file, line: validLine }
   if (file !== undefined)
-    found.sourceFile = file
-  if (typeof line === 'number' && line > 0)
-    found.line = line
-  return found
+    return { directive: dir, blockedUrl: blocked, page: pg, sourceFile: file }
+  if (validLine !== undefined)
+    return { directive: dir, blockedUrl: blocked, page: pg, line: validLine }
+  return { directive: dir, blockedUrl: blocked, page: pg }
 }
 
 type Fields = Record<string, unknown>
@@ -52,12 +56,16 @@ const isObject = (value: unknown): value is Fields => typeof value === 'object' 
 /** The violations in a report body: `report-uri`'s `{ "csp-report": {...} }` or `report-to`'s array, whose other report types are skipped. Undefined when the body is neither. */
 export function parseCspReports(body: unknown): CspViolation[] | undefined {
   if (Array.isArray(body)) {
-    return body.flatMap((report) => {
+    const out: CspViolation[] = []
+    for (const report of body) {
       if (!isObject(report) || report.type !== 'csp-violation' || !isObject(report.body))
-        return []
+        continue
       const b = report.body
-      return violation(b.effectiveDirective, b.blockedURL, b.documentURL, b.sourceFile, b.lineNumber) ?? []
-    })
+      const found = violation(b.effectiveDirective, b.blockedURL, b.documentURL, b.sourceFile, b.lineNumber)
+      if (found !== undefined)
+        out.push(found)
+    }
+    return out
   }
   if (!isObject(body) || !isObject(body['csp-report']))
     return undefined
@@ -80,10 +88,13 @@ export function registerCspReportRoute(register: Register, notifyError: NotifyEr
     for (const v of violations) {
       if (fromExtension(v))
         continue
-      const safe: CspViolation = { ...v, directive: loggable(v.directive), blockedUrl: loggable(v.blockedUrl), page: loggable(v.page) }
-      if (v.sourceFile !== undefined)
-        safe.sourceFile = loggable(v.sourceFile)
-      notifyError(new Error(`CSP violation: ${safe.directive} blocked ${safe.blockedUrl} on ${safe.page}`, { cause: safe }), ctx.request, 'csp', ctx.requestId)
+      const directive = loggable(v.directive)
+      const blockedUrl = loggable(v.blockedUrl)
+      const page = loggable(v.page)
+      const safe: CspViolation = v.sourceFile !== undefined
+        ? (v.line !== undefined ? { directive, blockedUrl, page, sourceFile: loggable(v.sourceFile), line: v.line } : { directive, blockedUrl, page, sourceFile: loggable(v.sourceFile) })
+        : (v.line !== undefined ? { directive, blockedUrl, page, line: v.line } : { directive, blockedUrl, page })
+      notifyError(new Error(`CSP violation: ${directive} blocked ${blockedUrl} on ${page}`, { cause: safe }), ctx.request, 'csp', ctx.requestId)
     }
     return new Response(null, { status: 204 })
   }, { csrf: false, rateLimit: REPORT_RATE_LIMIT })

@@ -230,17 +230,16 @@ function tryAppendVaryAcceptEncoding(res: Response): Response {
 }
 
 export function withVaryAcceptEncoding(baseHeaders: Record<string, string>): Record<string, string> {
-  const headers: Record<string, string> = { ...baseHeaders }
+  const entries: [string, string][] = []
   let existing: string | undefined
-  for (const key of Object.keys(headers)) {
-    if (key.toLowerCase() === 'vary') {
-      existing = existing !== undefined ? `${existing}, ${headers[key]}` : headers[key]
-      if (key !== 'vary')
-        delete headers[key]
-    }
+  for (const [key, value] of Object.entries(baseHeaders)) {
+    if (key.toLowerCase() === 'vary')
+      existing = existing !== undefined ? `${existing}, ${value}` : value
+    else
+      entries.push([key, value])
   }
-  headers.vary = mergeVaryValue(existing, 'Accept-Encoding')
-  return headers
+  entries.push(['vary', mergeVaryValue(existing, 'Accept-Encoding')])
+  return Object.fromEntries(entries)
 }
 
 export interface CompressedHtmlOptions {
@@ -269,12 +268,19 @@ function finalizeHtmlHeaders(
       ? { ...baseHeaders, 'x-request-id': reqId! }
       : reqId === undefined ? { ...baseHeaders, 'server-timing': timing } : { ...baseHeaders, 'x-request-id': reqId, 'server-timing': timing }
   }
-  const headers = addVary ? withVaryAcceptEncoding(baseHeaders) : { ...baseHeaders }
+  let headers = addVary ? withVaryAcceptEncoding(baseHeaders) : { ...baseHeaders }
   if (enc !== undefined) {
     headers['content-encoding'] = enc
     const etag = headers.etag ?? headers.ETag
     if (etag !== undefined) {
-      delete headers.ETag
+      if (headers.ETag !== undefined) {
+        const entries: [string, string][] = []
+        for (const [k, v] of Object.entries(headers)) {
+          if (k !== 'ETag')
+            entries.push([k, v])
+        }
+        headers = Object.fromEntries(entries)
+      }
       headers.etag = toWeakEtag(etag)
     }
   }
@@ -420,6 +426,8 @@ function compressedResponseFrom(res: Response, compressed: Uint8Array<ArrayBuffe
 
 let zlib: Promise<typeof import('node:zlib')> | undefined
 
+declare const PRUNELLE_SERVER_STREAMING: boolean | undefined
+
 /**
  * Each chunk as a zstd frame of its own. A zstd body is one or more frames (RFC 8878, section 3), so the browser decodes each one as it arrives,
  * and a frame costs a few microseconds where a zstd stream from `node:zlib` costs over 100 to set up per response.
@@ -461,6 +469,8 @@ function tryErrorController(controller: ReadableStreamDefaultController<Uint8Arr
 
 /** One gzip stream flushed after each chunk: concatenated gzip members would stop a browser after the first. */
 async function gzipFlushed(body: ReadableStream<Uint8Array>): Promise<ReadableStream<Uint8Array>> {
+  if (typeof PRUNELLE_SERVER_STREAMING !== 'undefined' && !PRUNELLE_SERVER_STREAMING)
+    return body
   const { constants, createGzip } = await (zlib ??= import('node:zlib'))
   const compressor = createGzip({ level: GZIP_PER_RESPONSE, flush: constants.Z_SYNC_FLUSH })
   const reader = body.getReader()

@@ -33,15 +33,17 @@ export interface CreateAppContextOptions {
   onRegisterPublicFile?: ((relPath: string) => void) | undefined
 }
 
+declare const PRUNELLE_STANDALONE: boolean | undefined
+
 const appGlobals = globalThis as {
   __pruAppStorage?: AsyncLocalStorage<AppRuntimeContext>
   __pruAppFastState?: AppFastState
   __pruImportState?: ImportFallbackState
   __pruServiceReader?: <T>(key: ServiceKey<T>) => T | undefined
 }
-const appStorage: AsyncLocalStorage<AppRuntimeContext> = (
-  appGlobals.__pruAppStorage ??= new AsyncLocalStorage<AppRuntimeContext>()
-)
+const appStorage: AsyncLocalStorage<AppRuntimeContext> = typeof PRUNELLE_STANDALONE !== 'undefined' && PRUNELLE_STANDALONE
+  ? new AsyncLocalStorage<AppRuntimeContext>()
+  : (appGlobals.__pruAppStorage ??= new AsyncLocalStorage<AppRuntimeContext>())
 
 interface AppFastState {
   depth: number
@@ -49,9 +51,9 @@ interface AppFastState {
   alsDepth: number
 }
 
-const appFastState: AppFastState = (
-  appGlobals.__pruAppFastState ??= { depth: 0, activeCtx: undefined, alsDepth: 0 }
-)
+const appFastState: AppFastState = typeof PRUNELLE_STANDALONE !== 'undefined' && PRUNELLE_STANDALONE
+  ? { depth: 0, activeCtx: undefined, alsDepth: 0 }
+  : (appGlobals.__pruAppFastState ??= { depth: 0, activeCtx: undefined, alsDepth: 0 })
 
 export function createAppContext(options: CreateAppContextOptions): AppRuntimeContext {
   const services = new Map<string, unknown>()
@@ -134,9 +136,9 @@ interface ImportFallbackState {
   inImport: AsyncLocalStorage<boolean>
 }
 
-const importState: ImportFallbackState = (
-  appGlobals.__pruImportState ??= { current: undefined, tail: Promise.resolve(), inImport: new AsyncLocalStorage<boolean>() }
-)
+const importState: ImportFallbackState = typeof PRUNELLE_STANDALONE !== 'undefined' && PRUNELLE_STANDALONE
+  ? { current: undefined, tail: Promise.resolve(), inImport: new AsyncLocalStorage<boolean>() }
+  : (appGlobals.__pruImportState ??= { current: undefined, tail: Promise.resolve(), inImport: new AsyncLocalStorage<boolean>() })
 
 async function runImporting<T>(ctx: AppRuntimeContext, load: () => Promise<T>): Promise<T> {
   const outer = importState.current
@@ -194,4 +196,5 @@ export function getAppContext(): AppRuntimeContext | undefined {
 }
 
 // Every copy of this module reads the same shared state, so whichever installed first serves them all.
-appGlobals.__pruServiceReader ??= <T>(key: ServiceKey<T>): T | undefined => getAppContext()?.inject(key)
+if (typeof PRUNELLE_STANDALONE === 'undefined' || !PRUNELLE_STANDALONE)
+  appGlobals.__pruServiceReader ??= <T>(key: ServiceKey<T>): T | undefined => getAppContext()?.inject(key)

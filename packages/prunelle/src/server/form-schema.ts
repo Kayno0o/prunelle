@@ -161,8 +161,7 @@ function mergeAllOf(node: Record<string, unknown>, root: Record<string, unknown>
   const resolved = resolveRef(node, root, new Set())
   if (!Array.isArray(resolved.allOf))
     return resolved
-  const merged: Record<string, unknown> = { ...resolved }
-  delete merged.allOf
+  const { allOf: _allOf, ...merged } = resolved
   const props: Record<string, unknown> = isRecord(merged.properties) ? { ...merged.properties } : {}
   const req = new Set<string>(Array.isArray(merged.required) ? merged.required.filter((r): r is string => typeof r === 'string') : [])
   for (const entry of resolved.allOf) {

@@ -27,8 +27,8 @@ prunelle build --compile ./server
 ./server
 ```
 
-- **Cold boot + first page**: **~6.4 ms** (`6.4 ms` measured on Bun 1.5.0 AOT + `--trim`, `3.3 MiB` anonymous RSS / `29.5 MiB` total VmRSS, `68.5 MiB` binary; see [Benchmarks](/docs/production/benchmarks))
-- **AOT & trim controls**: `--compile` compiles to AOT machine code and trims unused Bun/Node.js runtime APIs by default. Pass `--no-aot` for a JIT bytecode binary (e.g., if a third-party dependency patches built-in prototypes or relies on JIT-compiled `new Function()`), or `--no-trim` to keep every runtime API.
+- **Cold boot + first page**: **~6.3 ms** (`6.3 ms` measured on Bun 1.5.0 typed AOT + server feature-shaking + `--trim`, `3.3 MiB` anonymous RSS / `28.9 MiB` total VmRSS, `46.6 MiB` binary; see [Benchmarks](/docs/production/benchmarks))
+- **AOT, hardening & trim controls**: `--compile` compiles TypeScript/TSX routes directly to AOT machine code, feature-shakes unused server modules (shared store, actions, consent, HTTP/2, streaming gzip), trims unused Bun/Node.js runtime APIs, strips function source text, and blocks `eval()`/`new Function()`/`node:vm` (`disallowCodeGenerationFromStrings: 'strict'`) by default. Pass `--allow-eval` if a dependency needs runtime code generation, `--no-aot` for a JIT bytecode binary (e.g., if a third-party dependency patches built-in prototypes), or `--no-trim` to keep every runtime API. Run `prunelle check --aot` beforehand to catch AOT incompatibilities and in-loop slow paths early.
 - **HTTP/2**: set `http2: true` in `prunelle.config.ts` (or `app.serve(port, host, { http2: true })`) to serve HTTP/2 alongside HTTP/1.1 on the same port (ALPN `h2` with TLS, or `h2c` prior knowledge behind a reverse proxy).
 - **`NODE_ENV`** defaults to `production` inside compiled binaries
 - **Environment**: the binary reads no `.env` and no `bunfig.toml` from the folder it starts in, so a stray file there cannot change its settings or preload code. The host passes the environment: `Environment=`/`EnvironmentFile=` in a systemd unit, `environment:`/`env_file:` in Compose, or `ENV` in a Dockerfile. `PRUNELLE_DEV=1` is refused at start.

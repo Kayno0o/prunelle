@@ -351,6 +351,13 @@ export function ssrLoop<T>(items: Iterable<T> | null | undefined | false, render
   return out.join('')
 }
 
+/** Invokes a zero-prop JSX component while preserving TypeScript compatibility with both `() => R` and `(props: { ...optional }) => R` signatures. */
+export function ssrCall<R>(fn: () => R): R
+export function ssrCall<R>(fn: (props: Record<string, never>) => R): R
+export function ssrCall<R>(fn: (props: Record<string, never>) => R): R {
+  return fn({})
+}
+
 export function ssrChild(value: PrunelleChild): string {
   if (typeof value === 'string')
     return escapeHtml(value)
