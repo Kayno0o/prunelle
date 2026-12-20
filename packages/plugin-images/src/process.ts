@@ -1,6 +1,7 @@
-// Resizes and re-encodes an image the app receives at runtime, such as an upload, with the same ImageMagick runs as `/_img`.
+// Resizes and re-encodes an image the app receives at runtime, such as an upload, via `Bun.Image` with `magick` fallback for formats Bun does not decode natively.
 
 import { readImageDimensions } from './dimensions'
+import { nativeEncodeBytes } from './native'
 import { DROP_METADATA_KEEP_ICC, runMagick } from './pipeline'
 import { sniffCoder } from './remote'
 import { hasMagick } from './runtime'
@@ -40,8 +41,21 @@ export async function processImage(source: Blob | Uint8Array<ArrayBuffer>, optio
   const maxPixels = options.maxPixels ?? DEFAULT_MAX_PIXELS
   if (size.width * size.height > maxPixels)
     throw new Error(`prunelle: processImage refuses a ${size.width}x${size.height} image, over the ${maxPixels} pixels it may hold: refuse the upload, or raise maxPixels.`)
-  if (!hasMagick())
-    throw new Error('prunelle: processImage needs ImageMagick: install it so `magick` is on PATH.')
+  const native = await nativeEncodeBytes(bytes, {
+    width: options.width,
+    height: options.height,
+    format: 'webp',
+    quality: options.quality ?? DEFAULT_QUALITY,
+    maxPixels,
+    sourceWidth: size.width,
+  })
+  if (native.ok)
+    return new Blob([native.bytes], { type: 'image/webp' })
+  if (!hasMagick()) {
+    if (native.unsupported)
+      throw new Error('prunelle: processImage needs ImageMagick for this image format: install it so `magick` is on PATH.')
+    throw new Error(`prunelle: processImage could not read the image${native.error === '' ? '' : `: ${native.error}`}.`)
+  }
   const box = `${options.width ?? ''}x${options.height ?? ''}>`
   const result = await runMagick([
     ...(Number.isFinite(maxPixels) ? ['-limit', 'area', `${Math.ceil(maxPixels / 1e6)}MP`] : []),

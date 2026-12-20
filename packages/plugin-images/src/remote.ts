@@ -5,6 +5,8 @@ import { mkdirSync, readdirSync, statSync } from 'node:fs'
 import { rename } from 'node:fs/promises'
 import { join } from 'node:path'
 import { PUBLIC_FILES_SERVICE } from 'prunelle/config'
+import { readImageDimensions } from './dimensions'
+import { canNativeEncodeFormat, nativeEncodeBytes } from './native'
 import { DROP_METADATA_KEEP_ICC, runMagick } from './pipeline'
 import { etagMatchesHeader, hasMagick, noteRuntimeSrc } from './runtime'
 import { isAllowedRemote, RUNTIME_IMAGE_CONFIG_SERVICE, RUNTIME_IMAGE_PATH } from './url'
@@ -21,6 +23,8 @@ const SOURCE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/av
 
 const MAX_IN_FLIGHT = 8
 // Decoded size, not file size: a 25 MB file can hold gigapixels.
+const MAX_DECODE_PIXELS = 128_000_000
+const MAX_DECODE_SIDE = 16_384
 const DECODE_LIMITS = ['-limit', 'area', '128MP', '-limit', 'width', '16KP', '-limit', 'height', '16KP', '-limit', 'disk', '1GiB']
 const REQUESTS_PER_MINUTE = 600
 
@@ -182,7 +186,7 @@ export interface RuntimeImageRouteOptions extends RuntimeImageConfig {
 export function registerRuntimeImages(api: ServerPluginAPI, options: RuntimeImageRouteOptions): void {
   api.provide(RUNTIME_IMAGE_CONFIG_SERVICE, pictureConfigReader({ widths: options.widths, formats: options.formats, remote: options.remote }))
   const cache = createVariantCache(join(options.cacheDir, 'runtime'), options.maxBytes)
-  const pending = new Map<string, Promise<Uint8Array<ArrayBuffer> | undefined>>()
+  const pending = new Map<string, Promise<Uint8Array<ArrayBuffer> | 'unsupported' | undefined>>()
   // Two widths of one remote image asked together share the download.
   const downloads = new Map<string, Promise<Uint8Array<ArrayBuffer> | undefined>>()
   const download = (src: string): Promise<Uint8Array<ArrayBuffer> | undefined> => {
@@ -194,12 +198,22 @@ export function registerRuntimeImages(api: ServerPluginAPI, options: RuntimeImag
     return job
   }
 
-  const encode = async (name: string, source: Source, width: number, format: ImageFormat): Promise<Uint8Array<ArrayBuffer> | undefined> => {
+  const encode = async (name: string, source: Source, width: number, format: ImageFormat): Promise<Uint8Array<ArrayBuffer> | 'unsupported' | undefined> => {
     const bytes = await source.bytes()
     const coder = bytes === undefined ? undefined : sniffCoder(bytes)
     if (bytes === undefined || coder === undefined)
       return undefined
+    const dims = readImageDimensions(bytes)
+    if (dims !== undefined && (dims.width > MAX_DECODE_SIDE || dims.height > MAX_DECODE_SIDE || dims.width * dims.height > MAX_DECODE_PIXELS))
+      return undefined
     const quality = format === 'avif' ? options.avifQuality : options.quality
+    const native = await nativeEncodeBytes(bytes, { width, format, quality, maxPixels: MAX_DECODE_PIXELS })
+    if (native.ok) {
+      await cache.put(name, native.bytes)
+      return native.bytes
+    }
+    if (!hasMagick())
+      return native.unsupported ? 'unsupported' : undefined
     const result = await runMagick([...DECODE_LIMITS, `${coder}:-[0]`, '-auto-orient', ...DROP_METADATA_KEEP_ICC, '-resize', `${width}x>`, '-quality', String(quality), `${format}:-`], new Response(bytes))
     if (!result.ok || result.stdout.byteLength === 0)
       return undefined
@@ -217,14 +231,14 @@ export function registerRuntimeImages(api: ServerPluginAPI, options: RuntimeImag
     const source = await findSource(src, options.remote, api.inject(PUBLIC_FILES_SERVICE), download)
     if (source === undefined)
       return new Response('Not Found', { status: 404, headers: { 'cache-control': 'no-store' } })
-    if (!hasMagick())
+    if (!hasMagick() && !canNativeEncodeFormat(format))
       return ctx.redirect(src, 302, { external: true })
 
     const name = `${new Bun.CryptoHasher('sha256').update(`${src}\n${source.version}`).digest('hex').slice(0, 32)}-${width}.${format}`
     const headers = { 'content-type': `image/${format}`, 'cache-control': source.cacheControl, 'etag': `"${name}"`, 'x-content-type-options': 'nosniff' }
     if (etagMatchesHeader(ctx.request.headers.get('if-none-match'), headers.etag))
       return new Response(null, { status: 304, headers })
-    let body = await cache.get(name)
+    let body: Uint8Array<ArrayBuffer> | 'unsupported' | undefined = await cache.get(name)
     if (body === undefined) {
       let job = pending.get(name)
       if (job === undefined) {
@@ -235,6 +249,8 @@ export function registerRuntimeImages(api: ServerPluginAPI, options: RuntimeImag
       }
       body = await job
     }
+    if (body === 'unsupported')
+      return ctx.redirect(src, 302, { external: true })
     if (body === undefined)
       return new Response('The source could not be read as an image', { status: 502, headers: { 'cache-control': 'no-store' } })
     return new Response(body, { status: 200, headers })

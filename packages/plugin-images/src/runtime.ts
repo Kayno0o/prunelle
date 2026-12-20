@@ -4,7 +4,8 @@ import type { ServerPluginAPI } from 'prunelle/config'
 import { serviceKey } from 'prunelle/config'
 import { getAppContext } from 'prunelle/server'
 import { MIN_IMG_ENTRIES, MIN_OG_ENTRIES } from './cache'
-import { DROP_METADATA_KEEP_ICC, runMagick } from './pipeline'
+import { nativeEncodeFile } from './native'
+import { DROP_METADATA_KEEP_ICC, hasMagickBinary, runMagick } from './pipeline'
 
 export interface RuntimeImagePayload {
   body: Uint8Array<ArrayBuffer> | string
@@ -223,14 +224,10 @@ function releaseRsvgSlot(): void {
     activeRsvgSlots--
 }
 
-let magickCache: { path: string | undefined, available: boolean } | undefined
 let rsvgCache: { path: string | undefined, available: boolean, bin: string } | undefined
 
 export function hasMagick(): boolean {
-  const envPath = process.env.PATH
-  if (magickCache === undefined || magickCache.path !== envPath)
-    magickCache = { path: envPath, available: (envPath ?? '') !== '' && Bun.which('magick', { PATH: envPath! }) !== null }
-  return magickCache.available
+  return hasMagickBinary()
 }
 
 export function hasRsvgConvert(): boolean {
@@ -312,13 +309,16 @@ export async function rasterizeSvgToPngBytesAsync(
   return undefined
 }
 
-/** Non-blocking image variant encoding via stdout pipe (zero temp files, works on read-only FS). */
+/** Non-blocking image variant encoding via `Bun.Image` first, falling back to `magick` over stdout pipe (zero temp files, works on read-only FS). */
 export async function encodeVariantToBytesAsync(
   srcPath: string,
   width: number,
   format: 'avif' | 'webp',
   quality: number,
 ): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  const native = await nativeEncodeFile(srcPath, { width, format, quality })
+  if (native.ok)
+    return native.bytes
   if (!hasMagick())
     return undefined
   const result = await runMagick([`${srcPath}[0]`, '-auto-orient', ...DROP_METADATA_KEEP_ICC, '-resize', `${width}x>`, '-quality', String(quality), `${format}:-`])

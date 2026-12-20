@@ -942,10 +942,16 @@ describe('@prunellejs/images decodes each image once per format (#3677)', () => 
     expect(cached.map(file => file.replace(/^photo-[^-]+-/, ''))).toEqual(['160w.avif', '160w.webp', '320w.avif', '320w.webp', '400w.avif', '400w.webp'])
     for (const file of cached) {
       const [, width, format] = /-(\d+)w\.(avif|webp)$/.exec(file)!
-      const alone = join(dir, `alone.${format}`)
-      const run = Bun.spawnSync(['magick', '-limit', 'thread', '1', `${src}[0]`, '-auto-orient', '+profile', '!icc,*', '-resize', `${width}x>`, '-quality', format === 'avif' ? '55' : '80', alone])
-      expect(run.exitCode).toBe(0)
-      expect(Bun.hash(readFileSync(join(dir, '.cache', file)))).toBe(Bun.hash(readFileSync(alone)))
+      if (format === 'webp') {
+        const expected = await new Bun.Image(src).resize(Number(width), undefined, { withoutEnlargement: true }).webp({ quality: 80 }).bytes()
+        expect(Bun.hash(readFileSync(join(dir, '.cache', file)))).toBe(Bun.hash(expected))
+      }
+      else {
+        const alone = join(dir, `alone.${format}`)
+        const run = Bun.spawnSync(['magick', '-limit', 'thread', '1', `${src}[0]`, '-auto-orient', '+profile', '!icc,*', '-resize', `${width}x>`, '-quality', '55', alone])
+        expect(run.exitCode).toBe(0)
+        expect(Bun.hash(readFileSync(join(dir, '.cache', file)))).toBe(Bun.hash(readFileSync(alone)))
+      }
     }
   })
 
@@ -953,11 +959,11 @@ describe('@prunellejs/images decodes each image once per format (#3677)', () => 
     const dir = makeTemp('prunelle-image-part-')
     const bin = join(dir, 'bin')
     mkdirSync(bin)
-    // Writes the first two webp targets, the second one cut short, then fails.
+    // Writes the first avif target, the second one cut short, then fails (webp runs natively via Bun.Image).
     writeFileSync(join(bin, 'magick'), `#!/bin/sh
 n=0; prev=; for arg; do
   if [ "$prev" = -write ] && [ "\${arg#mpr:}" = "$arg" ]; then
-    case "$arg" in *.webp) n=$((n+1)); printf 'x' > "$arg"; [ $n = 2 ] && { echo "fake magick: disk full" >&2; exit 1; };; *) printf 'x' > "$arg";; esac
+    case "$arg" in *.avif) n=$((n+1)); printf 'x' > "$arg"; [ $n = 2 ] && { echo "fake magick: disk full" >&2; exit 1; };; *) printf 'x' > "$arg";; esac
   fi
   prev=$arg
 done
@@ -965,7 +971,9 @@ done
     chmodSync(join(bin, 'magick'), 0o755)
     mkdirSync(join(dir, 'src/assets'), { recursive: true })
     writeFileSync(join(dir, 'src/assets/part.png'), makePng(64, 48))
-    app(dir, 'part.png', `{ widths: [16, 32], formats: ['avif', 'webp'] }`)
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    writeFileSync(join(dir, 'prunelle.config.ts'), `import { images } from '${IMAGES_PLUGIN}'\nexport default { plugins: [images({ widths: [16, 32], formats: ['avif'] })], compliance: { legalNotice: false } }\n`)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `import { Picture } from '${IMAGES_PKG}'\nimport photo from '../assets/part.png'\nexport default function Home() { return <Picture src={photo} sizes="100vw" alt="" /> }\n`)
 
     const prevPath = process.env.PATH
     process.env.PATH = `${bin}:${prevPath}`
@@ -981,13 +989,13 @@ done
     }
     const app2 = await createServer({ root: dir })
     const html = await (await app2.handle(new Request('http://localhost/'))).text()
-    const webp = /srcset="([^"]*\.webp[^"]*)"/.exec(html)?.[1] ?? ''
-    expect(webp.split(', ').map(entry => entry.split(' ')[1])).toEqual(['16w'])
+    const avif = /srcset="([^"]*\.avif[^"]*)"/.exec(html)?.[1] ?? ''
+    expect(avif.split(', ').map(entry => entry.split(' ')[1])).toEqual(['16w'])
     const cached = readdirSync(join(dir, '.prunelle-cache/images')).filter(file => /w\.(?:avif|webp)$/.test(file)).map(file => file.replace(/^part-[^-]+-/, '')).sort()
-    expect(cached).toEqual(['16w.avif', '16w.webp', '32w.avif', '64w.avif'])
-    expect(warned.some(message => message.includes('part.png at 32w, 64w (webp)') && message.includes('fake magick: disk full'))).toBe(true)
+    expect(cached).toEqual(['16w.avif'])
+    expect(warned.some(message => message.includes('part.png at 32w, 64w (avif)') && message.includes('fake magick: disk full'))).toBe(true)
 
-    // The next build, with a working magick, encodes only the two webp widths left out.
+    // The next build, with a working magick, encodes only the two avif widths left out.
     writeFileSync(join(bin, 'magick'), `#!/bin/sh
 echo "$*" >> "${dir}/args"
 prev=; for arg; do [ "$prev" = -write ] && [ "\${arg#mpr:}" = "$arg" ] && printf 'x' > "$arg"; prev=$arg; done

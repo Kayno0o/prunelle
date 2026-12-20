@@ -17,6 +17,7 @@ import { persistedCardResolver, SHARE_CARD_CONFIG_SERVICE } from './card'
 import { DEFAULT_RUNTIME_CACHE_BYTES, registerRuntimeImages } from './remote'
 import { readImageDimensions } from './dimensions'
 import { imageMetadataKinds, stripImageMetadata } from './metadata'
+import { canNativeDecodeExt, canNativeEncodeFormat } from './native'
 import {
   ALLOWED_IMAGE_EXTS,
   assembleImageAsset,
@@ -112,14 +113,14 @@ function publicImageMetadataWarnings(root: string, publicDir: string): string[] 
   return warnings
 }
 
-function checkImages(ctx: CheckPluginContext): void {
-  if (!hasMagick())
+function checkImages(ctx: CheckPluginContext, formats: readonly ('avif' | 'webp')[]): void {
+  if (formats.some(f => !canNativeEncodeFormat(f)) && !hasMagick())
     ctx.error(MISSING_MAGICK_MESSAGE)
   for (const warning of publicImageMetadataWarnings(ctx.root, ctx.publicDir ?? join(ctx.root, 'public')))
     ctx.warn(warning)
 }
 
-const MISSING_MAGICK_MESSAGE = '@prunellejs/images: ImageMagick ("magick") was not found on PATH; AVIF/WebP optimization is disabled. Install ImageMagick to enable responsive image optimization.'
+const MISSING_MAGICK_MESSAGE = '@prunellejs/images: ImageMagick ("magick") was not found on PATH; AVIF optimization is disabled (WebP runs natively via Bun.Image). Install ImageMagick for AVIF, or set formats: [\'webp\'] in images() to run without it.'
 
 function recordSourceAssets(
   sourceAssets: Map<string, Set<string>>,
@@ -191,15 +192,17 @@ export function images(options: ImagesPluginOptions = {}): PrunellePlugin {
 
   return definePlugin({
     name: '@prunellejs/images',
-    check: checkImages,
+    check: ctx => checkImages(ctx, formats),
     bunPlugins: ({ root, assetPrefix }): BunPlugin[] => {
       const cacheRoot = resolve(root, cacheDirRel)
       lastCacheRoot = cacheRoot
       const prefix = assetPrefix.replace(/\/$/, '')
       const pipelineCfg: VariantPipelineConfig = { widths, formats, quality, avifQuality, cachePrefix: '' }
       const magickAvailable = hasMagick()
-      if (!magickAvailable)
+      const needsMagick = formats.some(f => !canNativeEncodeFormat(f))
+      if (needsMagick && !magickAvailable)
         warnMissingMagickOnce()
+      const canEncodeAny = magickAvailable || formats.some(canNativeEncodeFormat)
 
       return [{
         name: 'prunelle-images',
@@ -219,8 +222,8 @@ export function images(options: ImagesPluginOptions = {}): PrunellePlugin {
               return { contents: `export default ${JSON.stringify(asset)};\n`, loader: 'js' as const }
             }
 
-            if (ext === '.gif' || !magickAvailable) {
-              const dims = readImageDimensions(rawBytes) ?? (magickAvailable ? await identifyImageAsync(args.path) : undefined)
+            if (ext === '.gif' || !canEncodeAny || (!magickAvailable && !canNativeDecodeExt(ext))) {
+              const dims = readImageDimensions(rawBytes) ?? await identifyImageAsync(args.path)
               if (dims === undefined)
                 throw new Error(`@prunellejs/images: could not determine dimensions for "${args.path}"${magickAvailable ? '' : ' (ImageMagick is unavailable and binary header could not be parsed)'}`)
               return emitRaw(dims.width, dims.height)
@@ -336,6 +339,12 @@ export interface OptimizeImageFileOptions {
   avifQuality?: number | undefined
 }
 
+function effectiveFormatsFor(ext: string, formats: readonly ('avif' | 'webp')[]): ('avif' | 'webp')[] {
+  if (hasMagick())
+    return [...formats]
+  return canNativeDecodeExt(ext) ? formats.filter(canNativeEncodeFormat) : []
+}
+
 function optimizeForRuntime(
   absPath: string,
   ext: string,
@@ -349,10 +358,12 @@ function optimizeForRuntime(
   runtimeStore: RuntimeImageStore,
 ): ImageAsset {
   const rawMime = mimeForImageExt(ext)
-  if (!hasMagick()) {
+  const activeFormats = effectiveFormatsFor(ext, pipelineCfg.formats)
+  if (activeFormats.length === 0) {
     runtimeStore.setStatic(`/img/${rawFileName}`, rawBytes, rawMime)
     return { src: `/img/${rawFileName}`, width: dims.width, height: dims.height }
   }
+  const activeCfg = activeFormats.length === pipelineCfg.formats.length ? pipelineCfg : { ...pipelineCfg, formats: activeFormats }
   const metaPath = join(cacheRoot, `md-${stem}-${hash}.json`)
   const cachedMeta = readCachedMeta(metaPath, cacheRoot, 'md-')
   if (cachedMeta !== undefined) {
@@ -369,7 +380,7 @@ function optimizeForRuntime(
       })
     })
   }
-  const jobs = planVariantJobs(dims, stem, hash, cacheRoot, pipelineCfg)
+  const jobs = planVariantJobs(dims, stem, hash, cacheRoot, activeCfg)
   const plannedMeta: CachedImageMeta = {
     width: dims.width,
     height: dims.height,
@@ -431,9 +442,11 @@ export function optimizeImageFile(absPath: string, options: OptimizeImageFileOpt
     return { src: `/img/${rawFileName}`, width: dims.width, height: dims.height }
   }
 
-  if (isRawOnly || !hasMagick())
+  const activeFormats = effectiveFormatsFor(ext, pipelineCfg.formats)
+  if (isRawOnly || activeFormats.length === 0)
     return emitRaw()
 
+  const activeCfg = activeFormats.length === pipelineCfg.formats.length ? pipelineCfg : { ...pipelineCfg, formats: activeFormats }
   const metaPath = join(cacheRoot, `md-${stem}-${hash}.json`)
   const cachedMeta = readCachedMeta(metaPath, cacheRoot, 'md-')
   if (cachedMeta !== undefined) {
@@ -446,8 +459,8 @@ export function optimizeImageFile(absPath: string, options: OptimizeImageFileOpt
   if (buildPhase === undefined)
     return emitRaw()
 
-  // Build / prerender mode: queue non-blocking async Bun.spawn encoding and flush in afterPrerender().
-  const jobs = planVariantJobs(dims, stem, hash, cacheRoot, pipelineCfg)
+  // Build / prerender mode: queue non-blocking async encoding and flush in afterPrerender().
+  const jobs = planVariantJobs(dims, stem, hash, cacheRoot, activeCfg)
   const plannedMeta: CachedImageMeta = {
     width: dims.width,
     height: dims.height,

@@ -33,7 +33,7 @@ export default defineConfig({
 })
 ```
 
-Variants are encoded with ImageMagick (`magick` on `PATH`). At most half your CPU cores (capped at 8) encode concurrently, each single-threaded with a 512 MiB memory limit and 2-minute timeout so large sites stay within shared CI hosts. Each image is decoded once per format and resized across all widths in a single pass. If encoding fails, Prunelle prints the file, widths, and ImageMagick error, and falls back to the original asset when no variant succeeds.
+WebP variants and JPEG/PNG/WebP/GIF metadata run natively in-process via Bun 1.5's `Bun.Image` SIMD pipeline — no external `magick` binary is required when using `formats: ['webp']` or `processImage()` to WebP. Formats `Bun.Image` does not encode on Linux (such as AVIF) and SVG-to-PNG `shareCard()` rendering fall back to ImageMagick (`magick` on `PATH`, or `rsvg-convert` for SVG). At most half your CPU cores (capped at 8) encode concurrently, each single-threaded with a 512 MiB memory limit and 2-minute timeout so large sites stay within shared CI hosts. Each image is decoded once per format and resized across all widths in a single pass. If encoding fails, Prunelle prints the file, widths, and encoder error, and falls back to the original asset when no variant succeeds.
 
 EXIF orientation is respected automatically: a sideways phone photo reports its displayed width and height, matching its generated variants.
 

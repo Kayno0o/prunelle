@@ -502,6 +502,13 @@ describe('@prunellejs/jobs (#9)', () => {
       expect(() => parseCron('*/0 * * * *')).toThrow(RangeError)
       expect(() => parseCron('0 0 31 2 *')).toThrow(RangeError)
       expect(() => assertValidTimeZone('Mars/Olympus_Mons')).toThrow(RangeError)
+      expect(() => assertValidTimeZone('+02:00')).toThrow(RangeError)
+
+      // DOM+DOW POSIX OR semantics, */1 wildcard equivalence, and leap-day scheduling
+      expect(nextCronTick(parseCron('0 0 15 * FRI'), Date.UTC(2026, 0, 1), 'UTC')).toBe(Date.UTC(2026, 0, 2))
+      expect(nextCronTick(parseCron('0 0 */1 * MON'), Date.UTC(2026, 0, 1), 'UTC')).toBe(Date.UTC(2026, 0, 5))
+      expect(nextCronTick(parseCron('0 0 31 2 MON'), Date.UTC(2026, 0, 1), 'UTC')).toBe(Date.UTC(2026, 1, 2))
+      expect(nextCronTick(parseCron('0 0 29 2 *'), Date.UTC(2026, 0, 1), 'UTC')).toBe(Date.UTC(2028, 1, 29))
 
       const jobs = createJobs()
       expect(() => jobs.schedule('bad-cron', 'not a cron', () => {})).toThrow('@prunellejs/jobs:')
@@ -600,6 +607,17 @@ describe('@prunellejs/jobs (#9)', () => {
       // 02:45 still exists on Lord Howe spring day -> not shifted
       expect(nextCronTick(parseCron('45 2 * * *'), Date.parse('2026-10-03T12:00:00Z'), 'Australia/Lord_Howe'))
         .toBe(Date.parse('2026-10-03T15:45:00.000Z'))
+      // Wildcard-hour schedules on Lord Howe spring day skip missing minutes rather than shifting them into real minutes
+      expect(nextCronTick(parseCron('15,40 * * * *'), Date.parse('2026-10-03T15:10:00Z'), 'Australia/Lord_Howe'))
+        .toBe(Date.parse('2026-10-03T15:40:00.000Z'))
+      expect(nextCronTick(parseCron('0 * * * *'), Date.parse('2026-10-03T15:29:00Z'), 'Australia/Lord_Howe'))
+        .toBe(Date.parse('2026-10-03T16:00:00.000Z'))
+      expect(matchesCron(parseCron('0 * * * *'), Date.parse('2026-10-03T15:30:00Z'), 'Australia/Lord_Howe')).toBe(false)
+      // Fixed-hour schedule matching both a skipped hour (02:30) and the post-gap hour (03:30) fires for both
+      expect(collectTicks('30 2,3 * * *', 'Europe/Paris', '2026-03-28T23:00:00Z', '2026-03-29T05:00:00Z')).toEqual([
+        '2026-03-29T01:00:00.000Z',
+        '2026-03-29T01:30:00.000Z',
+      ])
       // Lord Howe autumn fall-back: 2026-04-05 01:30..01:59 repeated (14:30Z..14:59Z and 15:00Z..15:29Z)
       expect(collectTicks('45 1 * * *', 'Australia/Lord_Howe', '2026-04-03T12:00:00Z', '2026-04-06T12:00:00Z')).toEqual([
         '2026-04-03T14:45:00.000Z',

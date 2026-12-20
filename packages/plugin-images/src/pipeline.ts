@@ -5,6 +5,7 @@ import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'nod
 import { availableParallelism } from 'node:os'
 import { basename, extname, join } from 'node:path'
 import { pickFallbackWidth } from './helpers'
+import { canNativeEncodeFormat, nativeEncodeBytes, nativeImageDimensions, toArrayBufferView } from './native'
 
 export const ALLOWED_IMAGE_EXTS = new Set([
   '.png',
@@ -29,12 +30,20 @@ const MAGICK_TIMEOUT_MS = 120_000
 const UTF8_DECODER = new TextDecoder()
 
 // Resolved from the current PATH, as `hasMagick()` checks it: a bare `magick` would come from the PATH the process started with.
-let magickBin: { path: string | undefined, bin: string } | undefined
-function magickBinary(): string {
+let magickBin: { path: string | undefined, bin: string | null } | undefined
+function resolveMagickBinary(): string | null {
   const path = process.env.PATH
   if (magickBin === undefined || magickBin.path !== path)
-    magickBin = { path, bin: Bun.which('magick', { PATH: path ?? '' }) ?? 'magick' }
+    magickBin = { path, bin: (path ?? '') !== '' ? Bun.which('magick', { PATH: path! }) : null }
   return magickBin.bin
+}
+
+export function hasMagickBinary(): boolean {
+  return resolveMagickBinary() !== null
+}
+
+function magickBinary(): string {
+  return resolveMagickBinary() ?? 'magick'
 }
 
 /** Every profile goes (EXIF with its GPS position, XMP, IPTC) except the ICC one, which `-strip` also drops and which keeps a wide-gamut photo in its colours. */
@@ -119,8 +128,13 @@ function parseMagickDimensions(stdout: string): { width: number, height: number 
   return QUARTER_TURNS.has(parts[2] ?? '') ? { width: h, height: w } : { width: w, height: h }
 }
 
-/** The size the variants will have, after `-auto-orient`, for a file whose header prunelle cannot read. */
+/** The size the variants will have, after orientation, via `Bun.Image` first and `magick identify` as fallback. */
 export async function identifyImageAsync(filePath: string): Promise<{ width: number, height: number } | undefined> {
+  const native = await nativeImageDimensions(filePath)
+  if (native !== undefined)
+    return native
+  if (!hasMagickBinary())
+    return undefined
   const result = await runMagick(['identify', '-ping', '-format', '%w %h %[orientation]', `${filePath}[0]`])
   if (!result.ok)
     return undefined
@@ -145,11 +159,63 @@ function variantTmpPath(dstPath: string): string {
   return `${stem}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}${ext}`
 }
 
+function writeVariantAtomic(dstPath: string, bytes: Uint8Array): void {
+  const tmpPath = variantTmpPath(dstPath)
+  writeFileSync(tmpPath, bytes)
+  try {
+    renameSync(tmpPath, dstPath)
+  }
+  catch {
+    rmSync(tmpPath, { force: true })
+  }
+}
+
+async function encodeFormatNative(srcPath: string, jobs: readonly VariantEncodeJob[]): Promise<'done' | 'fallback'> {
+  const first = jobs[0]!
+  let srcBytes: Uint8Array<ArrayBuffer>
+  try {
+    srcBytes = toArrayBufferView(await Bun.file(srcPath).bytes())
+  }
+  catch {
+    return 'fallback'
+  }
+  await takeSlot()
+  try {
+    const probe = await nativeEncodeBytes(srcBytes, { width: first.width, format: first.format, quality: first.quality })
+    if (!probe.ok) {
+      if (hasMagickBinary())
+        return 'fallback'
+      if (!probe.unsupported)
+        console.warn(`@prunellejs/images: could not encode ${srcPath} at ${jobs.map(j => `${j.width}w`).join(', ')} (${first.format}), so those variants are left out: ${probe.error}`)
+      return 'done'
+    }
+    writeVariantAtomic(first.cachedFile, probe.bytes)
+    const missing: number[] = []
+    let lastError = ''
+    await Promise.all(jobs.slice(1).map(async (job) => {
+      const encoded = await nativeEncodeBytes(srcBytes, { width: job.width, format: job.format, quality: job.quality })
+      if (encoded.ok) {
+        writeVariantAtomic(job.cachedFile, encoded.bytes)
+      }
+      else {
+        missing.push(job.width)
+        lastError = encoded.error
+      }
+    }))
+    if (missing.length > 0)
+      console.warn(`@prunellejs/images: could not encode ${srcPath} at ${missing.sort((a, b) => a - b).map(w => `${w}w`).join(', ')} (${first.format}), so those variants are left out: ${lastError || 'no output'}`)
+    return 'done'
+  }
+  finally {
+    releaseSlot()
+  }
+}
+
 /**
  * Writes one format's variants of an image in a single `magick` run: the source is decoded and oriented once, kept as `mpr:src`, and each width resized from it.
  * A run that fails part way keeps the variants it wrote before failing, and warns with the widths it left out.
  */
-async function encodeFormatAsync(srcPath: string, jobs: readonly VariantEncodeJob[]): Promise<void> {
+async function encodeFormatMagick(srcPath: string, jobs: readonly VariantEncodeJob[]): Promise<void> {
   const tmpPaths = jobs.map(job => variantTmpPath(job.cachedFile))
   const result = await runMagick([
     `${srcPath}[0]`,
@@ -183,6 +249,17 @@ async function encodeFormatAsync(srcPath: string, jobs: readonly VariantEncodeJo
   }
   if (missing.length > 0)
     console.warn(`@prunellejs/images: magick could not encode ${srcPath} at ${missing.map(w => `${w}w`).join(', ')} (${jobs[0]!.format}), so those variants are left out: ${result.error || 'no output'}`)
+}
+
+async function encodeFormatAsync(srcPath: string, jobs: readonly VariantEncodeJob[]): Promise<void> {
+  const format = jobs[0]!.format
+  if (canNativeEncodeFormat(format) || process.platform !== 'linux') {
+    if (await encodeFormatNative(srcPath, jobs) === 'done')
+      return
+  }
+  if (!hasMagickBinary())
+    return
+  await encodeFormatMagick(srcPath, jobs)
 }
 
 /** Encodes the jobs not in the cache yet, one `magick` run per format, and returns every job whose file is now in the cache, in plan order. */

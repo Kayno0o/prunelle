@@ -49,12 +49,8 @@ function rawOrPrefixedExifOrientation(view: DataView, start: number, end: number
   return tiffIfdInfo(view, start, end).orientation
 }
 
-/** PNG: IHDR width/height, swapped when an eXIf or ImageMagick orNT chunk carries orientation 5..8. */
-function pngDimensions(bytes: Uint8Array, view: DataView): { width: number, height: number } | undefined {
-  const width = view.getUint32(16)
-  const height = view.getUint32(20)
-  if (width === 0 || height === 0)
-    return undefined
+/** PNG: EXIF orientation from an eXIf or ImageMagick orNT chunk (1 when absent). */
+function pngOrientation(bytes: Uint8Array, view: DataView): number {
   const len = bytes.byteLength
   let orientation = 1
   let at = 8
@@ -78,7 +74,30 @@ function pngDimensions(bytes: Uint8Array, view: DataView): { width: number, heig
     }
     at = dataEnd + 4
   }
-  return applyOrientation(width, height, orientation)
+  return orientation
+}
+
+/** PNG: IHDR width/height, swapped when an eXIf or ImageMagick orNT chunk carries orientation 5..8. */
+function pngDimensions(bytes: Uint8Array, view: DataView): { width: number, height: number } | undefined {
+  const width = view.getUint32(16)
+  const height = view.getUint32(20)
+  if (width === 0 || height === 0)
+    return undefined
+  return applyOrientation(width, height, pngOrientation(bytes, view))
+}
+
+/** WebP VP8X: EXIF orientation from an EXIF chunk (1 when absent). */
+function webpOrientation(view: DataView, len: number): number {
+  let at = 12
+  while (at + 8 <= len) {
+    const size = view.getUint32(at + 4, true)
+    if (size > len - at - 8)
+      break
+    if (view.getUint32(at) === 0x45584946)
+      return rawOrPrefixedExifOrientation(view, at + 8, at + 8 + size)
+    at += 8 + size + (size & 1)
+  }
+  return 1
 }
 
 /** WebP, RIFF....WEBP: the VP8X, VP8L or VP8 chunk's size, swapped when a VP8X EXIF chunk carries orientation 5..8. */
@@ -89,19 +108,7 @@ function webpDimensions(bytes: Uint8Array, view: DataView): { width: number, hei
   if (chunk === 0x56503858) {
     const width = 1 + (bytes[24]! | (bytes[25]! << 8) | (bytes[26]! << 16))
     const height = 1 + (bytes[27]! | (bytes[28]! << 8) | (bytes[29]! << 16))
-    let orientation = 1
-    let at = 12
-    while (at + 8 <= len) {
-      const size = view.getUint32(at + 4, true)
-      if (size > len - at - 8)
-        break
-      if (view.getUint32(at) === 0x45584946) {
-        orientation = rawOrPrefixedExifOrientation(view, at + 8, at + 8 + size)
-        break
-      }
-      at += 8 + size + (size & 1)
-    }
-    return applyOrientation(width, height, orientation)
+    return applyOrientation(width, height, webpOrientation(view, len))
   }
   // VP8L lossless
   if (chunk === 0x5650384C && len >= 25 && bytes[20] === 0x2F) {
@@ -115,6 +122,19 @@ function webpDimensions(bytes: Uint8Array, view: DataView): { width: number, hei
     return width > 0 && height > 0 ? { width, height } : undefined
   }
   return undefined
+}
+
+/** EXIF orientation (1..8) for PNG (`eXIf`/`orNT`) and WebP (`EXIF`), which `Bun.Image`'s JPEG-only `autoOrient` does not rotate. */
+export function readNonJpegOrientation(bytes: Uint8Array): number {
+  const len = bytes.byteLength
+  if (len < 24)
+    return 1
+  const view = new DataView(bytes.buffer, bytes.byteOffset, len)
+  if (view.getUint32(0) === 0x89504E47 && view.getUint32(4) === 0x0D0A1A0A)
+    return pngOrientation(bytes, view)
+  if (len >= 30 && view.getUint32(0) === 0x52494646 && view.getUint32(8) === 0x57454250 && view.getUint32(12) === 0x56503858)
+    return webpOrientation(view, len)
+  return 1
 }
 
 interface IsoBox {

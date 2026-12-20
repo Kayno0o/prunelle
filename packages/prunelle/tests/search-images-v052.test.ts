@@ -361,7 +361,8 @@ cat "${pngFile}"
 
       const { cardUrl, imgUrl } = runWithAppContext(appCtx, () => {
         const card = shareCard({ title: 'Transient Card' })
-        const asset = optimizeImageFile(pngFile, { widths: [1], formats: ['webp'], cacheDir: join(dir, 'cache') })
+        // AVIF uses magick on Linux so the failing fake magick exercises transient encoder retry.
+        const asset = optimizeImageFile(pngFile, { widths: [1], formats: ['avif'], cacheDir: join(dir, 'cache') })
         return { cardUrl: card, imgUrl: asset.src }
       })
 
@@ -374,7 +375,7 @@ cat "${pngFile}"
       expect(c2!.headers.get('content-type')).toBe('image/png')
       expect(c2!.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
 
-      // 2. optimizeImageFile: fail -> no-store raw PNG fallback -> retry -> immutable WebP
+      // 2. optimizeImageFile: fail -> no-store raw PNG fallback -> retry -> immutable AVIF
       // Reset magickState since shareCard's first failure also fell through to magick!
       rmSync(magickState, { force: true })
       const i1 = await store.serve(imgUrl, new Request(`http://localhost${imgUrl}`))
@@ -382,7 +383,7 @@ cat "${pngFile}"
       expect(i1!.headers.get('cache-control')).toBe('no-store')
 
       const i2 = await store.serve(imgUrl, new Request(`http://localhost${imgUrl}`))
-      expect(i2!.headers.get('content-type')).toBe('image/webp')
+      expect(i2!.headers.get('content-type')).toBe('image/avif')
       expect(i2!.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
     }
     finally {
@@ -1119,7 +1120,7 @@ describe('#386 @prunellejs/images — ogsrc retention, async failure safety, GIF
       `)
       await expect(build({ root: cardApp, plugins: [images()] })).rejects.toThrow('failed to rasterize')
 
-      // 2. optimizeImageFile encoding failure during prerender build
+      // 2. optimizeImageFile encoding failure during prerender build (AVIF needs magick on Linux)
       const mdApp = makeTemp('prunelle-md-fail-')
       mkdirSync(join(mdApp, 'src/routes'), { recursive: true })
       writeFileSync(join(mdApp, 'hero.png'), VALID_1X1_PNG)
@@ -1127,11 +1128,11 @@ describe('#386 @prunellejs/images — ogsrc retention, async failure safety, GIF
         import { optimizeImageFile } from ${JSON.stringify(join(import.meta.dir, '../../plugin-images/src/plugin.ts'))}
         export const prerender = true
         export default function Home() {
-          const hero = optimizeImageFile(${JSON.stringify(join(mdApp, 'hero.png'))}, { widths: [1], formats: ['webp'] })
+          const hero = optimizeImageFile(${JSON.stringify(join(mdApp, 'hero.png'))}, { widths: [1], formats: ['avif'] })
           return <main><img src={hero.src} width={hero.width} height={hero.height} alt="" /></main>
         }
       `)
-      await expect(build({ root: mdApp, plugins: [images({ widths: [1], formats: ['webp'] })] })).rejects.toThrow('failed to encode')
+      await expect(build({ root: mdApp, plugins: [images({ widths: [1], formats: ['avif'] })] })).rejects.toThrow('failed to encode')
     }
     finally {
       process.env.PATH = prevPath
