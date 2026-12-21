@@ -1,6 +1,6 @@
 {
   "name": "@prunellejs/seo",
-  "version": "0.13.1",
+  "version": "0.14.0",
   "description": "SEO meta, JSON-LD and sitemap plugin for Prunelle",
   "license": "MIT",
   "type": "module",
@@ -24,6 +24,6 @@
     "oxc-parser": "^0.155.0"
   },
   "peerDependencies": {
-    "prunelle": "^0.13.1"
+    "prunelle": "^0.14.0"
   }
 }
