@@ -141,6 +141,8 @@ for (const [name, spec] of backends) {
     it('hands a new subscriber only the messages published after it subscribed', async () => {
       const [a, b] = await twoProcesses(spec(), FAST_STORE)
       await b.publish('live', 'before')
+      // Stamp `before` outside `newestBefore`'s clock-sync query tolerance so a slow query under load cannot pull it into the subscribe window.
+      await b.sql`update prunelle_messages set at = at - 10000`
       const received: string[] = []
       a.subscribe('live', payload => received.push(payload))
       await readingFrom(a, b)

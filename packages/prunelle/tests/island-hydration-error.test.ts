@@ -14,6 +14,7 @@ import { parseIslandProps } from '../src/dom/revive'
 import { onMount, signal } from '../src/reactivity/index'
 import * as ssrRt from '../src/ssr/index'
 import { writeIslandChunk } from './built-island'
+import { until } from './helpers/until'
 
 describe('a failed island hydration (#3607)', () => {
   it('names the component in dev and only the chunk in production', async () => {
@@ -31,7 +32,7 @@ describe('a failed island hydration (#3607)', () => {
         island.setAttribute('c', chunk)
         island.setAttribute('h', 'client')
         document.body.appendChild(island)
-        await new Promise(resolve => setTimeout(resolve, 30))
+        await until(() => log.mock.calls.length > 0)
         island.remove()
         return String(log.mock.calls[0]?.[0])
       }
@@ -69,7 +70,7 @@ describe('#3631 island props script, serialization, <pru-slot>, and $hydrate edg
       island.setAttribute('c', chunk)
       island.innerHTML = '<p>hi</p><script type="application/json" data-pru-props>{"count":7}</script><script type="application/ld+json">{"@type":"WebPage"}</script><div data-ext>ext</div>'
       document.body.appendChild(island)
-      await new Promise(r => setTimeout(r, 25))
+      await until(() => seen.length === 1)
       expect(seen).toEqual([{ count: 7 }])
       // Props script removed, but JSON-LD and extension node untouched
       expect(island.querySelector('script[data-pru-props]')).toBeNull()
@@ -80,7 +81,7 @@ describe('#3631 island props script, serialization, <pru-slot>, and $hydrate edg
       island.remove()
       await Promise.resolve()
       document.body.appendChild(island)
-      await new Promise(r => setTimeout(r, 25))
+      await until(() => seen.length === 2)
       expect(seen).toEqual([{ count: 7 }, { count: 7 }])
       island.remove()
     }
@@ -199,7 +200,8 @@ describe('#3631 island props script, serialization, <pru-slot>, and $hydrate edg
     try {
       defineIslandElement()
       document.body.innerHTML = html
-      await new Promise(r => setTimeout(r, 30))
+      await until(() => Boolean((document.querySelector('#hidden-slot #toggle') as { $$click?: unknown } | null)?.$$click)
+        && Boolean((document.querySelector('#client-slot #toggle') as { $$click?: unknown } | null)?.$$click))
 
       // 1. Initially hidden slot appears on first toggle and survives hide/re-show
       const hiddenSec = document.querySelector('#hidden-slot')!
@@ -251,7 +253,7 @@ describe('#3631 island props script, serialization, <pru-slot>, and $hydrate edg
       expect(observed.length).toBe(1)
       expect(observed[0]!.target.id).toBe('box')
       observed[0]!.cb([{ isIntersecting: true }])
-      await new Promise(r => setTimeout(r, 20))
+      await until(() => mounts.length === 1)
       expect(mounts).toEqual(['slot'])
 
       // 2. Text-only island — temporarily sets display: inline so IntersectionObserver can fire, then restores display
@@ -264,7 +266,7 @@ describe('#3631 island props script, serialization, <pru-slot>, and $hydrate edg
       expect(observed[1]!.target).toBe(textIsland)
       expect(textIsland.style.display).toBe('inline')
       observed[1]!.cb([{ isIntersecting: true }])
-      await new Promise(r => setTimeout(r, 20))
+      await until(() => mounts.length === 2)
       expect(mounts).toEqual(['slot', 'text'])
       expect(textIsland.style.display).toBe('')
     }
@@ -369,7 +371,7 @@ describe('#3631 island props script, serialization, <pru-slot>, and $hydrate edg
       expect(island.querySelector('button')!.textContent).toBe('0')
 
       expect(press({ key: 'k', metaKey: true }).defaultPrevented).toBe(true)
-      await new Promise(r => setTimeout(r, 30))
+      await until(() => island.querySelector('button')!.textContent === '1')
       expect(island.querySelector('button')!.textContent).toBe('1')
     }
     finally {
@@ -392,7 +394,7 @@ describe('island chunk URLs (#3654)', () => {
         island.setAttribute('c', chunk)
         island.setAttribute('h', 'client')
         document.body.appendChild(island)
-        await new Promise(resolve => setTimeout(resolve, 30))
+        await until(() => log.mock.calls.length > 0)
         island.remove()
         return log.mock.calls.length > 0
       }
@@ -410,8 +412,6 @@ describe('island chunk URLs (#3654)', () => {
 })
 
 describe('#235 island and event runtime failures', () => {
-  const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
-
   it('replays the click that retries a chunk which failed to load, once', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'prunelle-235-retry-'))
     const chunk = join(dir, 'late.mjs')
@@ -427,7 +427,7 @@ describe('#235 island and event runtime failures', () => {
       document.body.appendChild(island)
       const btn = island.querySelector('button')!
       btn.click()
-      await wait(30)
+      await until(() => log.mock.calls.length === 1)
       expect(log.mock.calls.length).toBe(1)
       expect(btn.textContent).toBe('0')
 
@@ -442,7 +442,7 @@ describe('#235 island and event runtime failures', () => {
         }
       `)
       btn.click()
-      await wait(40)
+      await until(() => island.querySelector('button')!.textContent === '1')
       expect(island.querySelector('button')!.textContent).toBe('1')
     }
     finally {
@@ -462,7 +462,7 @@ describe('#235 island and event runtime failures', () => {
       island.setAttribute('c', '//evil.example/x.js')
       island.setAttribute('h', 'client')
       document.body.appendChild(island)
-      await wait(30)
+      await until(() => log.mock.calls.length > 0)
       expect(log.mock.calls.map(c => String(c[0]))).toEqual(['[pru-island] refused chunk URL //evil.example/x.js: it must be on this origin.'])
     }
     finally {
