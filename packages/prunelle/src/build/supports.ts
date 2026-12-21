@@ -103,7 +103,7 @@ function mergeNodes(nodes: CssNode[], inRule: boolean): CssNode[] {
   for (const node of nodes) {
     if ('text' in node) {
       out.push(node)
-      if (!inRule && node.text.replace(COMMENTS_RE, '').trim() !== '')
+      if (node.text.replace(COMMENTS_RE, '').trim() !== '')
         previous = undefined
       continue
     }

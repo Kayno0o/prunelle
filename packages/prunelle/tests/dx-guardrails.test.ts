@@ -351,13 +351,17 @@ describe('DX Guardrails, Rich Island Props, Progressive Form Errors & Tailwind A
 
     const plugin = tailwind({ css: 'src/app.css' })
     expect(typeof plugin.bunPlugins).toBe('function')
-    const resolved = (plugin.bunPlugins as (info: { root: string, assetPrefix: string, minify: boolean }) => unknown[])({
+    const resolver = plugin.bunPlugins as (info: { root: string, assetPrefix: string, minify: boolean, target: 'client' | 'server' | 'compile' }) => unknown[]
+    const resolved = resolver({
       root: dir,
       assetPrefix: '/_pru',
       minify: true,
+      target: 'client',
     })
     expect(resolved.length).toBe(1)
     expect((resolved[0] as { name: string }).name).toBe('mock-tw')
+    expect(resolver({ root: dir, assetPrefix: '/_pru', minify: true, target: 'server' })).toEqual([])
+    expect(resolver({ root: dir, assetPrefix: '/_pru', minify: true, target: 'compile' })).toEqual([])
   })
 })
 

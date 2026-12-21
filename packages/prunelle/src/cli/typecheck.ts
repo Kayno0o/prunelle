@@ -1,7 +1,7 @@
 // The app's typecheck, shared by `prunelle check` and `prunelle dev`: `bun check` first, else the app's or the PATH's tsgo or tsc.
 
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { isAbsolute, join, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 
 /** Whether the app was typechecked, with which tool, or why it was not. */
 export type TypecheckRun = { ran: true, tool: string } | { ran: false, reason: string }
@@ -89,24 +89,87 @@ interface AotExplainEntry {
   inDependency?: unknown
 }
 
-function appRelPath(root: string, file: string, skipFile?: string): string | undefined {
+function parseJsonFile<T>(file: string): T | undefined {
+  if (!existsSync(file))
+    return undefined
+  try {
+    return Bun.JSONC.parse(readFileSync(file, 'utf8')) as T
+  }
+  catch {
+    return undefined
+  }
+}
+
+function workspaceRootFor(root: string): string {
+  let dir = resolve(root)
+  for (;;) {
+    const pkg = parseJsonFile<{ workspaces?: unknown }>(join(dir, 'package.json'))
+    if (pkg?.workspaces !== undefined)
+      return dir
+    const parent = dirname(dir)
+    if (parent === dir)
+      return resolve(root)
+    dir = parent
+  }
+}
+
+function readTsconfigPaths(tsconfigPath: string, root: string): Record<string, string[]> {
+  const merged: Record<string, string[]> = {}
+  const visited = new Set<string>()
+  const visit = (file: string): void => {
+    const abs = resolve(file)
+    if (visited.has(abs))
+      return
+    visited.add(abs)
+    const parsed = parseJsonFile<{ extends?: string | string[], compilerOptions?: { paths?: Record<string, string[]> } }>(abs)
+    if (parsed === undefined)
+      return
+    const dir = dirname(abs)
+    const bases = typeof parsed.extends === 'string' ? [parsed.extends] : Array.isArray(parsed.extends) ? parsed.extends : []
+    for (const base of bases) {
+      if (base.startsWith('.')) {
+        const next = resolve(dir, base)
+        visit(existsSync(next) ? next : `${next}.json`)
+      }
+    }
+    if (parsed.compilerOptions?.paths !== undefined) {
+      for (const [key, targets] of Object.entries(parsed.compilerOptions.paths)) {
+        merged[key] = targets.map((t) => {
+          const rel = relative(root, resolve(dir, t)).replaceAll('\\', '/')
+          return rel.startsWith('.') ? rel : `./${rel}`
+        })
+      }
+    }
+  }
+  visit(tsconfigPath)
+  return merged
+}
+
+function appRelPath(root: string, wsRoot: string, file: string, skipFiles?: ReadonlySet<string>): string | undefined {
   const abs = isAbsolute(file) ? file : resolve(root, file)
-  if (skipFile !== undefined && abs === skipFile)
+  if (skipFiles !== undefined && skipFiles.has(abs))
     return undefined
-  const rel = relative(root, abs).replaceAll('\\', '/')
-  if (rel === '' || rel.startsWith('..') || rel.includes('/node_modules/') || rel.startsWith('node_modules/'))
+  const wsRel = relative(wsRoot, abs).replaceAll('\\', '/')
+  if (wsRel === '' || wsRel.startsWith('..') || wsRel.includes('/node_modules/') || wsRel.startsWith('node_modules/'))
     return undefined
-  return rel
+  return relative(root, abs).replaceAll('\\', '/')
 }
 
 /** Runs Bun 1.5's `bun check --aot --explain=json` on the app's entry files, reporting AOT errors and in-loop slow-path warnings belonging to the app. */
 export async function runAotCheck(root: string, entries: readonly string[]): Promise<{ run: TypecheckRun, errors: string[], warnings: string[] }> {
   if (entries.length === 0)
     return { run: { ran: false, reason: 'no entry files to check for AOT' }, errors: [], warnings: [] }
+  const wsRoot = workspaceRootFor(root)
   const tsconfigPath = join(root, 'tsconfig.json')
+  const suffix = `${process.pid}-${Math.random().toString(36).slice(2, 8)}`
   // Bun's AOT check skips exported functions nothing calls; a temporary synthetic entry imports every route/config module and reaches its exported functions.
-  const entryName = `.prunelle-aot-check-${process.pid}-${Math.random().toString(36).slice(2, 8)}.ts`
+  const entryName = `.prunelle-aot-check-${suffix}.ts`
   const entryPath = join(root, entryName)
+  // `bun check --aot` does not load BunPlugins, so virtual `~icons/*` imports need a typed stub mapped via a temporary tsconfig.
+  const iconsStubName = `.prunelle-aot-icons-${suffix}.ts`
+  const iconsStubPath = join(root, iconsStubName)
+  const aotTsconfigName = `.prunelle-aot-tsconfig-${suffix}.json`
+  const aotTsconfigPath = join(root, aotTsconfigName)
   const lines: string[] = []
   entries.forEach((file, i) => {
     const rel = relative(root, file).replaceAll('\\', '/').replace(/\.tsx?$/, '')
@@ -116,13 +179,24 @@ export async function runAotCheck(root: string, entries: readonly string[]): Pro
   lines.push(`const mods = [${entries.map((_, i) => `m${i}`).join(', ')}]`)
   lines.push('for (const mod of mods) { for (const v of Object.values(mod)) { if (typeof v === "function") (v as (...a: never[]) => unknown)() } }')
   writeFileSync(entryPath, `${lines.join('\n')}\n`)
+  writeFileSync(iconsStubPath, 'export default { body: "", width: 24, height: 24 }\n')
+  const hasTsconfig = existsSync(tsconfigPath)
+  const paths = hasTsconfig ? readTsconfigPaths(tsconfigPath, root) : {}
+  paths['~icons/*'] ??= [`./${iconsStubName}`]
+  writeFileSync(aotTsconfigPath, JSON.stringify({
+    ...(hasTsconfig ? { extends: './tsconfig.json' } : {}),
+    compilerOptions: { paths },
+  }))
+  const skipFiles = new Set([resolve(entryPath), resolve(iconsStubPath)])
   let res: { code: number, out: string }
   try {
-    const cmd = [process.execPath, 'check', '--no-script', '--aot', '--explain=json', ...(existsSync(tsconfigPath) ? ['-p', tsconfigPath] : []), entryName]
+    const cmd = [process.execPath, 'check', '--no-script', '--aot', '--explain=json', '-p', aotTsconfigPath, entryName]
     res = await spawnText(cmd, root)
   }
   finally {
     rmSync(entryPath, { force: true })
+    rmSync(iconsStubPath, { force: true })
+    rmSync(aotTsconfigPath, { force: true })
   }
   const errors: string[] = []
   const warnings: string[] = []
@@ -133,7 +207,7 @@ export async function runAotCheck(root: string, entries: readonly string[]): Pro
       try {
         const entry = JSON.parse(trimmed) as AotExplainEntry
         if (entry.level === 'warn' && entry.inDependency !== true && typeof entry.file === 'string' && typeof entry.line === 'number' && typeof entry.column === 'number' && typeof entry.message === 'string') {
-          const rel = appRelPath(root, entry.file, entryPath)
+          const rel = appRelPath(root, wsRoot, entry.file, skipFiles)
           if (rel !== undefined) {
             const code = typeof entry.why === 'string' ? entry.why : 'slow-path'
             const fix = typeof entry.fix === 'string' && entry.fix !== '' ? `: ${entry.fix}` : ''
@@ -151,13 +225,13 @@ export async function runAotCheck(root: string, entries: readonly string[]): Pro
   }
   const rawText = nonJsonLines.join('\n').trim()
   for (const [, file, line, col, message] of rawText.matchAll(AOT_WARNING_RE)) {
-    const rel = appRelPath(root, file!, entryPath)
+    const rel = appRelPath(root, wsRoot, file!, skipFiles)
     if (rel !== undefined)
       warnings.push(`${rel}:${line}:${col}: warning: [aot] ${message}`)
   }
   if (res.code !== 0) {
     for (const err of typeErrors(rawText, root)) {
-      if (err.file === undefined || appRelPath(root, err.file, entryPath) !== undefined)
+      if (err.file === undefined || appRelPath(root, wsRoot, err.file, skipFiles) !== undefined)
         errors.push(formatTypecheckError(err))
     }
   }

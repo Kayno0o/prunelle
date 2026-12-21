@@ -81,10 +81,13 @@ export function tailwind(options: TailwindPluginOptions = {}): PrunellePlugin {
       if (ctx.inject(UI_LAYER_SERVICE) === true)
         ctx.addHead(UI_LAYER_ORDER_TAG)
     },
-    bunPlugins: options.bunPlugin !== undefined
-      ? [options.bunPlugin]
+    bunPlugins: ({ root, target }) => {
+      if (target !== 'client')
+        return []
       // A missing plugin is reported by build() and check(), not here.
-      : ({ root }) => [loadDefaultTailwindPlugin(root)].filter(plugin => plugin !== undefined),
+      const plugin = options.bunPlugin ?? loadDefaultTailwindPlugin(root)
+      return plugin !== undefined ? [plugin] : []
+    },
     check(ctx) {
       for (const message of problems(ctx.root))
         ctx.error(message)

@@ -232,6 +232,9 @@ describe('CSS rules with multiple color-mix() declarations (#573)', () => {
       expect(css).toContain('--b:color-mix(insrgb,var(--z)12%,transparent)')
       expect(css).toContain('background-color:color-mix(insrgb,var(--bg)80%,transparent)')
       expect(css).toContain('border:1pxsolidcolor-mix(insrgb,var(--bd)50%,transparent)')
+      // Each color-mix() override must stay AFTER its fallback declaration in the cascade.
+      expect(css.indexOf('--b:color-mix(insrgb,var(--z)12%,transparent)')).toBeGreaterThan(css.indexOf('--b:var(--z)'))
+      expect(css.indexOf('border:1pxsolidcolor-mix(insrgb,var(--bd)50%,transparent)')).toBeGreaterThan(css.indexOf('border:1pxsolidvar(--bd)'))
     }
   })
 

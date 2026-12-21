@@ -215,4 +215,66 @@ describe('every first-party plugin in a compiled binary', () => {
       await allowServer.stop()
     }
   }, 120_000)
+
+  it('registers each plugin bunPlugins only once during AOT --compile and skips tailwind CSS plugin on compile', async () => {
+    const root = makeTemp('prunelle-compile-dedup-')
+    linkWorkspacePackages(root)
+    const runDir = makeTemp('prunelle-compile-dedup-run-')
+    mkdirSync(join(root, 'src/routes'), { recursive: true })
+    writeFileSync(join(root, 'src/app.css'), 'body { color: #123456; }\n')
+    writeFileSync(join(root, 'src/routes/index.tsx'), 'export default function Home() { return <main><h1>Styled</h1></main> }\n')
+    writeFileSync(join(root, 'prunelle.config.ts'), `
+      import { defineConfig, definePlugin } from 'prunelle/config'
+      import { tailwind } from '@prunellejs/tailwind'
+      let compileBuildCalls = 0
+      const oncePlugin = definePlugin({
+        name: 'once-css-check',
+        bunPlugins: ({ target }) => target === 'client' ? [] : [{
+          name: 'once-virtual',
+          setup(b) {
+            if (target === 'compile')
+              compileBuildCalls++
+            b.onResolve({ filter: /^virtual:once$/ }, () => ({ path: 'virtual:once', namespace: 'once' }))
+            b.onLoad({ filter: /.*/, namespace: 'once' }, () => {
+              if (target === 'compile' && compileBuildCalls > 1)
+                throw new Error('bunPlugin registered twice in one Bun.build()')
+              return { contents: 'export const ok = true', loader: 'ts' }
+            })
+          },
+        }],
+      })
+      const mockTwPlugin = {
+        name: 'mock-tailwind-defer',
+        setup(b: import('bun').PluginBuilder) {
+          b.onLoad({ filter: /\\.css$/ }, async (args) => {
+            if (args.path.includes('/client/'))
+              throw new Error("Can't call .defer() more than once within an onLoad plugin")
+            return { contents: await Bun.file(args.path).text(), loader: 'css' as const }
+          })
+        },
+      }
+      export default defineConfig({
+        lang: 'en',
+        compliance: { legalNotice: false },
+        plugins: [tailwind({ bunPlugin: mockTwPlugin }), oncePlugin],
+      })
+    `)
+    writeFileSync(join(root, 'src/routes/once.ts'), `
+      // @ts-expect-error virtual test module
+      import { ok } from 'virtual:once'
+      export function GET() { return new Response(ok ? 'once-ok' : 'no') }
+    `)
+    const binPath = join(runDir, 'server-dedup')
+
+    await build({ root, compile: binPath, warnings: false })
+    const server = await startCompiled(binPath, runDir)
+    try {
+      expect(await (await fetch(`${server.url}/once`)).text()).toBe('once-ok')
+      const html = await (await fetch(`${server.url}/`)).text()
+      expect(html).toContain('Styled')
+    }
+    finally {
+      await server.stop()
+    }
+  }, 120_000)
 })

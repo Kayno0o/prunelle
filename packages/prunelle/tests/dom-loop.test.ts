@@ -510,6 +510,32 @@ describe('Phase 2: loop, select, setStyle, MathML/SVG, spread, Suspense reseed, 
     expect(ssrDiv.style.color).toBe('green')
     expect(ssrDiv.style.gap).toBe('')
     dispose()
+
+    // 3. When client state at hydration differs from SSR (e.g. module signal surviving a <Region> swap), setStyle applies it
+    const mismatchStrHost = document.createElement('div')
+    mismatchStrHost.innerHTML = '<div></div>'
+    const strDiv = mismatchStrHost.firstElementChild as HTMLElement
+    const strSig = signal('transform: rotate(90deg);')
+    const disposeStr = domIndex.hydrate(mismatchStrHost, () => {
+      const node = tDiv() as HTMLElement
+      domIndex.effect(() => domAttrs.setStyle(node, strSig.value))
+      return node
+    })
+    expect(strDiv.style.transform).toBe('rotate(90deg)')
+    disposeStr()
+
+    const mismatchObjHost = document.createElement('div')
+    mismatchObjHost.innerHTML = '<div style="color: red"></div>'
+    const objDiv = mismatchObjHost.firstElementChild as HTMLElement
+    const objSig = signal<Record<string, string>>({ color: 'blue', opacity: '0.5' })
+    const disposeObj = domIndex.hydrate(mismatchObjHost, () => {
+      const node = tDiv() as HTMLElement
+      domIndex.effect(() => domAttrs.setStyle(node, objSig.value))
+      return node
+    })
+    expect(objDiv.style.color).toBe('blue')
+    expect(objDiv.style.opacity).toBe('0.5')
+    disposeObj()
   })
 
   test('template() supports namespace mode (0 HTML, 1/true SVG, 2 MathML) and hydrates mixed-case SVG tags via localName', () => {

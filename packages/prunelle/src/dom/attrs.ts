@@ -136,6 +136,26 @@ function applyProp(style: CSSStyleDeclaration, prop: string, raw: string): void 
     style.setProperty(prop, val, priority)
 }
 
+function styleAttrMatches(attr: string | null, next: Record<string, string>): boolean {
+  let count = 0
+  for (const _ in next)
+    count++
+  if (attr === null || attr === '')
+    return count === 0
+  let matched = 0
+  for (const part of attr.split(';')) {
+    const colon = part.indexOf(':')
+    if (colon === -1)
+      continue
+    const key = part.slice(0, colon).trim().toLowerCase()
+    const val = part.slice(colon + 1).trim()
+    if (next[key] !== val)
+      return false
+    matched++
+  }
+  return matched === count
+}
+
 export function setStyle(el: HTMLElement, value: unknown): void {
   const prev = prevStyles?.get(el)
   if (value == null || value === false) {
@@ -154,7 +174,7 @@ export function setStyle(el: HTMLElement, value: unknown): void {
     if (prev === value)
       return
     ;(prevStyles ??= new WeakMap()).set(el, value)
-    if (prev === undefined && isHydrating())
+    if (prev === undefined && isHydrating() && (el.getAttribute('style') ?? '') === value)
       return
     if (value === '') {
       if (el.hasAttribute('style'))
@@ -171,7 +191,10 @@ export function setStyle(el: HTMLElement, value: unknown): void {
     })
     if (prev === undefined && isHydrating()) {
       ;(prevStyles ??= new WeakMap()).set(el, next)
-      return
+      if (styleAttrMatches(el.getAttribute('style'), next))
+        return
+      if (el.hasAttribute('style'))
+        el.style.cssText = ''
     }
     const prevObj = typeof prev === 'object' ? prev : undefined
     if (typeof prev === 'string' && prev !== '')

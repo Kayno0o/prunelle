@@ -564,6 +564,41 @@ describe('Phase 3: 10 hunted compiler bugs', () => {
       host.remove()
     })
   })
+
+  test('13. nested static .map() inside keyed reactive .map() does not hoist outer handler referencing inner param', async () => {
+    const src = `
+      import { signal } from 'prunelle'
+      const SLOTS = [0, 1] as const
+      export function Bracket(props: { onPick: (m: string, slot: number) => void }) {
+        const matches = signal(['m1', 'm2'])
+        return (
+          <div>
+            {matches.value.map(match => (
+              <div key={match}>
+                {SLOTS.map(slot => (
+                  <button type="button" onClick={() => props.onPick(match, slot)}>{match}:{slot}</button>
+                ))}
+              </div>
+            ))}
+          </div>
+        )
+      }
+    `
+    await withDom(() => {
+      const picked: Array<[string, number]> = []
+      const Bracket = evalDom(src, 'Bracket')
+      const host = document.createElement('div')
+      document.body.appendChild(host)
+      const dispose = domIndex.mount(host, () => Bracket({ onPick: (m: string, slot: number) => picked.push([m, slot]) }))
+      const btns = host.querySelectorAll('button')
+      expect(btns).toHaveLength(4)
+      ;(btns[0] as HTMLButtonElement).click()
+      ;(btns[3] as HTMLButtonElement).click()
+      expect(picked).toEqual([['m1', 0], ['m2', 1]])
+      dispose()
+      host.remove()
+    })
+  })
 })
 
 describe('Phase 3: #362 compiler wins (endMarker, isStaticPropExpr, static DOM prop folding)', () => {

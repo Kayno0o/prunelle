@@ -184,7 +184,15 @@ function compileLoopCall(
   if (isStaticArr) {
     const rawParams = compileParamList(ctx.code, params, scopeRewrites, ctx.compileExpression)
     const shadowed = withoutBindings(scopeRewrites, params)
-    const rowBody = match.isJsxBody ? compileRootJsx(ctx, match.body as JSXElement | JSXFragment, shadowed) : ctx.compileExpression(match.body, shadowed)
+    const prevHoist = ctx.loopHoist
+    ctx.loopHoist = undefined
+    let rowBody: string
+    try {
+      rowBody = match.isJsxBody ? compileRootJsx(ctx, match.body as JSXElement | JSXFragment, shadowed) : ctx.compileExpression(match.body, shadowed)
+    }
+    finally {
+      ctx.loopHoist = prevHoist
+    }
     return {
       isStatic: true,
       hoisted: [],

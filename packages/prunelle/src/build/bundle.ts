@@ -30,7 +30,7 @@ import { PUBLIC_ENV_FILE, publicEnvDefines, publicEnvModule, writePublicEnvFile 
 import { createServerBundlePlugin } from './server-plugin'
 
 export { createServerBundlePlugin }
-import { serverWorkerFiles } from './server-workers'
+import { serverWorkerFiles, workerOutput } from './server-workers'
 import { mergingSupports } from './supports'
 
 export interface BundleEnv {
@@ -504,12 +504,22 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
     workerFiles,
   })
 
+  const virtualFiles: Record<string, string> = { [entry.file]: entry.source }
+  const serverWorkerEntrypoints = workerFiles.map((file) => {
+    const rel = relPosix(serverRoot, file)
+    if (!rel.startsWith('../') && rel !== '..')
+      return file
+    const shimPath = join(serverRoot, workerOutput(serverRoot, file))
+    virtualFiles[shimPath] = `import ${JSON.stringify(file)}\n`
+    return shimPath
+  })
+
   const serverResult = await runBunBuild('server', env.root, () => {
     if (transforms.failure !== undefined)
       throw transforms.failure
   }, {
-    entrypoints: [...(splitServer ? [...entries, entry.file] : [entry.file]), ...workerFiles],
-    files: { [entry.file]: entry.source },
+    entrypoints: [...(splitServer ? [...entries, entry.file] : [entry.file]), ...serverWorkerEntrypoints],
+    files: virtualFiles,
     outdir: serverDir,
     root: serverRoot,
     target: 'bun',

@@ -8,7 +8,7 @@ import type { BuildManifest } from './index'
 import type { ServerEntryModule } from './server-entry'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
-import { pluginBunPlugins, pluginTransforms } from './bundle'
+import { pluginTransforms } from './bundle'
 import { formatBunBuildLogs, relPosix } from './files'
 import { isInside } from './is-inside'
 import { SERVER_ENTRY_FILE, serverEntrySource } from './server-entry'
@@ -259,7 +259,6 @@ export async function compileExecutable(opts: CompileExecutableOptions): Promise
           workerFiles: source.workerFiles,
           forCompile: true,
         }),
-        ...pluginBunPlugins(source.env, 'server'),
       )
     }
     const tsconfigPath = join(root, 'tsconfig.json')

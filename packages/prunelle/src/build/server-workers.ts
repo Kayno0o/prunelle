@@ -243,7 +243,11 @@ export function serverWorkerFiles(workers: ServerWorkers): string[] {
 
 /** Where the server build writes a worker, relative to the server folder. */
 export function workerOutput(serverRoot: string, workerFile: string): string {
-  return relPosix(serverRoot, workerFile).replace(/\.(?:tsx|ts)$/, '.js')
+  const rel = relPosix(serverRoot, workerFile).replace(/\.(?:tsx|ts)$/, '.js')
+  if (!rel.startsWith('../') && rel !== '..')
+    return rel
+  const hash = new Bun.CryptoHasher('sha256').update(workerFile).digest('hex').slice(0, 8)
+  return `_worker-${hash}-${posix.basename(rel)}`
 }
 
 function locateWorkerSites(code: string, filename: string, sites: readonly WorkerSite[]): Array<{ start: number, end: number, target: string }> {
