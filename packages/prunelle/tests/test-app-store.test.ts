@@ -1,9 +1,9 @@
 // testApp() gives each app a store of its own instead of the database `prunelle dev` uses (#532).
 
 import { afterAll, describe, expect, it } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createDb } from '../../plugin-db/src/index'
 import { SHARED_STORE } from '../src/server/shared-store'
 import { definePlugin } from '../src/plugins/index'
@@ -92,9 +92,16 @@ describe('testApp() and the store prunelle.config.ts names (#532)', () => {
 
   it('removes its temp stores when the app fails to start', async () => {
     const { root } = fixture('store: \'data/app.db\'')
-    const before = readdirSync(tmpdir()).filter(name => name.startsWith('prunelle-test-db-')).length
-    const broken = definePlugin({ name: 'broken', server() { throw new Error('prunelle: broken on purpose') } })
+    let tempStore: string | undefined
+    const broken = definePlugin({
+      name: 'broken',
+      server(api) {
+        tempStore = api.config?.store as string | undefined
+        throw new Error('prunelle: broken on purpose')
+      },
+    })
     await expect(testApp({ root, plugins: [broken] })).rejects.toThrow('broken on purpose')
-    expect(readdirSync(tmpdir()).filter(name => name.startsWith('prunelle-test-db-')).length).toBe(before)
+    expect(tempStore).toContain('prunelle-test-db-')
+    expect(existsSync(dirname(tempStore!))).toBe(false)
   })
 })
