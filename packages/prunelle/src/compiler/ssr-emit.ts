@@ -31,6 +31,7 @@ import {
   VOID_ELEMENTS,
 } from './shared'
 import {
+  childrenMayReadContext,
   findDynamicFormAction,
   inlineableBlockBody,
   serializeComponentProps,
@@ -433,10 +434,17 @@ function emitLoopSlot(env: SsrEnv, slot: LoopSlot, emit: Sink): void {
 
     const target = compileSubExpression(match.target)
     const isTs = env.preserveTypes === true
-    const norm = isDefinitelyArray(match.target, env.exprContext) ? '' : ` if (${arrVar} && !Array.isArray(${arrVar})) ${arrVar} = Array.from(${arrVar});`
-    pushStmt(
-      `let ${arrVar} = ${target};${norm} if (${arrVar}) for (let ${idxVar} = 0; ${idxVar} < ${arrVar}.length; ${idxVar}++) { const ${itemParam} = ${arrVar}[${idxVar}]${isTs ? '!' : ''}; ${prefixCode}${bodyCode} }`,
-    )
+    if (isDefinitelyArray(match.target, env.exprContext)) {
+      pushStmt(
+        `const ${arrVar} = ${target}; if (${arrVar}) for (let ${idxVar} = 0; ${idxVar} < ${arrVar}.length; ${idxVar}++) { const ${itemParam} = ${arrVar}[${idxVar}]${isTs ? '!' : ''}; ${prefixCode}${bodyCode} }`,
+      )
+    }
+    else {
+      const rawVar = `_r${n}`
+      pushStmt(
+        `const ${rawVar} = ${target}; const ${arrVar} = !${rawVar} ? null : Array.isArray(${rawVar}) ? ${rawVar} : Array.from(${rawVar}); if (${arrVar}) for (let ${idxVar} = 0; ${idxVar} < ${arrVar}.length; ${idxVar}++) { const ${itemParam} = ${arrVar}[${idxVar}]${isTs ? '!' : ''}; ${prefixCode}${bodyCode} }`,
+      )
+    }
   }
   else if (match.isJsxBody) {
     const target = compileSubExpression(match.target)
@@ -601,8 +609,8 @@ export function emitComponent(env: SsrEnv, node: JSXElement, tag: string, parts:
       ? `${use('ssrRawChild')}(${childExpr})`
       : childExpr === '""' ? 'null' : `${use('raw')}(${childExpr})`
 
-  // Lazy memoized getter for non-async dynamic/component children so Providers & context components run before their children!
-  if (childrenHaveDynamic && !childrenHaveAwait) {
+  // Lazy memoized getter for non-async children that may read context (components or calls), so Providers run before their children without breaking TS narrowing on plain HTML/property children.
+  if (childrenHaveDynamic && !childrenHaveAwait && prunelleTag !== 'Head' && childrenMayReadContext(childNodes)) {
     const cVar = `_c${nextId()}`
     const fVar = `_f${nextId()}`
     const isTs = env.preserveTypes === true

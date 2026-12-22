@@ -179,7 +179,7 @@ export async function runAotCheck(root: string, entries: readonly string[]): Pro
   lines.push(`const mods = [${entries.map((_, i) => `m${i}`).join(', ')}]`)
   lines.push('for (const mod of mods) { for (const v of Object.values(mod)) { if (typeof v === "function") (v as (...a: never[]) => unknown)() } }')
   writeFileSync(entryPath, `${lines.join('\n')}\n`)
-  writeFileSync(iconsStubPath, 'export default { body: "", width: 24, height: 24 }\n')
+  writeFileSync(iconsStubPath, 'export default { viewBox: "0 0 24 24", width: "24", height: "24", body: "" }\n')
   const hasTsconfig = existsSync(tsconfigPath)
   const paths = hasTsconfig ? readTsconfigPaths(tsconfigPath, root) : {}
   paths['~icons/*'] ??= [`./${iconsStubName}`]

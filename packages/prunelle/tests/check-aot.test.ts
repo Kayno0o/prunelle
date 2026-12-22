@@ -88,11 +88,12 @@ describe('prunelle check --aot', () => {
     mkdirSync(join(dir, 'src/routes'), { recursive: true })
     symlinkSync(REPO_NODE_MODULES, join(dir, 'node_modules'))
     writeFileSync(join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: { strict: true, jsx: 'react-jsx', jsxImportSource: 'prunelle', noEmit: true, types: ['bun'] } }))
-    writeFileSync(join(dir, 'src/prunelle-icons.d.ts'), 'declare module \'~icons/*\' { const icon: { body: string, width: number, height: number }; export default icon }\n')
+    writeFileSync(join(dir, 'src/prunelle-icons.d.ts'), 'declare module \'~icons/*\' { const icon: { viewBox: string, width: string, height: string, body: string }; export default icon }\n')
     writeFileSync(join(dir, 'src/routes/index.tsx'), [
       'import HomeIcon from \'~icons/tabler/home\'',
+      'function renderIcon(icon: { viewBox: string, width: string, height: string, body: string }) { return icon.viewBox }',
       'export default function Home() {',
-      '  return <main data-icon={HomeIcon.width}>Hi</main>',
+      '  return <main data-icon={renderIcon(HomeIcon)}>Hi</main>',
       '}',
       '',
     ].join('\n'))

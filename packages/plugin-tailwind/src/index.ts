@@ -26,7 +26,11 @@ function missingCssMessage(cssEntry: string): string {
   return `prunelle: @prunellejs/tailwind: CSS entry "${cssEntry}" does not exist; no Tailwind CSS will be generated. Create "${cssEntry}" with \`@import "tailwindcss";\` or pass tailwind({ css: '...' }).`
 }
 
+declare const PRUNELLE_COMPILE: boolean | undefined
+
 function loadDefaultTailwindPlugin(root: string): BunPlugin | undefined {
+  if (typeof PRUNELLE_COMPILE !== 'undefined' && PRUNELLE_COMPILE)
+    return undefined
   for (const base of [join(root, 'package.json'), import.meta.url]) {
     try {
       const req = createRequire(base)

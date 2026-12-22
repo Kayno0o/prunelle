@@ -26,6 +26,30 @@ export interface SsrSubtreeFlags {
   dynamicChildNodes: WeakSet<Node>
 }
 
+/** Whether a component's children contain a nested component or call that could read context provided by the parent. */
+export function childrenMayReadContext(children: readonly JSXChild[]): boolean {
+  let found = false
+  const visit = (node: Node): boolean | undefined => {
+    if (found)
+      return false
+    if (node.type === 'JSXElement' && isComponentTag(jsxTagName(node.openingElement.name))) {
+      found = true
+      return false
+    }
+    if (node.type === 'CallExpression') {
+      found = true
+      return false
+    }
+    return undefined
+  }
+  for (const child of children) {
+    if (found)
+      break
+    walk(child, visit)
+  }
+  return found
+}
+
 const AWAIT_BIT = 1
 const DYNAMIC_BIT = 2
 

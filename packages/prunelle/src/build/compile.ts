@@ -104,6 +104,7 @@ function serverFeatureDefines(manifest: BuildManifest, source: CompileSourceCont
     || graphHasPattern(source, STREAMING_RE)
   return {
     ...base,
+    PRUNELLE_COMPILE: 'true',
     PRUNELLE_SERVER_SHARED_STORE: String(sharedStore),
     PRUNELLE_SERVER_COOKIE_TABLE: String(cookieTable),
     PRUNELLE_SERVER_CONSENT: String(consent),
@@ -262,6 +263,16 @@ export async function compileExecutable(opts: CompileExecutableOptions): Promise
       )
     }
     const tsconfigPath = join(root, 'tsconfig.json')
+    // SSR codegen strips `key`, event handlers, and `$hydrate="client"` refs, which conflict with strict unused checks even when `prunelle check` passed.
+    const compileTsconfigPath = useTypedDirectAot && existsSync(tsconfigPath)
+      ? join(root, `.prunelle-compile-tsconfig-${process.pid}-${Math.random().toString(36).slice(2, 8)}.json`)
+      : undefined
+    if (compileTsconfigPath !== undefined) {
+      writeFileSync(compileTsconfigPath, JSON.stringify({
+        extends: './tsconfig.json',
+        compilerOptions: { noUnusedLocals: false, noUnusedParameters: false },
+      }))
+    }
     let res: Awaited<ReturnType<typeof Bun.build>>
     try {
       const workerEntrypoints = useTypedDirectAot
@@ -270,7 +281,7 @@ export async function compileExecutable(opts: CompileExecutableOptions): Promise
       res = await Bun.build({
         // Bun embeds a Worker file only when it is an entrypoint too.
         entrypoints: [entryPath, ...workerEntrypoints],
-        ...(useTypedDirectAot && existsSync(tsconfigPath) ? { tsconfig: tsconfigPath } : {}),
+        ...(compileTsconfigPath !== undefined ? { tsconfig: compileTsconfigPath } : {}),
         define: serverFeatureDefines(manifest, source),
         // The host passes the environment: a .env or bunfig.toml (with its preload) in whatever cwd the binary starts in is not the app's.
         compile: {
@@ -288,6 +299,10 @@ export async function compileExecutable(opts: CompileExecutableOptions): Promise
       if (err instanceof AggregateError && err.errors.length > 0)
         throw new Error(`prunelle build: --compile failed:\n${formatBunBuildLogs(err.errors, root)}`)
       throw err
+    }
+    finally {
+      if (compileTsconfigPath !== undefined)
+        rmSync(compileTsconfigPath, { force: true })
     }
     if (!res.success) {
       const msgs = formatBunBuildLogs(res.logs, root)

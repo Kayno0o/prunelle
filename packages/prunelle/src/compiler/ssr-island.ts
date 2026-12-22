@@ -29,6 +29,43 @@ export interface IslandCall {
   childrenHaveAwait: boolean
 }
 
+const PROP_KV_RE = /^((?:[\w$]+|"[^"]*"|'[^']*')\s*:\s*)([\s\S]+)$/
+const LITERAL_PROP_RE = /^(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|-?\d+(?:\.\d+)?|true|false|null|undefined)$/
+
+// Hoists dynamic prop expressions into individual bindings so `call({ mode: "page", count: _v0 })` keeps a direct object literal for contextual typing.
+function emitTypedDynamicIsland(em: IslandEmitter, c: IslandCall, slotVar: string | undefined, slotProp: string, slotArg: string, hydrateArg: string): string {
+  const { island, tag, call, propEntries, hydrateExpr, staticHydrate, childExpr } = c
+  const decls: string[] = []
+  const hoistedEntries: string[] = []
+  for (const entry of propEntries) {
+    if (entry.startsWith('...')) {
+      const v = `_v${em.nextId()}`
+      decls.push(`const ${v} = ${entry.slice(3)};`)
+      hoistedEntries.push(`...${v}`)
+      continue
+    }
+    const m = PROP_KV_RE.exec(entry)
+    if (m === null || LITERAL_PROP_RE.test(m[2]!.trim())) {
+      hoistedEntries.push(entry)
+      continue
+    }
+    const v = `_v${em.nextId()}`
+    decls.push(`const ${v} = ${m[2]!};`)
+    hoistedEntries.push(`${m[1]!}${v}`)
+  }
+  if (slotVar !== undefined)
+    decls.push(`const ${slotVar} = ${em.use('ssrSlot')}(${childExpr});`)
+  let hArg = hydrateArg
+  if (hydrateExpr !== undefined && staticHydrate === undefined) {
+    const hVar = `_h${em.nextId()}`
+    decls.push(`const ${hVar} = ${hydrateExpr};`)
+    hArg = hVar
+  }
+  const propsObj = `{ ${hoistedEntries.join(', ')} }`
+  const callObj = slotVar === undefined ? propsObj : `{ ${[...hoistedEntries, slotProp].join(', ')} }`
+  return `(() => { ${decls.join(' ')} return ${em.use('ssrIsland')}(${JSON.stringify(island.chunk)}, () => ${em.use('ssrChild')}(${call}(${callObj})), ${propsObj}, ${hArg}, false, ${JSON.stringify(tag)}${slotArg}); })()`
+}
+
 export function emitIsland(em: IslandEmitter, c: IslandCall, parts: StringParts): void {
   const { island, tag, call, start, propEntries, allStaticProps, staticPropsObj, hydrateExpr, staticHydrate, hasChildren, childExpr, childrenHaveAwait } = c
   const propsCode = `{ ${propEntries.join(', ')} }`
@@ -68,6 +105,11 @@ export function emitIsland(em: IslandEmitter, c: IslandCall, parts: StringParts)
   const hydrateArg = hydrateExpr ?? (island.defaultHydrate !== undefined ? JSON.stringify(island.defaultHydrate) : 'undefined')
   if (!childrenHaveAwait && safeStaticProps && (hydrateExpr === undefined || staticHydrate !== undefined)) {
     parts.pushExpr(withSlot(`${em.use('ssrIsland')}(${JSON.stringify(island.chunk)}, () => ${em.use('ssrChild')}(${callExpr}), ${propsCode}, ${hydrateArg}, false, ${JSON.stringify(tag)}${slotArg})`))
+    return
+  }
+
+  if (em.preserveTypes === true) {
+    parts.pushExpr(emitTypedDynamicIsland(em, c, slotVar, slotProp, slotArg, hydrateArg))
     return
   }
 

@@ -277,4 +277,84 @@ describe('every first-party plugin in a compiled binary', () => {
       await server.stop()
     }
   }, 120_000)
+
+  it('compiles strict TS routes with as-const tuple maps, literal-union island props, narrowed lazy children, and tailwind/icons/seo under AOT', async () => {
+    const root = makeTemp('prunelle-compile-strict-aot-')
+    linkWorkspacePackages(root)
+    const runDir = makeTemp('prunelle-compile-strict-aot-run-')
+    mkdirSync(join(root, 'src/routes'), { recursive: true })
+    mkdirSync(join(root, 'src/components'), { recursive: true })
+    writeFileSync(join(root, 'tsconfig.json'), JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        noUnusedLocals: true,
+        noUnusedParameters: true,
+        jsx: 'react-jsx',
+        jsxImportSource: 'prunelle',
+        noEmit: true,
+      },
+    }))
+    writeFileSync(join(root, 'src/app.css'), 'body { color: #222; }\n')
+    writeFileSync(join(root, 'prunelle.config.ts'), `
+      import { defineConfig } from 'prunelle/config'
+      import { icons } from '@prunellejs/icons/plugin'
+      import { seo } from '@prunellejs/seo'
+      import { tailwind } from '@prunellejs/tailwind'
+      const mockTw = { name: 'mock-tw', setup(b: import('bun').PluginBuilder) { b.onLoad({ filter: /\\.css$/ }, async a => ({ contents: await Bun.file(a.path).text(), loader: 'css' as const })) } }
+      export default defineConfig({
+        site: 'https://example.com',
+        lang: 'en',
+        compliance: { legalNotice: false },
+        plugins: [
+          tailwind({ bunPlugin: mockTw }),
+          icons({ sets: { demo: { prefix: 'demo', width: 24, height: 24, icons: { star: { body: '<path d="M12 2l3 7h7"/>' } } } } }),
+          seo(),
+        ],
+      })
+    `)
+    writeFileSync(join(root, 'src/components/Panel.tsx'), `
+      import { signal } from 'prunelle'
+      export default function Panel(props: { mode: 'page' | 'pane', count: number }) {
+        const n = signal(props.count)
+        return <button type="button" onClick={() => n.value++}>{props.mode}:{n.value}</button>
+      }
+    `)
+    writeFileSync(join(root, 'src/components/Box.tsx'), `
+      export default function Box(props: { children?: unknown }) {
+        return <section>{props.children}</section>
+      }
+    `)
+    writeFileSync(join(root, 'src/routes/index.tsx'), `
+      import Box from '../components/Box'
+      import Panel from '../components/Panel'
+      const TABS = ['alpha', 'beta'] as const
+      export function load() {
+        const item: { title: string } | null = { title: 'Narrowed' }
+        const tabs: typeof TABS = TABS
+        return { item, tabs, count: 3 }
+      }
+      export default function Home({ data }: { data: ReturnType<typeof load> }) {
+        return (
+          <main>
+            <ul>{data.tabs.map((tab, i) => <li key={i}>{tab}</li>)}</ul>
+            <Panel mode="page" count={data.count} />
+            {data.item && <Box><span>{data.item.title}</span></Box>}
+          </main>
+        )
+      }
+    `)
+    const binPath = join(runDir, 'server-strict-aot')
+
+    await build({ root, compile: binPath, warnings: false })
+    const server = await startCompiled(binPath, runDir)
+    try {
+      const html = (await (await fetch(`${server.url}/`)).text()).replace(/<!--[\s\S]*?-->/g, '')
+      expect(html).toContain('<li>alpha</li><li>beta</li>')
+      expect(html).toContain('page:3')
+      expect(html).toContain('Narrowed')
+    }
+    finally {
+      await server.stop()
+    }
+  }, 120_000)
 })

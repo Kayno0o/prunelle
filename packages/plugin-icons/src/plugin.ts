@@ -29,8 +29,12 @@ const LOCAL_DIR = 'src/icons'
 
 type ParseSync = typeof import('oxc-parser').parseSync
 
+declare const PRUNELLE_COMPILE: boolean | undefined
+
 // Loaded only during `prunelle check`, never at server runtime, so `prunelle build --compile` never bundles oxc-parser's native binding (#538).
 async function loadParseSync(): Promise<ParseSync> {
+  if (typeof PRUNELLE_COMPILE !== 'undefined' && PRUNELLE_COMPILE)
+    throw new Error('@prunellejs/icons: AST parser is build-time only')
   const specifier = ['oxc', 'parser'].join('-')
   return (await import(specifier) as typeof import('oxc-parser')).parseSync
 }

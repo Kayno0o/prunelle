@@ -5,8 +5,12 @@ import { dirname } from 'node:path'
 
 export type Oxc = typeof import('oxc-parser')
 
+declare const PRUNELLE_COMPILE: boolean | undefined
+
 // Loaded by `prunelle check` only, through a specifier the bundler cannot follow: the server bundle holds this plugin, and `prunelle build --compile` cannot embed the parser's native binding (#538).
 export async function loadOxc(): Promise<Oxc> {
+  if (typeof PRUNELLE_COMPILE !== 'undefined' && PRUNELLE_COMPILE)
+    throw new Error('@prunellejs/seo: AST parser is build-time only')
   const specifier = ['oxc', 'parser'].join('-')
   return await import(specifier) as Oxc
 }
