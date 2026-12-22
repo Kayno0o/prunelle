@@ -275,8 +275,8 @@ describe('Prunelle architecture & regression suite', () => {
       const count = signal(7)
 
       const ssrBody = ssrCompiled.code.replace(/^import .*?;\n/gm, '').replace(/export function /, 'function ')
-      const makeSsr = new Function('__raw', '__esc', '__ssrChild', '__ssrLoop', 'items', 'show', 'count', `${ssrBody}\nreturn Panel({ items, show, count }).__html`)
-      const html = makeSsr(ssrRt.raw, ssrRt.esc, ssrRt.ssrChild, ssrRt.ssrLoop, items, show, count) as string
+      const makeSsr = new Function('__raw', '__esc', '__ssrChild', '__ssrLoop', '__ssrList', 'items', 'show', 'count', `${ssrBody}\nreturn Panel({ items, show, count }).__html`)
+      const html = makeSsr(ssrRt.raw, ssrRt.esc, ssrRt.ssrChild, ssrRt.ssrLoop, ssrRt.ssrList, items, show, count) as string
 
       const host = document.createElement('div')
       host.innerHTML = html

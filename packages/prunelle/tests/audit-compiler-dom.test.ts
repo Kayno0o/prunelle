@@ -416,8 +416,8 @@ describe('Audit #3526 Batch 2 — Compiler, SSR & DOM', () => {
     const body = out.code
       .replace(/^import .*?;\n/gm, '')
       .replace(/export default /, '')
-    const runner = new AsyncFunction('__raw', '__esc', `${body}\nreturn await Page({ a: ['one', 'two'], foo: async () => 'async-ok' })`)
-    const res = await runner(ssrRt.raw, ssrRt.esc) as { __html: string }
+    const runner = new AsyncFunction('__raw', '__esc', '__ssrList', `${body}\nreturn await Page({ a: ['one', 'two'], foo: async () => 'async-ok' })`)
+    const res = await runner(ssrRt.raw, ssrRt.esc, ssrRt.ssrList) as { __html: string }
     expect(res.__html).toBe('<div><ul><li>one</li><li>two</li></ul><p>async-ok</p></div>')
 
     // Also verify await in the .map() target itself
@@ -429,8 +429,8 @@ describe('Audit #3526 Batch 2 — Compiler, SSR & DOM', () => {
     const out2 = compileSsr('Page2.tsx', src2)
     expect(() => parseTsx('Page2.compiled.ts', out2.code)).not.toThrow()
     const body2 = out2.code.replace(/^import .*?;\n/gm, '').replace(/export default /, '')
-    const runner2 = new AsyncFunction('__raw', '__esc', `${body2}\nreturn await Page2({ getItems: async () => ['a', 'b'] })`)
-    const res2 = await runner2(ssrRt.raw, ssrRt.esc) as { __html: string }
+    const runner2 = new AsyncFunction('__raw', '__esc', '__ssrList', `${body2}\nreturn await Page2({ getItems: async () => ['a', 'b'] })`)
+    const res2 = await runner2(ssrRt.raw, ssrRt.esc, ssrRt.ssrList) as { __html: string }
     expect(res2.__html).toBe('<ul><li>a</li><li>b</li></ul>')
   })
 

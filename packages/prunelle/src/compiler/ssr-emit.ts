@@ -434,17 +434,10 @@ function emitLoopSlot(env: SsrEnv, slot: LoopSlot, emit: Sink): void {
 
     const target = compileSubExpression(match.target)
     const isTs = env.preserveTypes === true
-    if (isDefinitelyArray(match.target, env.exprContext)) {
-      pushStmt(
-        `const ${arrVar} = ${target}; if (${arrVar}) for (let ${idxVar} = 0; ${idxVar} < ${arrVar}.length; ${idxVar}++) { const ${itemParam} = ${arrVar}[${idxVar}]${isTs ? '!' : ''}; ${prefixCode}${bodyCode} }`,
-      )
-    }
-    else {
-      const rawVar = `_r${n}`
-      pushStmt(
-        `const ${rawVar} = ${target}; const ${arrVar} = !${rawVar} ? null : Array.isArray(${rawVar}) ? ${rawVar} : Array.from(${rawVar}); if (${arrVar}) for (let ${idxVar} = 0; ${idxVar} < ${arrVar}.length; ${idxVar}++) { const ${itemParam} = ${arrVar}[${idxVar}]${isTs ? '!' : ''}; ${prefixCode}${bodyCode} }`,
-      )
-    }
+    const arrExpr = isDefinitelyArray(match.target, env.exprContext) ? target : `${use('ssrList')}(${target})`
+    pushStmt(
+      `const ${arrVar} = ${arrExpr}; if (${arrVar}) for (let ${idxVar} = 0; ${idxVar} < ${arrVar}.length; ${idxVar}++) { const ${itemParam} = ${arrVar}[${idxVar}]${isTs ? '!' : ''}; ${prefixCode}${bodyCode} }`,
+    )
   }
   else if (match.isJsxBody) {
     const target = compileSubExpression(match.target)

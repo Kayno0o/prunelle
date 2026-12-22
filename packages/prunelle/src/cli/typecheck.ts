@@ -145,7 +145,11 @@ function readTsconfigPaths(tsconfigPath: string, root: string): Record<string, s
   return merged
 }
 
+const SCHEME_URI_RE = /^[a-zA-Z][\w+.-]*:/
+
 function appRelPath(root: string, wsRoot: string, file: string, skipFiles?: ReadonlySet<string>): string | undefined {
+  if (SCHEME_URI_RE.test(file) && !isAbsolute(file))
+    return undefined
   const abs = isAbsolute(file) ? file : resolve(root, file)
   if (skipFiles !== undefined && skipFiles.has(abs))
     return undefined

@@ -340,6 +340,13 @@ export function ssrFormAttrs(tag: 'input' | 'select' | 'textarea', name: unknown
   return out
 }
 
+/** Normalizes an array, readonly tuple, or iterable for inline SSR loops while preserving element type `T`. */
+export function ssrList<T>(items: readonly T[] | Iterable<T> | null | undefined | false): readonly T[] | null {
+  if (!items)
+    return null
+  return Array.isArray(items) ? items : Array.from(items)
+}
+
 export function ssrLoop<T>(items: Iterable<T> | null | undefined | false, render: (item: T, index: number, array: readonly T[]) => string): string {
   if (!items)
     return ''

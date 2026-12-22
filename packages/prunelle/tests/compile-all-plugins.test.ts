@@ -331,12 +331,14 @@ describe('every first-party plugin in a compiled binary', () => {
       export function load() {
         const item: { title: string } | null = { title: 'Narrowed' }
         const tabs: typeof TABS = TABS
-        return { item, tabs, count: 3 }
+        const rows: { id: number, label: string }[] = [{ id: 1, label: 'One' }, { id: 2, label: 'Two' }]
+        return { item, tabs, rows, count: 3 }
       }
       export default function Home({ data }: { data: ReturnType<typeof load> }) {
         return (
           <main>
             <ul>{data.tabs.map((tab, i) => <li key={i}>{tab}</li>)}</ul>
+            <ol>{data.rows.slice(0).map(row => <li key={row.id}>{row.id}:{row.label}</li>)}</ol>
             <Panel mode="page" count={data.count} />
             {data.item && <Box><span>{data.item.title}</span></Box>}
           </main>
@@ -350,6 +352,7 @@ describe('every first-party plugin in a compiled binary', () => {
     try {
       const html = (await (await fetch(`${server.url}/`)).text()).replace(/<!--[\s\S]*?-->/g, '')
       expect(html).toContain('<li>alpha</li><li>beta</li>')
+      expect(html).toContain('<li>1:One</li><li>2:Two</li>')
       expect(html).toContain('page:3')
       expect(html).toContain('Narrowed')
     }
