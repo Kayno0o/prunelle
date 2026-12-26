@@ -14,6 +14,7 @@ import { currentFormFields, currentRenderContext, ensureRenderedIslands, lookupF
 import { serializeIslandProps } from './island-props'
 import { withKeepScroll } from './navigation'
 export { ssrCatch, ssrStyleBlock } from './context'
+export { ssrHead } from './head'
 export { ssrRegion } from './region'
 
 export const PRUNELLE_ISLAND_STYLE = 'pru-island,pru-slot{display:contents}'
@@ -690,9 +691,7 @@ export function renderDocument(options: DocumentOptions): string {
   const hasCombinedIslandStyle = headExtra.includes('pru-island,pru-slot,pru-s{display:contents}')
   headExtra += renderDocumentScripts(options, hasCombinedIslandStyle)
 
-  let attrStr = ''
-  const effectiveLang = htmlAttrs?.lang ?? lang
-  attrStr += ` lang="${escAttr(effectiveLang)}"`
+  let attrStr = ` lang="${escAttr(htmlAttrs?.lang ?? lang)}"`
   if (htmlAttrs !== undefined) {
     for (const [k, v] of Object.entries(htmlAttrs)) {
       if (k !== 'lang' && !isBlockedAttr(k))

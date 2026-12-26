@@ -32,7 +32,7 @@ export interface ServeHandlerSources {
   healthHandler?: ((request: Request, requestId?: string) => Response | Promise<Response>) | undefined
   resolveRequestId?: RequestIdResolver | undefined
   /** Answers through the app's whole pipeline, `setIdleTimeout` setting the request's idle timeout in seconds: 0 for a long-lived stream, or a route's `export const idleTimeout`. */
-  runRequest: (req: Request, remoteIp: string | undefined, setIdleTimeout: (seconds: number) => void) => Promise<Response>
+  runRequest: (req: Request, remoteIp: string | undefined, setIdleTimeout: (seconds: number) => void) => Response | Promise<Response>
   runFast: (handler: FastHandler, req: Request, remoteIp: string | undefined) => Response | Promise<Response>
   notifyError: NotifyError
   serverError: () => Response
@@ -117,9 +117,10 @@ export function serveHandlers(server: () => PrunelleServer | undefined, sources:
   }
 
   for (const [path, handler] of fastStaticPages) {
+    const skipIp = handler.skipIp === true
     registerServeRoute(path, req =>
       isRead(req) && (!hasActions || !hasActionErrorCookie(req))
-        ? runFast(handler, req, ipOf(req))
+        ? runFast(handler, req, skipIp ? undefined : ipOf(req))
         : fetchReq(req))
   }
 

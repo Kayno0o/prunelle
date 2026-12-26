@@ -112,6 +112,11 @@ export function markCompressionHandled(res: Response): Response {
   return res
 }
 
+/** True when `res` has already been processed by a compression helper and needs no second pass. */
+export function isCompressionHandled(res: Response): boolean {
+  return compressionHandled.has(res)
+}
+
 function concatChunks(chunks: readonly Uint8Array[], totalBytes: number): Uint8Array<ArrayBuffer> {
   if (chunks.length === 1) {
     const only = chunks[0]!

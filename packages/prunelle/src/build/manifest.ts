@@ -51,6 +51,8 @@ export interface RouteManifestEntry {
   usesRenderContext?: boolean | undefined
   /** The route, a layout or a component it renders imports `<Region>`. */
   usesRegion?: boolean | undefined
+  /** `false` when static analysis proves no reachable module imports `<Suspense>`. */
+  usesSuspense?: boolean | undefined
   /** `false` when static analysis proves no reachable module can emit `data-pru-keep-scroll`. */
   usesKeepScroll?: boolean | undefined
   /** `false` when static analysis proves no reachable module reads `currentRequest()` or calls a server action. */
@@ -237,6 +239,7 @@ export function buildRouteEntries(options: {
     const reachableFiles = new Set<string>()
     let usesRenderContext = false
     let usesRegion = false
+    let usesSuspense = false
     for (const src of [...layoutSrcs, file]) {
       const reach = reachOf(src)
       for (const chunk of reach.chunks)
@@ -249,6 +252,7 @@ export function buildRouteEntries(options: {
         reachableFiles.add(f)
       usesRenderContext ||= reach.usesRenderContext
       usesRegion ||= reach.usesRegion
+      usesSuspense ||= reach.usesSuspense
     }
     const routePath = fileToRoutePath(routesDir, file)
     routeSourceFiles.set(routePath, [...reachableFiles])
@@ -286,6 +290,7 @@ export function buildRouteEntries(options: {
       styles: [...styles],
       usesRenderContext,
       usesRegion,
+      ...(usesSuspense ? {} : { usesSuspense: false }),
       ...(usesKeepScroll ? {} : { usesKeepScroll: false }),
       ...(usesRequestScope ? {} : { usesRequestScope: false }),
       prerender: analysis?.hasPrerender || options.isStatic || autoPre,

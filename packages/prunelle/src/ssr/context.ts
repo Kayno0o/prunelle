@@ -13,7 +13,8 @@ import { COOKIE_INVENTORY } from '../server/cookie-inventory'
 import { currentRequest } from '../server/request-scope'
 import { renderConsentBanner, renderConsentPreferences } from './consent-banner'
 import { renderCookieTable } from './cookie-table'
-import { callerComponentName, collectHead } from './head'
+import { Head } from './head'
+export { Head } from './head'
 import { raw, ssrChild } from './index'
 import { Region } from './region'
 
@@ -250,7 +251,7 @@ class RenderContextImpl implements RenderContext {
     return this.#regionNames !== undefined && this.#regionNames.size > 0
   }
 
-  reset(onCaught: ((error: unknown) => void) | undefined, skipIslandMap: boolean): void {
+  reset(onCaught: ((error: unknown) => void) | undefined, skipIslandMap: boolean, consent?: RequestConsent): void {
     this.islandDepth = 0
     this.islandSeq = 0
     this.idPrefix = ''
@@ -259,6 +260,7 @@ class RenderContextImpl implements RenderContext {
     this.hasIslands = false
     this.revives = false
     this.skipIslandMap = skipIslandMap
+    this.consent = consent
     this.onCaught = onCaught
     this.inlineStyles = undefined
     this.seeds = undefined
@@ -270,6 +272,9 @@ class RenderContextImpl implements RenderContext {
     this.pending = EMPTY_PENDING
     this.renderedIslands = EMPTY_ISLANDS
     this.htmlAttrs = EMPTY_HTML_ATTRS
+    this.contexts = EMPTY_CONTEXTS
+    this.outerContexts = undefined
+    this.island = undefined
     this.nextId = 0
     this.aborted = false
     this.headersFlushed = false
@@ -483,20 +488,25 @@ export function runWithRenderContext<T>(ctx: RenderContext, fn: () => T): T {
 let syncPool: RenderContextImpl | undefined
 let syncPoolBusy = false
 
-/** Zero-ALS, zero-allocation synchronous render scope for fast static routes without `<Head>`/`<Suspense>`. */
-export function runWithSyncRenderContext<T>(skipIslandMap: boolean, onCaught: ((error: unknown) => void) | undefined, fn: (ctx: RenderContext) => T): T {
+/** Zero-ALS, pooled synchronous render scope; detaches from the pool automatically if `fn` returns a Promise or starts streaming `<Suspense>`. */
+export function runWithSyncRenderContext<T>(
+  skipIslandMap: boolean,
+  onCaught: ((error: unknown) => void) | undefined,
+  fn: (ctx: RenderContext) => T,
+  consent?: RequestConsent,
+): T {
   const pooled = !syncPoolBusy
   let ctx: RenderContextImpl
   if (pooled) {
     syncPoolBusy = true
     if (syncPool === undefined)
-      syncPool = new RenderContextImpl(undefined, EMPTY_SET, undefined, onCaught, skipIslandMap)
+      syncPool = new RenderContextImpl(undefined, EMPTY_SET, consent, onCaught, skipIslandMap)
     else
-      syncPool.reset(onCaught, skipIslandMap)
+      syncPool.reset(onCaught, skipIslandMap, consent)
     ctx = syncPool
   }
   else {
-    ctx = new RenderContextImpl(undefined, EMPTY_SET, undefined, onCaught, skipIslandMap)
+    ctx = new RenderContextImpl(undefined, EMPTY_SET, consent, onCaught, skipIslandMap)
   }
   const prev = renderFast.syncCtx
   renderFast.syncCtx = ctx
@@ -508,16 +518,20 @@ export function runWithSyncRenderContext<T>(skipIslandMap: boolean, onCaught: ((
     renderFast.syncCtx = prev
     if (pooled) {
       ctx.onCaught = undefined
+      ctx.consent = undefined
       syncPoolBusy = false
     }
     throw err
   }
   renderFast.syncCtx = prev
   if (pooled) {
-    if (out instanceof Promise)
+    if (out instanceof Promise || ctx.pending.length > 0) {
       syncPool = undefined
-    else
+    }
+    else {
       ctx.onCaught = undefined
+      ctx.consent = undefined
+    }
     syncPoolBusy = false
   }
   return out
@@ -584,25 +598,8 @@ export function CookieTable(props: CookieTableProps): Html {
   return raw(renderCookieTable(getAppContext()?.inject(COOKIE_INVENTORY), props, requestLocale()))
 }
 
-/** Collects document <head> tags during SSR; innermost <title>, description, og:*, twitter:* and canonical win. */
-export function Head(props: { children?: PrunelleChild }): Html {
-  const ctx = currentRenderContext()
-  if (ctx === undefined)
-    return raw('')
-
-  const scope = currentScope(ctx)
-  if (ctx.headersFlushed || ctx.headFlushed || scope?.inSuspense === true) {
-    if (!ctx.warnedStreamHead) {
-      ctx.warnedStreamHead = true
-      const component = callerComponentName()
-      const where = component !== undefined ? ` in ${component}` : ''
-      console.warn(`prunelle: <Head>${where} was rendered inside a streamed <Suspense> boundary after <head> was already sent, so its tags were dropped; move <Head> outside <Suspense> (into the page or layout).`)
-    }
-    return raw('')
-  }
-
-  collectHead(ctx, ssrChild(props.children))
-  return raw('')
+export function isInSuspense(ctx: RenderContext): boolean {
+  return currentScope(ctx)?.inSuspense === true
 }
 
 /**

@@ -75,6 +75,19 @@ describe('Router precedence with matchers, optionals, and catch-alls (#1)', () =
     expect(router.match('/blog/not-a-number')).toBeUndefined()
   })
 
+  it('breaks same-rank custom matcher ties by deeper segment specificity rather than registration order', () => {
+    const router = new Router<string>({
+      a: v => /^[a-z]+$/.test(v),
+      b: v => v.length >= 2,
+    })
+    router.add('/:x=a/:rest', 'param-second')
+    router.add('/:y=b/settings', 'static-second')
+
+    // Both `a` and `b` match `team` (rank 8), so the static second segment (`settings`) must win over `:rest`.
+    expect(router.match('/team/settings')).toEqual({ data: 'static-second', params: { y: 'team' } })
+    expect(router.match('/team/other')).toEqual({ data: 'param-second', params: { x: 'team', rest: 'other' } })
+  })
+
   it('#413 answers repeated trailing slashes alike: none of them matches', () => {
     const router = new Router<string>()
     router.add('/', 'home')

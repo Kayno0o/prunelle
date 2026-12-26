@@ -1,9 +1,7 @@
 // The page routes of a build, compiled once at startup: each route's modules, middlewares and document options, and the handler of a page nothing can intercept.
 
 import type { BuildManifest, RouteManifestEntry } from '../build/index'
-import type { Html, HydrateStrategy } from '../jsx-runtime'
 import type { AppRuntimeContext } from '../plugins/index'
-import type { RenderContext } from '../ssr/context'
 import type { DocumentOptions } from '../ssr/index'
 import type { ActionRegistry } from './action-registry'
 import type { ServedFile } from './assets'
@@ -18,40 +16,37 @@ import type { Middleware, RequestContext } from './http'
 import type { LoadedLayoutModule, LoadedMiddlewareModule, LoadedPageModule } from './page'
 import type { ParamMatcherMap } from './param-matchers'
 import type { RequestKind } from './plugin-host'
-import type { PrivateReadTracker, RouteCache, RouteCacheSingleflightResult, RouteCacheSpec } from './route-cache'
+import type { PrivateReadTracker, RouteCache, RouteCacheRender, RouteCacheSingleflightResult, RouteCacheSpec } from './route-cache'
+import type { RenderedPageOutput } from './route-render'
 import type { FastHandler, FastStaticPageOptions } from './routing'
 import type { TrustProxy } from './security'
 import type { LayoutMeta } from './spa-layouts'
 import type { StreamTracker } from './stream'
 import { runWithAppContext } from '../plugins/context'
-import { createRenderContext, hasRenderedRegions, runWithRenderContext } from '../ssr/context'
-import { raw, renderDocument, ssrChild, ssrIsland } from '../ssr/index'
-import { getActionError } from './action'
-import { ACTION_ERROR_COOKIE, hydrateActionErrorFlash } from './action-flash'
-import { markFlashedFields } from './field-errors'
-
-declare const PRUNELLE_SERVER_ACTIONS: boolean | undefined
-import { compressedHtmlResponse, compressedHtmlStream, markCompressionHandled, mergeVaryValue } from './compress'
+import { hydrateActionErrorFlash } from './action-flash'
+import { compressedHtmlResponse } from './compress'
 import { createCors } from './cors'
 import { cancelQuietly, markHandled } from './discard'
-import { addedInlineStyleHashes, buildDynamicDocShell, headTagStyleHashes, mergeStyleHashes, renderFromDynamicShell, resolveRenderedIslands, revivePreload } from './document'
+import { buildDynamicDocShell, headTagStyleHashes } from './document'
 import { endTimer, startTimer } from './health'
 import { isNotFound, makeRequestContext, responseStatusOf, runChain } from './http'
-import { allowedMethodsHeader, hasPublicFavicon, mergedHeadTags, pickPageIslandProps, stripHeadBody } from './page'
+import { allowedMethodsHeader, hasPublicFavicon, mergedHeadTags, stripHeadBody } from './page'
 import { BUILTIN_PARAM_MATCHERS } from './param-matchers'
-import { hasRegionHeader, invalidRegionResponse, requestedRegion, respondRegion, withRegionVary } from './region'
-import { currentRequest, runInRequest } from './request-scope'
-import { GATED_ROUTE_CACHE_CONTROL, isCacheableRequest, markUrlDerivedLocals, parseCacheDuration, routeCacheKey, routeCacheKeyFromUrl, serveCachedHit, trackPrivateReads, withCacheControl } from './route-cache'
+import { hasRegionHeader, invalidRegionResponse, requestedRegion } from './region'
+import { GATED_ROUTE_CACHE_CONTROL, isCacheableRequest, markUrlDerivedLocals, parseCacheDuration, routeCacheKeyFromUrl, serveCachedHit, trackPrivateReads, withCacheControl } from './route-cache'
 import { fileRouteMaxBodySize, resolveFileMethodContract } from './route-contract'
 import { validateRouteInput, withQuerySchema } from './route-input'
+import { makeCompiledPageProps, renderPageDocument, renderRegionResponse } from './route-render'
 import { Router } from './router'
 import { createFastStaticPageHandler, methodNotAllowed } from './routing'
-import { styleHashesOf } from './security'
 import { hasActionErrorCookie, isRead } from './serve-handlers'
-import { compileLayoutMeta, isChildrenOnlyLayout, matchedChildrenOnlyPrefix, needsPurityCheck, recordLayoutPurity, resolveLayoutKeys, routeParamsMetaTag, snapshotLayoutEffects, withSpaLayoutHeaders, wrapLayoutOutlet } from './spa-layouts'
-import { STREAM_TAIL_MARK, streamDocument } from './stream'
+import { compileLayoutMeta, isChildrenOnlyLayout } from './spa-layouts'
+
+declare const PRUNELLE_SERVER_ACTIONS: boolean | undefined
 
 export const HTTP_METHOD_EXPORTS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'])
+
+const isAsyncFn = (fn: unknown): boolean => typeof fn === 'function' && fn.constructor?.name === 'AsyncFunction'
 
 /** Returns the exported HTTP method handler for `method` only when `method` is a standard HTTP method export. */
 export function routeMethodHandler(mod: LoadedPageModule, method: string): ((c: RequestContext) => Response | Promise<Response>) | undefined {
@@ -72,6 +67,8 @@ export interface CompiledRoute {
   gated: boolean
   /** Dynamic segments (`:param` / `*rest`), so the path names no single URL. */
   dynamic: boolean
+  /** True when the page and all layouts are non-async functions (eligible for pooled sync RenderContext). */
+  allSync: boolean
   /** Options every document of this route shares; a request adds its body, head and islands. */
   doc: DocumentOptions
   /** Prebuilt static `<head>` prefix/tail parts for zero-regex non-streamed renders. */
@@ -170,7 +167,9 @@ export function compileRouteTable(options: RouteTableOptions): { router: Router<
     const dynamicShell = buildDynamicDocShell(doc, entry.islandChunks, entry.eagerIslandChunks, entry.usesKeepScroll === false)
     const layoutMetas = hasSpa === true && entry.layouts.length > 0 ? compileLayoutMeta(entry.layouts) : undefined
     const layoutChildrenOnly = layoutMetas !== undefined ? layouts.map(l => isChildrenOnlyLayout(l.__pruSyncDefault ?? l.default)) : undefined
-    const compiled: CompiledRoute = { entry: routeEntry, mod, layouts, dirMiddlewares, middlewares, gated, dynamic, doc, dynamicShell, headStyleHashes: headTagStyleHashes(doc.headTags), idleTimeout, cors: fileCors, maxBodySize: typeof mod.maxBodySize === 'number' ? mod.maxBodySize : undefined, layoutMetas, layoutChildrenOnly }
+    const pageFn = mod.__pruSyncDefault ?? mod.default
+    const allSync = entry.usesSuspense === false && typeof pageFn === 'function' && !isAsyncFn(pageFn) && layouts.every(l => !isAsyncFn(l.__pruSyncDefault ?? l.default))
+    const compiled: CompiledRoute = { entry: routeEntry, mod, layouts, dirMiddlewares, middlewares, gated, dynamic, allSync, doc, dynamicShell, headStyleHashes: headTagStyleHashes(doc.headTags), idleTimeout, cors: fileCors, maxBodySize: typeof mod.maxBodySize === 'number' ? mod.maxBodySize : undefined, layoutMetas, layoutChildrenOnly }
     router.add(entry.path, compiled)
     if (ungatedStatic && entry.cache !== undefined && entry.prerender !== true && typeof mod.HEAD !== 'function')
       cacheableStaticRoutes.push(compiled)
@@ -222,56 +221,13 @@ function lookupPrerendered<T>(map: ReadonlyMap<string, T>, staticPath: string | 
   return map.get(staticPath) ?? map.get(normPath)
 }
 
-async function renderRouteBody(route: CompiledRoute, data: unknown, pageProps: Record<string, unknown>, ctx: RequestContext, rctx: RenderContext, canSkipLayouts: boolean): Promise<{ body: string, skippedKey?: string | undefined }> {
-  const { entry, mod, layouts, layoutMetas, layoutChildrenOnly } = route
-  const pageFn = mod.__pruSyncDefault ?? mod.default!
-  let inner: string
-  if (entry.isIsland && entry.islandChunk !== undefined) {
-    inner = ssrIsland(
-      entry.islandChunk,
-      () => ssrChild(pageFn(pageProps) as Html),
-      pickPageIslandProps(data, entry, mod),
-      entry.islandHydrate as HydrateStrategy | undefined,
-      true,
-      mod.default!.name,
-    )
-  }
-  else {
-    const rendered = pageFn(pageProps)
-    inner = ssrChild((rendered instanceof Promise ? await rendered : rendered) as Html)
-  }
-  const keys = layoutMetas !== undefined ? resolveLayoutKeys(layoutMetas, ctx.params) : undefined
-  const layoutFns = keys !== undefined ? layouts.map(l => l.__pruSyncDefault ?? l.default) : undefined
-  const skip = keys !== undefined && canSkipLayouts ? matchedChildrenOnlyPrefix(ctx.request, keys, layoutFns!, layoutChildrenOnly!) : 0
-  for (let i = layouts.length - 1; i >= skip; i--) {
-    const layoutFn = layoutFns !== undefined ? layoutFns[i]! : (layouts[i]!.__pruSyncDefault ?? layouts[i]!.default)
-    const childHtml = keys !== undefined ? wrapLayoutOutlet(keys[i]!, inner) : inner
-    const puritySnap = keys !== undefined && needsPurityCheck(layoutFn, layoutChildrenOnly![i] === true) ? snapshotLayoutEffects(rctx) : undefined
-    // Lazy getter so cached routes whose layouts ignore `cookies` do not trigger `privateTracker.ctx.cookies`.
-    const wrapped = layoutFn({ children: raw(childHtml), url: ctx.url, params: ctx.params, locals: ctx.locals, get cookies() { return ctx.cookies } })
-    inner = ssrChild((wrapped instanceof Promise ? await wrapped : wrapped) as Html)
-    if (puritySnap !== undefined)
-      recordLayoutPurity(layoutFn, rctx, puritySnap)
-  }
-  if (skip > 0 && keys !== undefined)
-    return { body: wrapLayoutOutlet(keys[skip - 1]!, inner), skippedKey: keys[skip - 1]! }
-  return { body: inner }
-}
-
-function runTrackedBody(route: CompiledRoute, data: unknown, pageProps: Record<string, unknown>, ctx: RequestContext, rctx: RenderContext, canSkipLayouts: boolean, privateTracker?: PrivateReadTracker): Promise<{ body: string, skippedKey?: string | undefined }> {
-  const activeCtx = privateTracker?.ctx ?? ctx
-  const prevScope = privateTracker !== undefined ? currentRequest() : undefined
-  if (prevScope === undefined)
-    return renderRouteBody(route, data, pageProps, activeCtx, rctx, canSkipLayouts)
-  return runInRequest({ ctx: activeCtx, actions: prevScope.actions, memo: (prevScope.memo ??= new Map()) }, () => renderRouteBody(route, data, pageProps, activeCtx, rctx, canSkipLayouts))
-}
-
 export interface CompiledRouteRendererDeps {
   manifest: BuildManifest
   prerenderedMap: ReadonlyMap<string, ServedFile>
   serveFile: (request: Request, file: ServedFile) => Response | Promise<Response>
   buildNotFoundResponse: (url?: URL, req?: Request, ctx?: RequestContext, routeFile?: string) => Promise<Response>
   htmlHeaders: HtmlHeaders
+  hasHeadHooks: boolean
   resolveDocumentHead: DocumentHooks['resolveDocumentHead']
   applyHtmlTransforms: DocumentHooks['applyHtmlTransforms']
   hasHtmlTransformers: boolean
@@ -291,17 +247,6 @@ export interface CompiledRouteRendererDeps {
   hasSpa?: boolean | undefined
 }
 
-type RenderedPageOutput =
-  | { kind: 'stream', response: Response }
-  | { kind: 'html', html: string, headers: Record<string, string>, status: number }
-
-async function consumeActionFlash(html: string, ctx: RequestContext, hasFlash: boolean): Promise<string> {
-  if (!hasFlash || (typeof PRUNELLE_SERVER_ACTIONS !== 'undefined' && !PRUNELLE_SERVER_ACTIONS))
-    return html
-  ctx.cookies.delete(ACTION_ERROR_COOKIE)
-  return markFlashedFields(html, getActionError(ctx.locals))
-}
-
 function isPrefetchOrRefresh(request: Request): boolean {
   if (request.headers.get('x-pru-refresh') === '1')
     return true
@@ -316,83 +261,6 @@ function detectActionErrorFlash(ctx: RequestContext): boolean {
   if (typeof PRUNELLE_SERVER_ACTIONS !== 'undefined' && !PRUNELLE_SERVER_ACTIONS)
     return false
   return ctx.request.method === 'GET' && !isPrefetchOrRefresh(ctx.request) && hasActionErrorCookie(ctx.request) && hydrateActionErrorFlash(ctx)
-}
-
-async function renderPageDocument(
-  deps: CompiledRouteRendererDeps,
-  route: CompiledRoute,
-  data: unknown,
-  pageProps: Record<string, unknown>,
-  ctx: RequestContext,
-  hasFlash: boolean,
-  setIdleTimeout?: (seconds: number) => void,
-  timing?: PhaseTiming,
-  privateTracker?: PrivateReadTracker,
-): Promise<RenderedPageOutput> {
-  const { entry, doc } = route
-  const renderStart = startTimer(timing)
-  const status = responseStatusOf(ctx) ?? 200
-  const rctx = createRenderContext(undefined, undefined, privateTracker !== undefined ? privateTracker.consent : deps.consent !== undefined ? ctx.consent : undefined, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId))
-  const canSkipLayouts = privateTracker === undefined && entry.cache === undefined
-  const renderedBody = await runWithRenderContext(rctx, () => runTrackedBody(route, data, pageProps, ctx, rctx, canSkipLayouts, privateTracker))
-  let body = await consumeActionFlash(renderedBody.body, ctx, hasFlash)
-  const skippedKey = renderedBody.skippedKey
-  // A route's `export const lang` names the language it is written in, so a plugin head hook such as i18n's cannot replace it.
-  const pageLang = typeof route.mod.lang === 'string' ? route.mod.lang : undefined
-  // Plugin hooks get the tracked context too, so a head or transformHtml read of private request data keeps the page out of the cache.
-  const hookCtx = privateTracker?.ctx ?? ctx
-  const headOut = deps.resolveDocumentHead(rctx, doc.headTags as readonly string[] | undefined, ctx.url, ctx.request, hookCtx, status)
-  const resolvedHead = headOut instanceof Promise ? await headOut : headOut
-  const paramsTag = deps.hasSpa === true ? routeParamsMetaTag(ctx.params) : ''
-  const headWithParams = paramsTag === '' ? resolvedHead.head : `${resolvedHead.head}${paramsTag}`
-  const docHead = pageLang === undefined && paramsTag === ''
-    ? resolvedHead
-    : pageLang === undefined
-      ? { head: headWithParams, lang: resolvedHead.lang, htmlAttrs: resolvedHead.htmlAttrs, styleHashes: resolvedHead.styleHashes }
-      : { head: headWithParams, lang: pageLang, htmlAttrs: { ...resolvedHead.htmlAttrs, lang: pageLang }, styleHashes: resolvedHead.styleHashes }
-  rctx.headFlushed = true
-  const renderedIslands = resolveRenderedIslands(rctx, body)
-  const isStreamed = rctx.pending.length > 0
-  const hasIslands = renderedIslands.hasIslands || (isStreamed && entry.islandChunks.length > 0)
-  const preloadChunks = !isStreamed && !rctx.revives
-    ? renderedIslands.eagerChunks
-    : [...isStreamed ? entry.eagerIslandChunks ?? entry.islandChunks : renderedIslands.eagerChunks, ...revivePreload(rctx, deps.manifest.reviveScript)]
-  const hasRegions = hasRenderedRegions(rctx)
-  const needsIslandStyle = hasIslands || (doc.regionScript !== undefined && doc.runtimeScript !== undefined)
-  const trustedStyleHashes = docHead.styleHashes.length === 0 && rctx.inlineStyles === undefined
-    ? route.headStyleHashes
-    : mergeStyleHashes(route.headStyleHashes, docHead.styleHashes, styleHashesOf(rctx.inlineStyles))
-
-  if (isStreamed) {
-    endTimer(timing, 'render', renderStart)
-    const streamStart = startTimer(timing)
-    if (ctx.request.method === 'HEAD') {
-      rctx.aborted = true
-      endTimer(timing, 'stream', streamStart)
-      const headers = withSpaLayoutHeaders(withRegionVary(deps.htmlHeaders(needsIslandStyle, true, true, trustedStyleHashes), hasRegions), skippedKey)
-      if (deps.compressCache !== undefined)
-        headers.vary = mergeVaryValue(headers.vary, 'Accept-Encoding')
-      return { kind: 'stream', response: markCompressionHandled(new Response(null, { status, headers })) }
-    }
-    setIdleTimeout?.(0)
-    const docShell = renderDocument({ ...doc, body: body + STREAM_TAIL_MARK, head: docHead.head, lang: docHead.lang, htmlAttrs: docHead.htmlAttrs, preloadChunks, hasIslands, hasSuspense: true })
-    const shell = deps.hasHtmlTransformers ? await deps.applyHtmlTransforms(docShell, ctx.url, ctx.request, hookCtx) : docShell
-    const streamStyleHashes = mergeStyleHashes(trustedStyleHashes, addedInlineStyleHashes(docShell, shell))
-    rctx.headersFlushed = true
-    endTimer(timing, 'stream', streamStart)
-    const transformChunk = deps.hasHtmlTransformers ? (html: string) => deps.applyHtmlTransforms(html, ctx.url, ctx.request, hookCtx) : undefined
-    const response = await compressedHtmlStream(streamDocument(shell, rctx, deps.streamTimeout, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId), transformChunk, deps.streams), status, withSpaLayoutHeaders(withRegionVary(deps.htmlHeaders(needsIslandStyle, true, true, streamStyleHashes), hasRegions), skippedKey), ctx.request, deps.compressCache)
-    return { kind: 'stream', response }
-  }
-
-  const disableDirect = rctx.revives || renderedIslands.hasDeferred
-  const docHtml = (disableDirect ? undefined : renderFromDynamicShell(route.dynamicShell, body, docHead.head, docHead.lang, docHead.htmlAttrs, hasIslands, preloadChunks))
-    ?? renderDocument({ ...doc, ...(disableDirect ? { directIslands: false } : {}), body, head: docHead.head, lang: docHead.lang, htmlAttrs: docHead.htmlAttrs, preloadChunks, hasIslands, skipKeepScroll: entry.usesKeepScroll === false })
-  const html = deps.hasHtmlTransformers ? await deps.applyHtmlTransforms(docHtml, ctx.url, ctx.request, hookCtx) : docHtml
-  const finalStyleHashes = deps.hasHtmlTransformers ? mergeStyleHashes(trustedStyleHashes, addedInlineStyleHashes(docHtml, html)) : trustedStyleHashes
-  endTimer(timing, 'render', renderStart)
-  const headers = withSpaLayoutHeaders(withRegionVary(deps.htmlHeaders(needsIslandStyle, false, true, finalStyleHashes), hasRegions), skippedKey)
-  return { kind: 'html', html, headers, status }
 }
 
 async function revalidateCompiledRoute(
@@ -443,7 +311,7 @@ async function revalidateCompiledRoute(
               return data instanceof Response ? data : new Response(null, { status: 404 })
             }
           }
-          const pageProps: Record<string, unknown> = { params: ctx.params, locals: tracker.locals, url: ctx.url, ...(data !== undefined ? { data } : {}) }
+          const pageProps = makeCompiledPageProps(ctx, tracker, data)
           rendered = await renderPageDocument(deps, route, data, pageProps, ctx, false, undefined, undefined, tracker)
           if (tracker.didReadPrivate() || responseStatusOf(ctx) !== undefined)
             nonCacheable = true
@@ -465,44 +333,73 @@ async function revalidateCompiledRoute(
   }
 }
 
-async function runCompiledRouteLoad(
+type LoadOutcome = { kind: 'response', response: Response } | { kind: 'data', data: unknown }
+
+function finishLoadOutcome(
   deps: CompiledRouteRendererDeps,
   route: CompiledRoute,
   ctx: RequestContext,
-  timing?: PhaseTiming,
-): Promise<{ kind: 'response', response: Response } | { kind: 'data', data: unknown }> {
-  const { entry, mod } = route
-  let data: unknown
-  if (entry.hasLoad && typeof mod.load === 'function') {
-    const loadStart = startTimer(timing)
-    try {
-      data = await mod.load(ctx)
-    }
-    catch (error) {
-      if (isNotFound(error))
-        return { kind: 'response', response: await deps.buildNotFoundResponse(ctx.url, ctx.request, ctx, entry.file) }
-      if (error instanceof Response) {
-        void cancelQuietly(error.body)
-        throw new Error(`prunelle: load() threw a Response (HTTP ${error.status}) instead of returning it; return the Response from load() instead.`)
-      }
-      throw error
-    }
-    endTimer(timing, 'load', loadStart)
-  }
+  data: unknown,
+): LoadOutcome | Promise<LoadOutcome> {
   if (isNotFound(data))
-    return { kind: 'response', response: await deps.buildNotFoundResponse(ctx.url, ctx.request, ctx, entry.file) }
+    return deps.buildNotFoundResponse(ctx.url, ctx.request, ctx, route.entry.file).then(response => ({ kind: 'response', response }))
   if (data instanceof Response)
     return { kind: 'response', response: data }
   return { kind: 'data', data }
 }
 
-async function resolvePrerenderedOrApi(
+function handleLoadError(
+  deps: CompiledRouteRendererDeps,
+  route: CompiledRoute,
+  ctx: RequestContext,
+  error: unknown,
+): Promise<LoadOutcome> {
+  if (isNotFound(error))
+    return deps.buildNotFoundResponse(ctx.url, ctx.request, ctx, route.entry.file).then(response => ({ kind: 'response', response }))
+  if (error instanceof Response) {
+    void cancelQuietly(error.body)
+    throw new Error(`prunelle: load() threw a Response (HTTP ${error.status}) instead of returning it; return the Response from load() instead.`)
+  }
+  throw error
+}
+
+function runCompiledRouteLoad(
+  deps: CompiledRouteRendererDeps,
+  route: CompiledRoute,
+  ctx: RequestContext,
+  timing?: PhaseTiming,
+): LoadOutcome | Promise<LoadOutcome> {
+  const { entry, mod } = route
+  if (!entry.hasLoad || typeof mod.load !== 'function')
+    return { kind: 'data', data: undefined }
+  const loadStart = startTimer(timing)
+  let rawOut: unknown
+  try {
+    rawOut = mod.load(ctx)
+  }
+  catch (error) {
+    return handleLoadError(deps, route, ctx, error)
+  }
+  if (rawOut instanceof Promise) {
+    return rawOut.then(
+      (data) => {
+        endTimer(timing, 'load', loadStart)
+        return finishLoadOutcome(deps, route, ctx, data)
+      },
+      error => handleLoadError(deps, route, ctx, error),
+    )
+  }
+  endTimer(timing, 'load', loadStart)
+  return finishLoadOutcome(deps, route, ctx, rawOut)
+}
+
+function resolvePrerenderedOrApi(
   deps: CompiledRouteRendererDeps,
   route: CompiledRoute,
   ctx: RequestContext,
   isRegion: boolean,
   staticPath?: string,
-): Promise<Response | undefined> {
+): Response | Promise<Response> | undefined {
   const { entry, mod } = route
   if (isRead(ctx.request)) {
     const pre = lookupPrerendered(deps.prerenderedMap, staticPath)
@@ -513,38 +410,106 @@ async function resolvePrerenderedOrApi(
   }
   const method = ctx.request.method.toUpperCase()
   const contract = resolveFileMethodContract(mod, method, route.cors, route.maxBodySize)
-  if (contract.handler !== undefined)
-    return await validateRouteInput(contract.schema, ctx, { allowForm: contract.allowForm }) ?? await contract.handler(ctx)
+  if (contract.handler !== undefined) {
+    const handler = contract.handler
+    return (async () => await validateRouteInput(contract.schema, ctx, { allowForm: contract.allowForm }) ?? await handler(ctx))()
+  }
   if (method === 'HEAD' && typeof mod.GET === 'function')
-    return await validateRouteInput(contract.schema, ctx, { allowForm: contract.allowForm }) ?? stripHeadBody(await mod.GET(ctx))
+    return (async () => await validateRouteInput(contract.schema, ctx, { allowForm: contract.allowForm }) ?? stripHeadBody(await mod.GET!(ctx)))()
   return undefined
 }
 
-async function renderRegionResponse(
+function respondRenderedPage(
   deps: CompiledRouteRendererDeps,
-  route: CompiledRoute,
   ctx: RequestContext,
-  pageProps: Record<string, unknown>,
-  hasFlash: boolean,
-): Promise<Response> {
-  const { entry, mod, doc } = route
-  const regionTransform = hasFlash || deps.hasHtmlTransformers
-    ? async (html: string) => {
-        const marked = await consumeActionFlash(html, ctx, hasFlash)
-        return deps.hasHtmlTransformers ? deps.applyHtmlTransforms(marked, ctx.url, ctx.request, ctx) : marked
-      }
-    : undefined
-  return respondRegion(
-    ctx.request, mod, pageProps, entry.path, deps.htmlHeaders,
-    rctx => deps.resolveDocumentHead(rctx, doc.headTags as readonly string[] | undefined, ctx.url, ctx.request, ctx, responseStatusOf(ctx) ?? 200),
-    deps.streamTimeout, error => deps.notifyError(error, ctx.request, 'route', ctx.requestId),
-    regionTransform,
-    doc.buildId,
-  )
+  cookieStore: CookieStore,
+  rendered: RenderedPageOutput,
+  cacheSpec: RouteCacheSpec | undefined,
+  cacheKey: string | undefined,
+  render: RouteCacheRender | undefined,
+  inflight: PromiseWithResolvers<RouteCacheSingleflightResult | undefined> | undefined,
+  privateTracker: PrivateReadTracker | undefined,
+): Response {
+  if (rendered.kind === 'stream')
+    return rendered.response
+  if (privateTracker?.didReadPrivate())
+    return compressedHtmlResponse(rendered.html, rendered.status, withCacheControl(rendered.headers, 'private, no-store'), ctx.request, deps.compressCache)
+  // A page that set its status answers it, and only a 200 is worth caching.
+  if (cacheSpec !== undefined && cacheKey !== undefined && deps.routeCache !== undefined && !cookieStore.hasChanges && rendered.status === 200) {
+    const cachedHeaders = withCacheControl(rendered.headers, cacheSpec.cacheControl)
+    // A matching drop while this rendered may have changed what it read: answer with it, but keep it out of the cache.
+    const stored = deps.routeCache.set(cacheKey, rendered.html, cachedHeaders, cacheSpec, undefined, render)
+    inflight?.resolve({ storedKey: stored !== undefined ? cacheKey : undefined, html: rendered.html, headers: cachedHeaders })
+    return deps.routeCache.respondMiss(stored, rendered.html, cachedHeaders, ctx.request, ctx.requestId, deps.compressCache)
+  }
+  return compressedHtmlResponse(rendered.html, rendered.status, rendered.headers, ctx.request, deps.compressCache)
 }
 
 export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
-  return async function renderCompiledRoute(
+  function runPageRender(
+    route: CompiledRoute,
+    ctx: RequestContext,
+    cookieStore: CookieStore,
+    isRegion: boolean,
+    hasFlash: boolean,
+    cacheSpec: RouteCacheSpec | undefined,
+    cacheKey: string | undefined,
+    inflight: PromiseWithResolvers<RouteCacheSingleflightResult | undefined> | undefined,
+    setIdleTimeout?: (seconds: number) => void,
+    timing?: PhaseTiming,
+  ): Response | Promise<Response> {
+    const render = cacheSpec !== undefined && cacheKey !== undefined && deps.routeCache !== undefined
+      ? deps.routeCache.beginRender(cacheKey, cacheSpec.tags)
+      : undefined
+    const finish = (): void => {
+      render?.finish()
+      inflight?.resolve(undefined)
+    }
+    const fail = (error: unknown): never => {
+      inflight?.reject(error)
+      finish()
+      throw error
+    }
+    try {
+      const privateTracker = cacheSpec !== undefined ? trackPrivateReads(ctx) : undefined
+      const afterLoad = (loaded: LoadOutcome): Response | Promise<Response> => {
+        if (loaded.kind === 'response') {
+          finish()
+          return loaded.response
+        }
+        const pageProps = makeCompiledPageProps(ctx, privateTracker, loaded.data)
+        if (isRegion) {
+          return renderRegionResponse(deps, route, ctx, pageProps, hasFlash).then(
+            (res) => { finish(); return res },
+            fail,
+          )
+        }
+        const rendered = renderPageDocument(deps, route, loaded.data, pageProps, ctx, hasFlash, setIdleTimeout, timing, privateTracker)
+        if (rendered instanceof Promise) {
+          return rendered.then(
+            (out) => {
+              const res = respondRenderedPage(deps, ctx, cookieStore, out, cacheSpec, cacheKey, render, inflight, privateTracker)
+              finish()
+              return res
+            },
+            fail,
+          )
+        }
+        const res = respondRenderedPage(deps, ctx, cookieStore, rendered, cacheSpec, cacheKey, render, inflight, privateTracker)
+        finish()
+        return res
+      }
+      const loaded = runCompiledRouteLoad(deps, route, privateTracker?.ctx ?? ctx, timing)
+      if (loaded instanceof Promise)
+        return loaded.then(afterLoad, fail)
+      return afterLoad(loaded)
+    }
+    catch (error) {
+      return fail(error)
+    }
+  }
+
+  return function renderCompiledRoute(
     route: CompiledRoute,
     ctx: RequestContext,
     cookieStore: CookieStore,
@@ -552,13 +517,13 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
     staticPath?: string,
     timing?: PhaseTiming,
     middlewares: readonly Middleware[] = route.middlewares,
-  ): Promise<Response> {
+  ): Response | Promise<Response> {
     const { entry, mod } = route
     if (route.idleTimeout !== undefined)
       setIdleTimeout?.(route.idleTimeout)
     const isRegion = hasRegionHeader(ctx.request)
 
-    const early = await resolvePrerenderedOrApi(deps, route, ctx, isRegion, staticPath)
+    const early = resolvePrerenderedOrApi(deps, route, ctx, isRegion, staticPath)
     if (early !== undefined)
       return early
 
@@ -569,7 +534,7 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
 
     const hasFlash = detectActionErrorFlash(ctx)
     const cacheSpec = deps.routeCache !== undefined && !isRegion && !hasFlash && isCacheableRequest(ctx.request) ? entry.cache : undefined
-    const cacheKey = cacheSpec !== undefined ? routeCacheKey(ctx.url) : undefined
+    const cacheKey = cacheSpec !== undefined ? routeCacheKeyFromUrl(ctx.request.url) : undefined
     let inflight: PromiseWithResolvers<RouteCacheSingleflightResult | undefined> | undefined
     if (cacheSpec !== undefined && cacheKey !== undefined && deps.routeCache !== undefined) {
       // A gate may read a cookie, a header or the client address, none of which an anonymous background render carries: a gated route revalidates synchronously on the request that passed it.
@@ -586,54 +551,17 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
         return cached
       const existing = deps.routeCache.getInflight(cacheKey)
       if (existing !== undefined) {
-        const shared = await existing
-        if (shared !== undefined)
-          return deps.routeCache.respondSharedMiss(shared, ctx.request, ctx.requestId, deps.compressCache)
+        return existing.then((shared) => {
+          if (shared !== undefined)
+            return deps.routeCache!.respondSharedMiss(shared, ctx.request, ctx.requestId, deps.compressCache)
+          return runPageRender(route, ctx, cookieStore, isRegion, hasFlash, cacheSpec, cacheKey, undefined, setIdleTimeout, timing)
+        })
       }
-      else {
-        inflight = Promise.withResolvers<RouteCacheSingleflightResult | undefined>()
-        markHandled(inflight.promise)
-        deps.routeCache.trackInflight(cacheKey, inflight.promise, cacheSpec.tags)
-      }
+      inflight = Promise.withResolvers<RouteCacheSingleflightResult | undefined>()
+      markHandled(inflight.promise)
+      deps.routeCache.trackInflight(cacheKey, inflight.promise, cacheSpec.tags)
     }
 
-    const render = cacheSpec !== undefined && cacheKey !== undefined && deps.routeCache !== undefined
-      ? deps.routeCache.beginRender(cacheKey, cacheSpec.tags)
-      : undefined
-    try {
-      const privateTracker = cacheSpec !== undefined ? trackPrivateReads(ctx) : undefined
-      const loaded = await runCompiledRouteLoad(deps, route, privateTracker?.ctx ?? ctx, timing)
-      if (loaded.kind === 'response')
-        return loaded.response
-      const pageProps: Record<string, unknown> = loaded.data !== undefined
-        ? { params: ctx.params, locals: privateTracker?.locals ?? ctx.locals, url: ctx.url, data: loaded.data }
-        : { params: ctx.params, locals: privateTracker?.locals ?? ctx.locals, url: ctx.url }
-
-      if (isRegion)
-        return renderRegionResponse(deps, route, ctx, pageProps, hasFlash)
-
-      const rendered = await renderPageDocument(deps, route, loaded.data, pageProps, ctx, hasFlash, setIdleTimeout, timing, privateTracker)
-      if (rendered.kind === 'stream')
-        return rendered.response
-      if (privateTracker?.didReadPrivate())
-        return compressedHtmlResponse(rendered.html, rendered.status, withCacheControl(rendered.headers, 'private, no-store'), ctx.request, deps.compressCache)
-      // A page that set its status answers it, and only a 200 is worth caching.
-      if (cacheSpec !== undefined && cacheKey !== undefined && deps.routeCache !== undefined && !cookieStore.hasChanges && rendered.status === 200) {
-        const cachedHeaders = withCacheControl(rendered.headers, cacheSpec.cacheControl)
-        // A matching drop while this rendered may have changed what it read: answer with it, but keep it out of the cache.
-        const stored = deps.routeCache.set(cacheKey, rendered.html, cachedHeaders, cacheSpec, undefined, render)
-        inflight?.resolve({ storedKey: stored !== undefined ? cacheKey : undefined, html: rendered.html, headers: cachedHeaders })
-        return deps.routeCache.respondMiss(stored, rendered.html, cachedHeaders, ctx.request, ctx.requestId, deps.compressCache)
-      }
-      return compressedHtmlResponse(rendered.html, rendered.status, rendered.headers, ctx.request, deps.compressCache)
-    }
-    catch (error) {
-      inflight?.reject(error)
-      throw error
-    }
-    finally {
-      render?.finish()
-      inflight?.resolve(undefined)
-    }
+    return runPageRender(route, ctx, cookieStore, isRegion, hasFlash, cacheSpec, cacheKey, inflight, setIdleTimeout, timing)
   }
 }

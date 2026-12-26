@@ -39,6 +39,9 @@ const isRead = (request: Request): boolean => request.method === 'GET' || reques
 const STATIC_ROUTE_UNSAFE_RE = /[:*%#?\s]/
 // Very large static trees (thousands of files) stay fast on the JS Map lookup without rebuilding a giant Zig route table on every save.
 const MAX_NATIVE_STATIC_ROUTES = 2048
+// Small incompressible files served by native Bun static Response routes stay in memory (zero syscalls, auto 304/HEAD) up to this budget.
+const MAX_STATIC_MEM_FILE_BYTES = 64 * 1024
+const MAX_STATIC_MEM_TOTAL_BYTES = 8 * 1024 * 1024
 
 export interface StaticDirExtraOptions {
   navigation?: NavigationConfig | undefined
@@ -163,6 +166,45 @@ function buildStaticTable(absRoot: string, realRoot: string, opts: StaticEntryOp
   return { table, notFoundByDir }
 }
 
+type StaticRouteEntry = ((req: Request) => Response | Promise<Response>) | { GET: Response, HEAD: Response }
+
+function buildNativeStaticRoutes(
+  table: ReadonlyMap<string, ServedFile>,
+  canUseNativeStaticResponse: boolean,
+  staticHsts: string | undefined,
+  wrapRoute: (file: ServedFile) => (req: Request) => Response | Promise<Response>,
+): Record<string, StaticRouteEntry> {
+  const routes: Record<string, StaticRouteEntry> = {}
+  if (table.size > MAX_NATIVE_STATIC_ROUTES)
+    return routes
+  let memBytes = 0
+  for (const [rel, file] of table) {
+    if (STATIC_ROUTE_UNSAFE_RE.test(rel))
+      continue
+    const key = rel === '' ? '/' : `/${rel}`
+    if (canUseNativeStaticResponse && file.compressedHeaders === undefined && file.br === undefined && file.gz === undefined) {
+      const size = file.size()
+      let body: BodyInit = file.body
+      if (size <= MAX_STATIC_MEM_FILE_BYTES && memBytes + size <= MAX_STATIC_MEM_TOTAL_BYTES) {
+        try {
+          const pathEnd = file.etag !== undefined ? file.key.length - file.etag.length - 1 : file.key.length
+          body = readFileSync(file.key.slice(3, pathEnd))
+          memBytes += size
+        }
+        catch {
+          body = file.body
+        }
+      }
+      const headers = staticHsts !== undefined ? { ...file.headers, 'strict-transport-security': staticHsts } : file.headersObj
+      const staticRes = new Response(body, { headers })
+      routes[key] = { GET: staticRes, HEAD: staticRes }
+      continue
+    }
+    routes[key] = wrapRoute(file)
+  }
+  return routes
+}
+
 export function createStaticDirServer(
   outDir: string,
   assetPrefix: string,
@@ -267,17 +309,12 @@ export function createStaticDirServer(
     return observe?.(corsed) ?? corsed
   }
 
-  const buildRoutes = (table: ReadonlyMap<string, ServedFile>): Record<string, (req: Request) => Response | Promise<Response>> => {
-    const routes: Record<string, (req: Request) => Response | Promise<Response>> = {}
-    if (table.size > MAX_NATIVE_STATIC_ROUTES)
-      return routes
-    for (const [rel, file] of table) {
-      if (STATIC_ROUTE_UNSAFE_RE.test(rel))
-        continue
-      routes[rel === '' ? '/' : `/${rel}`] = wrapRoute(file)
-    }
-    return routes
-  }
+  // Direct HTTP without trustProxy can never see HTTPS, and an always-HTTPS production site has a fixed HSTS header that bakes into static Responses.
+  const hstsDynamic = hstsValue !== undefined && !isDev && !httpsSite && trustProxy !== false
+  const staticHsts = hstsValue !== undefined && !isDev && httpsSite && extra?.nodeEnv !== 'development' && extra?.nodeEnv !== 'test' ? hstsValue : undefined
+  const canUseNativeStaticResponse = extra?.cors === undefined && observe === undefined && !hstsDynamic
+  const buildRoutes = (table: ReadonlyMap<string, ServedFile>): Record<string, StaticRouteEntry> =>
+    buildNativeStaticRoutes(table, canUseNativeStaticResponse, staticHsts, wrapRoute)
 
   let activeServer: PrunelleServer | undefined
   let current = buildTable()

@@ -359,7 +359,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
     })
     fastPrerenderedMap = collected.fast
     const compiledRouteDeps = {
-      manifest, prerenderedMap: collected.all, serveFile, buildNotFoundResponse: fallbacks.buildNotFoundResponse, htmlHeaders, resolveDocumentHead, applyHtmlTransforms, hasHtmlTransformers, streamTimeout, streams, compressCache, routeCache, notifyError, actions, rewrites: pluginHost.rewrites, trustProxy, httpsSite, consent, resolveRequestId, serverAppCtx, hasSpa,
+      manifest, prerenderedMap: collected.all, serveFile, buildNotFoundResponse: fallbacks.buildNotFoundResponse, htmlHeaders, hasHeadHooks, resolveDocumentHead, applyHtmlTransforms, hasHtmlTransformers, streamTimeout, streams, compressCache, routeCache, notifyError, actions, rewrites: pluginHost.rewrites, trustProxy, httpsSite, consent, resolveRequestId, serverAppCtx, hasSpa,
     }
     renderCompiledRoute = createCompiledRouteRenderer(compiledRouteDeps)
     fastCachedPages = buildFastCachedPages(compiledTable.cacheableStaticRoutes, compiledRouteDeps, withHsts)
@@ -399,7 +399,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   const handleRequest = withCors === undefined ? handleInternalRequest : async (request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void): Promise<Response> => withCors(request, remoteIp, setIdleTimeout)
   const handle = observe?.(handleRequest) ?? handleRequest
 
-  const runRequest = (req: Request, remoteIp: string | undefined, setIdleTimeout: (seconds: number) => void): Promise<Response> => runWithAppContext(serverAppCtx, () => handleInternal(req, remoteIp, setIdleTimeout, true))
+  const runRequest = (req: Request, remoteIp: string | undefined, setIdleTimeout: (seconds: number) => void): Response | Promise<Response> => runWithAppContext(serverAppCtx, () => handleInternal(req, remoteIp, setIdleTimeout, true))
   const upgrade = createUpgradeHandler({
     appCtx: serverAppCtx, pluginHost, pluginMiddlewaresFor, actions, resolveRequestId, trustProxy, httpsSite, consent, refuseCrossSite, finish, notifyError, serverError,
   })
@@ -431,7 +431,7 @@ interface FastDispatchDeps {
   serverAppCtx: ReturnType<typeof createServerAppContext>
   runFast: (handler: FastHandler, req: Request, remoteIp: string | undefined) => Response | Promise<Response>
   hasObserver: boolean
-  handleInternal: (request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void, bodyLimited?: boolean) => Promise<Response>
+  handleInternal: (request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void, bodyLimited?: boolean) => Response | Promise<Response>
 }
 
 // Re-entrant closure-free wrapper around `runWithAppContext` for fast static route invocations.
@@ -465,8 +465,10 @@ function createFastHandleDispatcher(deps: FastDispatchDeps) {
   const hasPrerendered = fastPrerenderedMap.size > 0
   const hasStatic = fastStaticPages.size > 0
   const hasPublic = publicMap.size > 0
-  const fallback = (request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void): Promise<Response> =>
-    runWithAppContext(serverAppCtx, () => handleInternal(request, remoteIp, setIdleTimeout))
+  const fallback = (request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void): Promise<Response> => {
+    const out = runWithAppContext(serverAppCtx, () => handleInternal(request, remoteIp, setIdleTimeout))
+    return out instanceof Promise ? out : Promise.resolve(out)
+  }
 
   return (request: Request, remoteIp?: string, setIdleTimeout?: (seconds: number) => void): Promise<Response> => {
     if (hasFastRoutes && isRead(request)) {

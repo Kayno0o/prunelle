@@ -11,9 +11,10 @@ import { checkProject } from '../src/cli/check'
 import { formatInspectReport, inspectProject } from '../src/cli/inspect'
 import { ACTION_ERROR_COOKIE } from '../src/server/action'
 import { CompressionCache } from '../src/server/compress'
+import { makeRequestContext } from '../src/server/http'
 import { createServer, createServerFromEmbedded, definePlugin } from '../src/server/index'
 import { cacheTargetMatcher } from '../src/server/cache-invalidation'
-import { buildRouteCacheSpec, formatCacheSpec, parseCacheDuration, RouteCache, routeCacheKey, routeCacheKeyFromUrl } from '../src/server/route-cache'
+import { buildRouteCacheSpec, formatCacheSpec, markUrlDerivedLocals, parseCacheDuration, RouteCache, routeCacheKey, routeCacheKeyFromUrl, trackPrivateReads } from '../src/server/route-cache'
 import { SQLITE_POLL_MS } from '../src/server/shared-store'
 import { raw } from '../src/ssr/index'
 import { testApp } from '../src/test/index'
@@ -1531,6 +1532,37 @@ describe('#436 scoped RouteCache invalidation, clear(), and lazy cache subscript
     finally {
       intervals.mockRestore()
       await app.dispose()
+    }
+  })
+
+  it('tracks private header, bulk iteration, consent, ip, and non-URL locals reads without marking safe reads private', () => {
+    const req = new Request('http://localhost/p', {
+      headers: { 'accept-language': 'fr', 'cookie': 's=1', 'authorization': 'Bearer x' },
+    })
+
+    // Non-private header + URL-derived locals stay public
+    const safe = makeRequestContext(req, { id: '1' })
+    ;(safe.ctx.locals as Record<string, unknown>).locale = 'fr'
+    markUrlDerivedLocals(safe.ctx.locals)
+    const safeTracker = trackPrivateReads(safe.ctx)
+    expect(safeTracker.ctx.request.headers.get('accept-language')).toBe('fr')
+    expect((safeTracker.ctx.locals as Record<string, unknown>).locale).toBe('fr')
+    expect(safeTracker.didReadPrivate()).toBe(false)
+
+    // Private headers (`cookie`, `authorization`) and bulk iteration (`entries`, `Symbol.iterator`) mark private
+    for (const read of [
+      (t: ReturnType<typeof trackPrivateReads>) => t.ctx.request.headers.get('Cookie'),
+      (t: ReturnType<typeof trackPrivateReads>) => t.ctx.request.headers.has('AUTHORIZATION'),
+      (t: ReturnType<typeof trackPrivateReads>) => [...t.ctx.request.headers.entries()],
+      (t: ReturnType<typeof trackPrivateReads>) => [...t.ctx.request.headers],
+      (t: ReturnType<typeof trackPrivateReads>) => t.ctx.consent.has('analytics'),
+      (t: ReturnType<typeof trackPrivateReads>) => t.ctx.ip,
+      (t: ReturnType<typeof trackPrivateReads>) => (t.ctx.locals as Record<string, unknown>).user,
+    ]) {
+      const { ctx } = makeRequestContext(req, {})
+      const tracker = trackPrivateReads(ctx)
+      read(tracker)
+      expect(tracker.didReadPrivate()).toBe(true)
     }
   })
 })

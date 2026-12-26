@@ -413,7 +413,6 @@ const NEVER_DECLARED = (): boolean => false
 
 class ServerRequestContext implements RequestContext {
   request: Request
-  url: URL
   params: Record<string, string>
   cookies: CookieStore
   locals: PrunelleLocals
@@ -426,6 +425,7 @@ class ServerRequestContext implements RequestContext {
   private readonly _trustProxy: TrustProxy
   private readonly _remoteIp: string | undefined
   private readonly _consentConfig: NormalizedConsentConfig | undefined
+  private _url: URL | undefined
   private _cachedConsent: RequestConsent | undefined
   private _cachedConsentRaw: string | undefined
   private _cachedIp: string | undefined
@@ -437,7 +437,7 @@ class ServerRequestContext implements RequestContext {
     this._remoteIp = opts?.remoteIp
     this._consentConfig = opts?.consent
     this.request = request
-    this.url = opts?.url ?? new URL(request.url)
+    this._url = opts?.url
     this.params = params
     this.locals = {}
     this.requestId = opts?.requestId ?? resolveFallbackRequestId(request, this._trustProxy)
@@ -448,6 +448,14 @@ class ServerRequestContext implements RequestContext {
       this._consentConfig !== undefined ? category => this.consent.has(category) : undefined,
       this._consentConfig !== undefined ? category => this._consentConfig!.categorySet.has(category) : NEVER_DECLARED,
     )
+  }
+
+  get url(): URL {
+    return (this._url ??= new URL(this.request.url))
+  }
+
+  set url(value: URL) {
+    this._url = value
   }
 
   get consent(): RequestConsent {
@@ -661,8 +669,8 @@ export function finalizeResponse(
   }
 }
 
-/** Runs `middlewares` in order around `last`; each calls `next` at most once. */
-export async function runChain(ctx: RequestContext, middlewares: readonly Middleware[], last: () => Response | Promise<Response>): Promise<Response> {
+/** Runs `middlewares` in order around `last`; each calls `next` at most once. Preserves sync return when `middlewares` is empty. */
+export function runChain(ctx: RequestContext, middlewares: readonly Middleware[], last: () => Response | Promise<Response>): Response | Promise<Response> {
   if (middlewares.length === 0)
     return last()
   let index = -1

@@ -239,4 +239,34 @@ export default function RawPage() {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('ssrHead keeps innermost <title>, deduplicates outer layout meta/canonical tags, and preserves same-block tags', async () => {
+    const { ssrHead } = await import('../src/ssr/index')
+    const { createRenderContext, runWithRenderContext } = await import('../src/ssr/context')
+    const rctx = createRenderContext()
+    runWithRenderContext(rctx, () => {
+      // Inner page runs first
+      ssrHead('<title>Inner</title>', [
+        'meta:description', '<meta name="description" content="inner">',
+        'meta:og:image', '<meta property="og:image" content="a.png">',
+        'meta:og:image', '<meta property="og:image" content="b.png">',
+        'link:canonical', '<link rel="canonical" href="https://example.com/inner">',
+      ])
+      // Outer layout runs second
+      ssrHead('<title>Outer</title>', [
+        'meta:description', '<meta name="description" content="outer">',
+        'link:canonical', '<link rel="canonical" href="https://example.com/outer">',
+        '', '<meta name="robots" content="index">',
+      ])
+    })
+    expect(rctx.title).toBe('<title>Inner</title>')
+    const joined = rctx.headParts.join('')
+    expect(joined).toContain('content="inner"')
+    expect(joined).not.toContain('content="outer"')
+    expect(joined).toContain('a.png')
+    expect(joined).toContain('b.png')
+    expect(joined).toContain('/inner')
+    expect(joined).not.toContain('/outer')
+    expect(joined).toContain('name="robots"')
+  })
 })

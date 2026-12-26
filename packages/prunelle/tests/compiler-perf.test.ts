@@ -145,6 +145,36 @@ describe('#3637 item 1: SSR static literal attribute folding and linear child wa
     expect(catchOut).toContain('ssrCatch(')
     expect(catchOut).not.toContain('get children()')
   })
+
+  test('compiles static-structure <Head> to ssrHead() with compile-time dedupe keys and falls back for dynamic tags', () => {
+    const staticHead = compileSsr('HeadPage.tsx', `
+      import { Head } from 'prunelle'
+      export default function Page({ title, desc, url }: { title: string, desc: string, url: string }) {
+        return (
+          <Head>
+            <title>{title}</title>
+            <meta name="description" content={desc} />
+            <meta property="og:title" content={title} />
+            <link rel="canonical" href={url} />
+            <meta charset="utf-8" />
+          </Head>
+        )
+      }
+    `).code
+    expect(staticHead).toContain('ssrHead(')
+    expect(staticHead).toContain('"meta:description"')
+    expect(staticHead).toContain('"meta:og:title"')
+    expect(staticHead).toContain('"link:canonical"')
+
+    const dynamicHead = compileSsr('DynHead.tsx', `
+      import { Head } from 'prunelle'
+      export default function Page({ attr, val }: { attr: string, val: string }) {
+        return <Head><meta name={attr} content={val} /></Head>
+      }
+    `).code
+    expect(dynamicHead).not.toContain('ssrHead(')
+    expect(dynamicHead).toContain('Head(')
+  })
 })
 
 describe('#3637 item 2: DOM skips effect() for static objects/identifiers while keeping reactive sources live', () => {

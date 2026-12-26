@@ -41,7 +41,10 @@ const PARAM_SEG_RE = /^\[([^\[\]]+)\]$/
 const CATCH_ALL_BRACKET_RE = /\[\.\.\.([^\]]+)\]/g
 const PARAM_BRACKET_RE = /\[([^\]]+)\]/g
 
-export type FastHandler = (req: Request, remoteIp?: string, url?: URL, requestId?: string) => Response | Promise<Response>
+export type FastHandler = ((req: Request, remoteIp?: string, url?: URL, requestId?: string) => Response | Promise<Response>) & {
+  /** True when the handler never creates a RequestContext on success and does not need `clientAddress(req)`. */
+  skipIp?: boolean | undefined
+}
 
 /** Extracts the raw pathname from an absolute URL string without allocating a `URL` instance. */
 export function fastPathname(urlStr: string): string {
@@ -575,7 +578,7 @@ export function createFastStaticPageHandler(options: FastStaticPageOptions): Fas
     ? createSyncScopeRunner(notifyError, (req, url, locals, rctx, reqId, timing) => renderPage(undefined, req, url, locals, rctx, reqId, undefined, undefined, timing), fail, !pageTakesNoArgs || !allLayoutsChildrenOnly)
     : undefined
 
-  return (request, remoteIp, initialUrl, requestId?: string) => {
+  const handler: FastHandler = (request, remoteIp, initialUrl, requestId?: string) => {
     const reqId = requestId ?? getRequestId(request)
     const timing = createTiming(isDev, request)
     if (skipRequestScope && !(hasHeadHandler && request.method === 'HEAD')) {
@@ -642,4 +645,7 @@ export function createFastStaticPageHandler(options: FastStaticPageOptions): Fas
       return fail(error, request, url, reqId, cookieStore, ctx)
     }
   }
+  if (skipRequestScope && !hasHeadHandler)
+    handler.skipIp = true
+  return handler
 }

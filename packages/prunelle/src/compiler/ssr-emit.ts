@@ -40,7 +40,7 @@ import {
 } from './ssr-helpers'
 import { emitSsrElementAttrs } from './ssr-element-attrs'
 import { emitIsland } from './ssr-island'
-import { emitCatch, emitRegion, emitSuspense } from './ssr-prunelle-tags'
+import { emitCatch, emitHead, emitRegion, emitSuspense } from './ssr-prunelle-tags'
 
 /** The state one `compileSsr` call shares across its emitters. */
 export interface SsrEnv {
@@ -543,6 +543,42 @@ function emitChildrenIntoBuffer(
   }
 }
 
+function tryEmitPrunelleTag(
+  env: SsrEnv,
+  node: JSXElement,
+  tag: string,
+  propEntries: string[],
+  parts: StringParts,
+  onRaw?: (expr: string) => void,
+): boolean {
+  const prunelleTag = resolvePrunelleTag(tag, env.analysis.imports)
+  if (prunelleTag !== 'Suspense' && prunelleTag !== 'Catch' && prunelleTag !== 'Head' && (prunelleTag !== 'Region' || node.children.some(c => env.directAwaitNodes.has(c))))
+    return false
+  const prunelleTags: PrunelleTagEmitter = {
+    use: env.use,
+    compileSubExpression: env.compileSubExpression,
+    compileChildren: (children, slotMarkers, inFragment) => compileChildrenListToStringExpr(env, children, slotMarkers, inFragment),
+    compileJsx: n => compileJsxToStringExpr(env, n),
+    compileComponentRaw: (n, t) => compileComponentRaw(env, n, t),
+    markersAt: env.markersAt,
+    directAwaitNodes: env.directAwaitNodes,
+    jsxNodes: env.jsxNodes,
+  }
+  if (prunelleTag === 'Suspense') {
+    emitSuspense(prunelleTags, node, tag, propEntries, parts, onRaw)
+    return true
+  }
+  if (prunelleTag === 'Catch') {
+    emitCatch(prunelleTags, node, tag, propEntries, parts, onRaw)
+    return true
+  }
+  if (prunelleTag === 'Region') {
+    emitRegion(prunelleTags, node, propEntries, parts, onRaw)
+    return true
+  }
+  return emitHead(prunelleTags, node, parts, onRaw)
+}
+
 export function emitComponent(env: SsrEnv, node: JSXElement, tag: string, parts: StringParts, onRaw?: (expr: string) => void): void {
   const { use, nextId, markersAt, jsxNodes, directAwaitNodes, islands } = env
   const { propEntries, allStaticProps, staticPropsObj, hydrateExpr, staticHydrate } = serializeComponentProps(node.openingElement.attributes, env.compileSubExpression)
@@ -552,26 +588,9 @@ export function emitComponent(env: SsrEnv, node: JSXElement, tag: string, parts:
   // The call sits on the line of its tag, so a component that throws names that line in the caller's frame.
   const call = `${env.mark(node.start)}${tag}`
 
-  const prunelleTag = resolvePrunelleTag(tag, env.analysis.imports)
-  if (prunelleTag === 'Suspense' || prunelleTag === 'Catch' || (prunelleTag === 'Region' && !childNodes.some(c => directAwaitNodes.has(c)))) {
-    const prunelleTags: PrunelleTagEmitter = {
-      use,
-      compileSubExpression: env.compileSubExpression,
-      compileChildren: (children, slotMarkers, inFragment) => compileChildrenListToStringExpr(env, children, slotMarkers, inFragment),
-      compileJsx: n => compileJsxToStringExpr(env, n),
-      compileComponentRaw: (n, t) => compileComponentRaw(env, n, t),
-      markersAt,
-      directAwaitNodes,
-      jsxNodes,
-    }
-    if (prunelleTag === 'Suspense')
-      emitSuspense(prunelleTags, node, tag, propEntries, parts, onRaw)
-    else if (prunelleTag === 'Catch')
-      emitCatch(prunelleTags, node, tag, propEntries, parts, onRaw)
-    else
-      emitRegion(prunelleTags, node, propEntries, parts, onRaw)
+  if (tryEmitPrunelleTag(env, node, tag, propEntries, parts, onRaw))
     return
-  }
+  const prunelleTag = resolvePrunelleTag(tag, env.analysis.imports)
 
   const islandInfo = islands?.get(tag)
   if (islandInfo === undefined && islands !== undefined && hydrateExpr !== undefined)

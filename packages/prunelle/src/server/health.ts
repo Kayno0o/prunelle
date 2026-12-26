@@ -172,15 +172,25 @@ export function formatServerTiming(timing: PhaseTiming | undefined): string | un
 }
 
 /** Runs a middleware chain, measuring only middleware time (excluding `last()`) when dev timing is active. */
-export async function runTimedChain(
+export function runTimedChain(
   ctx: RequestContext,
   middlewares: readonly Middleware[],
   last: () => Response | Promise<Response>,
   timing: PhaseTiming | undefined,
-  runChain: (ctx: RequestContext, middlewares: readonly Middleware[], last: () => Response | Promise<Response>) => Promise<Response>,
-): Promise<Response> {
+  runChain: (ctx: RequestContext, middlewares: readonly Middleware[], last: () => Response | Promise<Response>) => Response | Promise<Response>,
+): Response | Promise<Response> {
   if (timing === undefined || middlewares.length === 0)
     return runChain(ctx, middlewares, last)
+  return runTimedChainAsync(ctx, middlewares, last, timing, runChain)
+}
+
+async function runTimedChainAsync(
+  ctx: RequestContext,
+  middlewares: readonly Middleware[],
+  last: () => Response | Promise<Response>,
+  timing: PhaseTiming,
+  runChain: (ctx: RequestContext, middlewares: readonly Middleware[], last: () => Response | Promise<Response>) => Response | Promise<Response>,
+): Promise<Response> {
   let innerMs = 0
   const chainStart = performance.now()
   const res = await runChain(ctx, middlewares, async () => {

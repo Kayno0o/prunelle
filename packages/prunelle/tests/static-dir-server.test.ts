@@ -384,4 +384,38 @@ describe('#236 a file the static dir server cannot serve is reported with its re
       await app.dispose?.()
     }
   })
+
+  it('serves incompressible assets over HTTP via native static routes with ETag 304, HEAD length, and 405 for POST', async () => {
+    const outDir = makeTemp('prunelle-static-native-res-')
+    mkdirSync(join(outDir, '_pru'), { recursive: true })
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4])
+    writeFileSync(join(outDir, '_pru/logo.png'), pngBytes)
+    const app = createStaticDirServer(outDir, '/_pru', undefined, true, false)
+    const server = app.serve(0, '127.0.0.1')
+    try {
+      const url = `http://127.0.0.1:${server.port}/_pru/logo.png`
+      const getRes = await fetch(url)
+      expect(getRes.status).toBe(200)
+      expect(getRes.headers.get('content-type')).toBe('image/png')
+      expect(getRes.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+      expect(new Uint8Array(await getRes.arrayBuffer())).toEqual(pngBytes)
+      const etag = getRes.headers.get('etag')!
+      expect(etag).toBeTruthy()
+
+      const notMod = await fetch(url, { headers: { 'if-none-match': etag } })
+      expect(notMod.status).toBe(304)
+
+      const headRes = await fetch(url, { method: 'HEAD' })
+      expect(headRes.status).toBe(200)
+      expect(headRes.headers.get('content-length')).toBe(String(pngBytes.byteLength))
+
+      const postRes = await fetch(url, { method: 'POST' })
+      expect(postRes.status).toBe(405)
+      expect(postRes.headers.get('allow')).toBe('GET, HEAD')
+    }
+    finally {
+      await server.stop(true)
+      await app.dispose?.()
+    }
+  })
 })

@@ -148,17 +148,264 @@ function compileRoutePatterns<T>(path: string, data: T, matchers: ParamMatcherMa
   }))
 }
 
-function segmentMatchesParam(seg: CompiledSegment, value: string): boolean {
-  if (seg.matcherName !== undefined)
-    return seg.matcher !== undefined && seg.matcher(value)
-  return true
+interface RouteTerminal<T> {
+  readonly priority: number
+  readonly data: T
+  readonly paramIndices: readonly number[]
+  readonly paramNames: readonly string[]
+  readonly catchAllName: string | undefined
+  readonly catchAllIndex: number
+  readonly matcherName: string | undefined
+  readonly matcher: ParamMatcher | undefined
+  readonly encodedSlashes: boolean
+}
+
+interface ParamEdge<T> {
+  readonly rank: number
+  readonly matcherName: string | undefined
+  readonly matcher: ParamMatcher | undefined
+  readonly node: TrieNode<T>
+}
+
+interface TrieNode<T> {
+  staticChildren: Map<string, TrieNode<T>> | undefined
+  paramEdges: ParamEdge<T>[] | undefined
+  end: RouteTerminal<T> | undefined
+  catchAlls: RouteTerminal<T>[] | undefined
+}
+
+function createTrieNode<T>(): TrieNode<T> {
+  return { staticChildren: undefined, paramEdges: undefined, end: undefined, catchAlls: undefined }
+}
+
+function isInvalidSegment(seg: string): boolean {
+  return seg === '' || seg === '.' || seg === '..'
+}
+
+function isRefusedSegment(parts: readonly string[], encoded: ReadonlySet<number> | undefined, k: number): boolean {
+  return (encoded !== undefined && encoded.has(k)) || isInvalidSegment(parts[k]!)
+}
+
+function buildRouteTrie<T>(patterns: readonly RoutePattern<T>[]): TrieNode<T> {
+  const root = createTrieNode<T>()
+  for (let priority = 0; priority < patterns.length; priority++) {
+    const route = patterns[priority]!
+    const segs = route.segments
+    let cur = root
+    const paramIndices: number[] = []
+    const paramNames: string[] = []
+    let catchAllSeg: CompiledSegment | undefined
+    let catchAllIndex = -1
+
+    for (let j = 0; j < segs.length; j++) {
+      const seg = segs[j]!
+      if (seg.kind === SegmentKind.CatchAll) {
+        catchAllSeg = seg
+        catchAllIndex = j
+        break
+      }
+      if (seg.kind === SegmentKind.Static) {
+        let map = cur.staticChildren
+        if (map === undefined) {
+          map = new Map()
+          cur.staticChildren = map
+        }
+        let next = map.get(seg.value)
+        if (next === undefined) {
+          next = createTrieNode<T>()
+          map.set(seg.value, next)
+        }
+        cur = next
+      }
+      else {
+        paramIndices.push(j)
+        paramNames.push(seg.value)
+        const rank = segmentRank(seg)
+        let edges = cur.paramEdges
+        if (edges === undefined) {
+          edges = []
+          cur.paramEdges = edges
+        }
+        let edge: ParamEdge<T> | undefined
+        for (let e = 0; e < edges.length; e++) {
+          const cand = edges[e]!
+          if (cand.rank === rank && cand.matcherName === seg.matcherName) {
+            edge = cand
+            break
+          }
+        }
+        if (edge === undefined) {
+          edge = { rank, matcherName: seg.matcherName, matcher: seg.matcher, node: createTrieNode<T>() }
+          // Keep descending rank order without invoking Array.prototype.sort.
+          let pos = edges.length
+          while (pos > 0 && edges[pos - 1]!.rank < rank)
+            pos--
+          edges.splice(pos, 0, edge)
+        }
+        cur = edge.node
+      }
+    }
+
+    if (catchAllSeg !== undefined) {
+      const term: RouteTerminal<T> = {
+        priority,
+        data: route.data,
+        paramIndices,
+        paramNames,
+        catchAllName: catchAllSeg.value,
+        catchAllIndex,
+        matcherName: catchAllSeg.matcherName,
+        matcher: catchAllSeg.matcher,
+        encodedSlashes: route.encodedSlashes,
+      }
+      if (cur.catchAlls === undefined)
+        cur.catchAlls = [term]
+      else
+        cur.catchAlls.push(term)
+    }
+    else if (cur.end === undefined) {
+      cur.end = {
+        priority,
+        data: route.data,
+        paramIndices,
+        paramNames,
+        catchAllName: undefined,
+        catchAllIndex: -1,
+        matcherName: undefined,
+        matcher: undefined,
+        encodedSlashes: false,
+      }
+    }
+  }
+  return root
+}
+
+function matchCatchAlls<T>(
+  catchAlls: readonly RouteTerminal<T>[],
+  parts: readonly string[],
+  encoded: ReadonlySet<number> | undefined,
+  depth: number,
+): RouteTerminal<T> | undefined {
+  const len = parts.length
+  for (let i = 0; i < catchAlls.length; i++) {
+    const ca = catchAlls[i]!
+    let ok = true
+    for (let k = depth; k < len; k++) {
+      const invalid = ca.encodedSlashes ? isInvalidSegment(parts[k]!) : isRefusedSegment(parts, encoded, k)
+      if (invalid || (ca.matcherName !== undefined && (ca.matcher === undefined || !ca.matcher(parts[k]!)))) {
+        ok = false
+        break
+      }
+    }
+    if (ok)
+      return ca
+  }
+  return undefined
+}
+
+function matchParamEdges<T>(
+  edges: readonly ParamEdge<T>[],
+  part: string,
+  parts: readonly string[],
+  encoded: ReadonlySet<number> | undefined,
+  depth: number,
+): RouteTerminal<T> | undefined {
+  const edgeLen = edges.length
+  let i = 0
+  while (i < edgeLen) {
+    const rank = edges[i]!.rank
+    let groupEnd = i + 1
+    while (groupEnd < edgeLen && edges[groupEnd]!.rank === rank)
+      groupEnd++
+    if (groupEnd === i + 1) {
+      const edge = edges[i]!
+      if (edge.matcherName === undefined || (edge.matcher !== undefined && edge.matcher(part))) {
+        const hit = matchTrie(edge.node, parts, encoded, depth + 1)
+        if (hit !== undefined)
+          return hit
+      }
+    }
+    else {
+      let best: RouteTerminal<T> | undefined
+      for (let g = i; g < groupEnd; g++) {
+        const edge = edges[g]!
+        if (edge.matcherName === undefined || (edge.matcher !== undefined && edge.matcher(part))) {
+          const hit = matchTrie(edge.node, parts, encoded, depth + 1)
+          if (hit !== undefined && (best === undefined || hit.priority < best.priority))
+            best = hit
+        }
+      }
+      if (best !== undefined)
+        return best
+    }
+    i = groupEnd
+  }
+  return undefined
+}
+
+function matchTrie<T>(
+  startNode: TrieNode<T>,
+  parts: readonly string[],
+  encoded: ReadonlySet<number> | undefined,
+  startDepth: number,
+): RouteTerminal<T> | undefined {
+  let node = startNode
+  let depth = startDepth
+  const len = parts.length
+  while (depth < len) {
+    const part = parts[depth]!
+    const isEncoded = encoded !== undefined && encoded.has(depth)
+    const staticChildren = node.staticChildren
+    const edges = node.paramEdges
+    const catchAlls = node.catchAlls
+
+    // Iterative fast path when only one transition can apply at this node (no backtracking needed).
+    if (edges === undefined && catchAlls === undefined) {
+      if (isEncoded || staticChildren === undefined)
+        return undefined
+      const next = staticChildren.get(part)
+      if (next === undefined)
+        return undefined
+      node = next
+      depth++
+      continue
+    }
+    if (staticChildren === undefined && catchAlls === undefined && edges !== undefined && edges.length === 1) {
+      if (isEncoded || isInvalidSegment(part))
+        return undefined
+      const edge = edges[0]!
+      if (edge.matcherName !== undefined && (edge.matcher === undefined || !edge.matcher(part)))
+        return undefined
+      node = edge.node
+      depth++
+      continue
+    }
+
+    if (!isEncoded && staticChildren !== undefined) {
+      const next = staticChildren.get(part)
+      if (next !== undefined) {
+        const hit = matchTrie(next, parts, encoded, depth + 1)
+        if (hit !== undefined)
+          return hit
+      }
+    }
+    if (edges !== undefined && !isEncoded && !isInvalidSegment(part)) {
+      const hit = matchParamEdges(edges, part, parts, encoded, depth)
+      if (hit !== undefined)
+        return hit
+    }
+    return catchAlls !== undefined ? matchCatchAlls(catchAlls, parts, encoded, depth) : undefined
+  }
+  if (node.end !== undefined)
+    return node.end
+  return node.catchAlls !== undefined ? matchCatchAlls(node.catchAlls, parts, encoded, depth) : undefined
 }
 
 export class Router<T> {
   readonly #staticRoutes = new Map<string, T>()
   readonly #dynamicRoutes: RoutePattern<T>[] = []
   readonly #matchers: ParamMatcherMap
-  #sorted = true
+  #trie: TrieNode<T> | undefined = undefined
 
   constructor(matchers: ParamMatcherMap = BUILTIN_PARAM_MATCHERS) {
     this.#matchers = matchers
@@ -178,7 +425,7 @@ export class Router<T> {
     }
     for (const pattern of compiled)
       this.#dynamicRoutes.push(pattern)
-    this.#sorted = false
+    this.#trie = undefined
   }
 
   /** Matches a decoded request path; a string is a URL pathname, decoded first. */
@@ -193,70 +440,28 @@ export class Router<T> {
         return { data: exact, params: {} }
     }
 
-    const dynLen = this.#dynamicRoutes.length
-    if (dynLen === 0)
+    if (this.#dynamicRoutes.length === 0)
       return undefined
 
-    if (!this.#sorted) {
+    let trie = this.#trie
+    if (trie === undefined) {
       this.#dynamicRoutes.sort(compareRoutes)
-      this.#sorted = true
+      trie = buildRouteTrie(this.#dynamicRoutes)
+      this.#trie = trie
     }
 
     const parts = path.segments
-    // A param never receives an empty segment, a separator, a NUL or a dot segment, encoded or not: joined into a path, it would walk out of the folder it names.
-    const invalidSegment = (k: number): boolean => parts[k] === '' || parts[k] === '.' || parts[k] === '..'
-    const refused = (k: number): boolean => path.encoded?.has(k) === true || invalidSegment(k)
+    const hit = matchTrie(trie, parts, path.encoded, 0)
+    if (hit === undefined)
+      return undefined
 
-    for (let i = 0; i < dynLen; i++) {
-      const route = this.#dynamicRoutes[i]!
-      const segs = route.segments
-
-      if (!route.hasCatchAll && parts.length !== segs.length)
-        continue
-      if (route.hasCatchAll && parts.length < segs.length - 1)
-        continue
-
-      let matched = true
-      for (let j = 0; j < segs.length; j++) {
-        const seg = segs[j]!
-        if (seg.kind === SegmentKind.CatchAll) {
-          for (let k = j; k < parts.length; k++) {
-            if ((route.encodedSlashes ? invalidSegment(k) : refused(k)) || !segmentMatchesParam(seg, parts[k]!)) {
-              matched = false
-              break
-            }
-          }
-          break
-        }
-        if (seg.kind === SegmentKind.Static) {
-          if (seg.value !== parts[j] || path.encoded?.has(j) === true) {
-            matched = false
-            break
-          }
-        }
-        else if (refused(j) || !segmentMatchesParam(seg, parts[j]!)) {
-          matched = false
-          break
-        }
-      }
-
-      if (!matched)
-        continue
-
-      // Allocate params only for the winning route.
-      const params: Record<string, string> = {}
-      for (let j = 0; j < segs.length; j++) {
-        const seg = segs[j]!
-        if (seg.kind === SegmentKind.CatchAll) {
-          params[seg.value] = parts.slice(j).join('/')
-          break
-        }
-        if (seg.kind === SegmentKind.Param || seg.kind === SegmentKind.OptionalParam)
-          params[seg.value] = parts[j]!
-      }
-      return { data: route.data, params }
-    }
-
-    return undefined
+    const params: Record<string, string> = {}
+    const indices = hit.paramIndices
+    const names = hit.paramNames
+    for (let i = 0; i < indices.length; i++)
+      params[names[i]!] = parts[indices[i]!]!
+    if (hit.catchAllName !== undefined)
+      params[hit.catchAllName] = parts.slice(hit.catchAllIndex).join('/')
+    return { data: hit.data, params }
   }
 }

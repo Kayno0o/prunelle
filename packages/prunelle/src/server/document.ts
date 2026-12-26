@@ -381,7 +381,7 @@ export function createDocumentHooks(options: DocumentHooksOptions) {
   function resolveDocumentHead(
     rctx: RenderContext,
     baseHeadTags: readonly string[] | undefined,
-    url: URL,
+    url: URL | undefined,
     req?: Request,
     ctx?: RequestContext,
     status = 200,
@@ -396,7 +396,8 @@ export function createDocumentHooks(options: DocumentHooksOptions) {
         styleHashes: EMPTY_STYLE_HASHES,
       }
     }
-    return resolveDocumentHeadAsync(rctx, collectedParts, baseHeadTags, url, req, ctx, status)
+    const resolvedUrl = url ?? ctx?.url ?? new URL(req!.url)
+    return resolveDocumentHeadAsync(rctx, collectedParts, baseHeadTags, resolvedUrl, req, ctx, status)
   }
 
   async function applyHtmlTransforms(html: string, url: URL, req?: Request, ctx?: RequestContext): Promise<string> {
