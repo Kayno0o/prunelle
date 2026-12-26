@@ -27,9 +27,14 @@ function parseRegionPath(header: string | null): string[] | undefined {
   if (trimmed === '')
     return []
   const parts = trimmed.split('/')
-  if (parts.some(name => name.trim() === ''))
-    return []
-  return parts.map(name => name.trim())
+  const cleaned: string[] = []
+  for (let i = 0; i < parts.length; i++) {
+    const name = parts[i]!.trim()
+    if (name === '')
+      return []
+    cleaned.push(name)
+  }
+  return cleaned
 }
 
 export function requestedRegion(request: Request): string | undefined {

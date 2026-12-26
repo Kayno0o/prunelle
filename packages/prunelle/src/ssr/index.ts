@@ -13,7 +13,8 @@ import type { RenderContext } from './context'
 import { currentFormFields, currentRenderContext, ensureRenderedIslands, lookupFormAction, needsIslandScope, PRUNELLE_STREAM_SCRIPT, renderIsland, runWithFormFields } from './context'
 import { serializeIslandProps } from './island-props'
 import { withKeepScroll } from './navigation'
-export { ssrStyleBlock } from './context'
+export { ssrCatch, ssrStyleBlock } from './context'
+export { ssrRegion } from './region'
 
 export const PRUNELLE_ISLAND_STYLE = 'pru-island,pru-slot{display:contents}'
 export const PRUNELLE_SUSPENSE_STYLE = 'pru-s{display:contents}'
@@ -206,13 +207,15 @@ function spreadHandlerOutsideIsland(key: string, tag = 'element'): string {
   return `prunelle: <${tag}> received ${what} through a spread outside any island, so the server renders it as HTML and the ${key === 'ref' ? 'ref' : 'handler'} never runs. Write it on <${tag}> by name in the component's JSX, which makes the component an island, or render the component from an island.`
 }
 
-export function ssrSpread(props: Record<string, unknown> | null | undefined, tag?: string): string {
+export function ssrSpread(props: Record<string, unknown> | null | undefined, tag?: string, skip?: ReadonlySet<string>): string {
   if (props == null || typeof props !== 'object')
     return ''
   let out = ''
   let formPresent = 0
   const trackForm = (tag === 'input' || tag === 'select' || tag === 'textarea') && currentFormFields() !== undefined
   for (const [rawKey, value] of Object.entries(props)) {
+    if (skip !== undefined && skip.has(rawKey))
+      continue
     if (typeof value === 'function' && (rawKey === 'ref' || SPREAD_EVENT_RE.test(rawKey)) && !rendersInIsland())
       throw new TypeError(spreadHandlerOutsideIsland(rawKey, tag))
     if (rawKey === 'key' || rawKey === 'ref' || rawKey === '$hydrate' || rawKey === 'children')

@@ -91,10 +91,12 @@ export function registerCspReportRoute(register: Register, notifyError: NotifyEr
       const directive = loggable(v.directive)
       const blockedUrl = loggable(v.blockedUrl)
       const page = loggable(v.page)
-      const safe: CspViolation = v.sourceFile !== undefined
-        ? (v.line !== undefined ? { directive, blockedUrl, page, sourceFile: loggable(v.sourceFile), line: v.line } : { directive, blockedUrl, page, sourceFile: loggable(v.sourceFile) })
-        : (v.line !== undefined ? { directive, blockedUrl, page, line: v.line } : { directive, blockedUrl, page })
-      notifyError(new Error(`CSP violation: ${directive} blocked ${blockedUrl} on ${page}`, { cause: safe }), ctx.request, 'csp', ctx.requestId)
+      const cause: Record<string, string | number> = { directive, blockedUrl, page }
+      if (v.sourceFile !== undefined)
+        cause.sourceFile = loggable(v.sourceFile)
+      if (v.line !== undefined)
+        cause.line = v.line
+      notifyError(new Error(`CSP violation: ${directive} blocked ${blockedUrl} on ${page}`, { cause }), ctx.request, 'csp', ctx.requestId)
     }
     return new Response(null, { status: 204 })
   }, { csrf: false, rateLimit: REPORT_RATE_LIMIT })

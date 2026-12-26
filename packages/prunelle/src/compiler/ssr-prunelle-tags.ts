@@ -40,11 +40,37 @@ export function emitSuspense(em: PrunelleTagEmitter, node: JSXElement, tag: stri
     parts.pushExpr(`${em.use('ssrChild')}(${callExpr})`)
 }
 
-// `<Catch>` reads its children inside a try, so they reach it as a getter even when static; in an island it renders in a range of its own, which the browser swaps.
-export function emitCatch(em: PrunelleTagEmitter, node: JSXElement, tag: string, propEntries: string[], parts: StringParts, onRaw?: (expr: string) => void): void {
+export function emitRegion(em: PrunelleTagEmitter, node: JSXElement, propEntries: string[], parts: StringParts, onRaw?: (expr: string) => void): void {
+  const meaningful = filterMeaningfulChildren(node.children)
+  const hasChildren = meaningful.length > 0
+  const markers = onRaw === undefined && em.markersAt(node.start)
+  let thunkArg = ''
+  if (hasChildren) {
+    const only = meaningful.length === 1 ? meaningful[0]! : undefined
+    let childExpr: string
+    if (onRaw !== undefined && only?.type === 'JSXElement' && isComponentTag(jsxTagName(only.openingElement.name))) {
+      childExpr = em.compileComponentRaw(only, jsxTagName(only.openingElement.name))
+    }
+    else {
+      const singleLoop = only?.type === 'JSXExpressionContainer' && only.expression.type !== 'JSXEmptyExpression' && matchJsxMapCall(only.expression, em.jsxNodes) !== undefined
+      childExpr = `${em.use('ssrRawChild')}(${em.compileChildren(node.children, markers, markers && (meaningful.length > 1 || singleLoop))})`
+    }
+    thunkArg = `, () => ${childExpr}`
+  }
+  const propsObj = propEntries.length > 0 ? `{ ${propEntries.join(', ')} }` : '{}'
+  const callExpr = `${em.use('ssrRegion')}(${propsObj}${thunkArg})`
+  if (onRaw !== undefined)
+    onRaw(callExpr)
+  else
+    parts.pushExpr(`${em.use('ssrChild')}(${callExpr})`)
+}
+
+// `<Catch>` reads its children inside a try, so they reach it as a thunk; in an island it renders in a range of its own, which the browser swaps.
+export function emitCatch(em: PrunelleTagEmitter, node: JSXElement, _tag: string, propEntries: string[], parts: StringParts, onRaw?: (expr: string) => void): void {
   const meaningful = filterMeaningfulChildren(node.children)
   const awaits = node.children.some(c => em.directAwaitNodes.has(c))
   const markers = onRaw === undefined && em.markersAt(node.start)
+  let thunkArg = ''
   if (meaningful.length > 0) {
     const only = meaningful.length === 1 ? meaningful[0]! : undefined
     let childExpr: string
@@ -55,11 +81,12 @@ export function emitCatch(em: PrunelleTagEmitter, node: JSXElement, tag: string,
       const singleLoop = only?.type === 'JSXExpressionContainer' && only.expression.type !== 'JSXEmptyExpression' && matchJsxMapCall(only.expression, em.jsxNodes) !== undefined
       childExpr = `${em.use('raw')}(${em.compileChildren(node.children, markers, markers && (meaningful.length > 1 || singleLoop))})`
     }
-    propEntries.push(`get children() { return (${awaits ? `(async () => ${childExpr})()` : childExpr}) }`)
+    thunkArg = `, ${awaits ? `async () => (${childExpr})` : `() => (${childExpr})`}`
   }
   if (markers)
     parts.pushStatic('<!--k[-->')
-  const callExpr = `${awaits ? 'await ' : ''}${tag}({ ${propEntries.join(', ')} })`
+  const propsObj = propEntries.length > 0 ? `{ ${propEntries.join(', ')} }` : '{}'
+  const callExpr = `${awaits ? 'await ' : ''}${em.use('ssrCatch')}(${propsObj}${thunkArg})`
   if (onRaw !== undefined)
     onRaw(callExpr)
   else

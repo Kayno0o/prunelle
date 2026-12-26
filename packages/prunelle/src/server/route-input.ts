@@ -3,7 +3,7 @@
 import type { RequestContext } from './http'
 import type { LoadedPageModule } from './page'
 import type { StandardSchemaV1 } from './standard-schema'
-import { FormFieldConflict, parseFormData } from './action'
+import { FormFieldConflict, parseFormData } from './form-data'
 import { isTrackingParam } from './route-cache'
 import { validateSchema } from './standard-schema'
 

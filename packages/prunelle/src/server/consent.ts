@@ -55,6 +55,37 @@ export interface NormalizedConsentConfig {
   readonly lang: string
 }
 
+class NormalizedConsent implements NormalizedConsentConfig {
+  readonly categories: readonly string[]
+  readonly categorySet: ReadonlySet<string>
+  readonly labels: Readonly<Record<string, string>>
+  readonly cookieName: string
+  readonly maxAge: number
+  readonly endpoint: string
+  readonly version: string
+  readonly lang: string
+
+  constructor(
+    categories: readonly string[],
+    categorySet: ReadonlySet<string>,
+    labels: Readonly<Record<string, string>>,
+    cookieName: string,
+    maxAge: number,
+    endpoint: string,
+    version: string,
+    lang: string,
+  ) {
+    this.categories = categories
+    this.categorySet = categorySet
+    this.labels = labels
+    this.cookieName = cookieName
+    this.maxAge = maxAge
+    this.endpoint = endpoint
+    this.version = version
+    this.lang = lang
+  }
+}
+
 const EMPTY_CONSENT: RequestConsent = {
   decided: false,
   decidedAt: undefined,
@@ -91,16 +122,16 @@ export function normalizeConsentConfig(config: ConsentConfig | undefined, lang =
     throw new Error(`prunelle: consent version "${config.version}" must be 1 to 32 letters, digits, ".", "-" or "_", such as '2026-11' or '3'`)
   const rawEndpoint = (config.endpoint ?? DEFAULT_CONSENT_ENDPOINT).trim()
   const endpoint = rawEndpoint.startsWith('/') ? rawEndpoint : `/${rawEndpoint}`
-  return {
+  return new NormalizedConsent(
     categories,
     categorySet,
     labels,
-    cookieName: config.cookieName ?? DEFAULT_CONSENT_COOKIE,
-    maxAge: config.maxAge ?? DEFAULT_CONSENT_MAX_AGE,
+    config.cookieName ?? DEFAULT_CONSENT_COOKIE,
+    config.maxAge ?? DEFAULT_CONSENT_MAX_AGE,
     endpoint,
     version,
     lang,
-  }
+  )
 }
 
 interface ParsedConsent { decided: boolean, decidedAt: Date | undefined, granted: Set<string> }

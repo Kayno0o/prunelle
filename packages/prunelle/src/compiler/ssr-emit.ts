@@ -40,7 +40,7 @@ import {
 } from './ssr-helpers'
 import { emitSsrElementAttrs } from './ssr-element-attrs'
 import { emitIsland } from './ssr-island'
-import { emitCatch, emitSuspense } from './ssr-prunelle-tags'
+import { emitCatch, emitRegion, emitSuspense } from './ssr-prunelle-tags'
 
 /** The state one `compileSsr` call shares across its emitters. */
 export interface SsrEnv {
@@ -553,7 +553,7 @@ export function emitComponent(env: SsrEnv, node: JSXElement, tag: string, parts:
   const call = `${env.mark(node.start)}${tag}`
 
   const prunelleTag = resolvePrunelleTag(tag, env.analysis.imports)
-  if (prunelleTag === 'Suspense' || prunelleTag === 'Catch') {
+  if (prunelleTag === 'Suspense' || prunelleTag === 'Catch' || (prunelleTag === 'Region' && !childNodes.some(c => directAwaitNodes.has(c)))) {
     const prunelleTags: PrunelleTagEmitter = {
       use,
       compileSubExpression: env.compileSubExpression,
@@ -564,7 +564,12 @@ export function emitComponent(env: SsrEnv, node: JSXElement, tag: string, parts:
       directAwaitNodes,
       jsxNodes,
     }
-    ;(prunelleTag === 'Suspense' ? emitSuspense : emitCatch)(prunelleTags, node, tag, propEntries, parts, onRaw)
+    if (prunelleTag === 'Suspense')
+      emitSuspense(prunelleTags, node, tag, propEntries, parts, onRaw)
+    else if (prunelleTag === 'Catch')
+      emitCatch(prunelleTags, node, tag, propEntries, parts, onRaw)
+    else
+      emitRegion(prunelleTags, node, propEntries, parts, onRaw)
     return
   }
 

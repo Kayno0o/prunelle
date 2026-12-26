@@ -1,7 +1,7 @@
 // Bounded in-memory route response cache with stale-while-revalidate (SWR) and per-encoding compression reuse.
 
 import type { CompressionCache, CompressionEncoding } from './compress'
-import { ACTION_ERROR_COOKIE } from './action'
+import { ACTION_ERROR_COOKIE } from './action-flash'
 import { markCompressionHandled, mergeVaryValue, pickEncoding } from './compress'
 import { etagMatches } from './http'
 import { hasRegionHeader } from './region'
@@ -22,7 +22,7 @@ export interface RouteCacheOptions {
 }
 
 export interface RouteCacheSingleflightResult {
-  entry: CachedRouteEntry | undefined
+  storedKey: string | undefined
   html: string
   headers: Record<string, string>
 }
@@ -459,6 +459,18 @@ export class RouteCache {
       return send(request.method === 'HEAD' ? null : (entry.utf8 ?? entry.html), 200, compressCache !== undefined ? pre.vary : pre.identity)
     }
     return this.#buildResponse(entry, entry.html, entry.headers, request, requestId, compressCache, String(sec))
+  }
+
+  /** Builds a 200 HTML response for a singleflight waiter, looking up the stored entry internally so `CachedRouteEntry` never escapes through `Promise`. */
+  respondSharedMiss(
+    shared: RouteCacheSingleflightResult,
+    request: Request,
+    requestId: string,
+    compressCache: CompressionCache | undefined,
+    serverTiming?: string,
+  ): Response {
+    const entry = shared.storedKey !== undefined ? this.#map.get(shared.storedKey) : undefined
+    return this.#buildResponse(entry, shared.html, shared.headers, request, requestId, compressCache, undefined, serverTiming)
   }
 
   /** Builds a 200 HTML response for a freshly rendered miss (stored in cache when it fits). */

@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build } from '../src/build/index'
+import { probeHealth } from '../src/server/listen'
 import { pickRuntimeConfig } from '../src/server/index'
 
 describe('#3549 compiled binary forwards runtime config', () => {
@@ -28,6 +29,27 @@ describe('#3549 compiled binary forwards runtime config', () => {
     expect(picked.lang).toBe('fr')
     expect(picked.streamTimeout).toBe(12345)
     expect(picked.customFlag).toBe('keep-me')
+  })
+
+  test('probeHealth reports true for 2xx, false for 5xx, and false when no server listens', async () => {
+    let status = 200
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch() {
+        return new Response(status === 200 ? 'ok' : 'fail', { status })
+      },
+    })
+    const port = server.port!
+    try {
+      expect(await probeHealth('127.0.0.1', port, '/_pru/health')).toBe(true)
+      status = 503
+      expect(await probeHealth('127.0.0.1', port, '/_pru/health')).toBe(false)
+    }
+    finally {
+      server.stop(true)
+    }
+    expect(await probeHealth('127.0.0.1', port, '/_pru/health', 500)).toBe(false)
   })
 
   test('a --compile binary receives the runtime config keys and omits build-only keys', async () => {

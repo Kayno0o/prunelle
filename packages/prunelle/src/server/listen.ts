@@ -46,3 +46,44 @@ export async function listenSettings(flags: ListenFlags, env: Record<string, str
   const named = flags.host !== undefined || Boolean(env.HOST)
   return { port, hostname, notice: env.NODE_ENV === 'production' && hostname !== undefined ? loopbackBindNotice(hostname, named) : undefined }
 }
+
+/** Minimal HTTP/1.1 GET probe over `Bun.connect` so `--compile --trim` can strip `fetch`, `s3` and `http3` when the app never calls `fetch`. */
+export function probeHealth(hostname: string, port: number, path: string, timeoutMs = 5_000): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    let settled = false
+    let head = ''
+    const done = (ok: boolean, socket?: { end(): void }): void => {
+      if (settled)
+        return
+      settled = true
+      clearTimeout(timer)
+      socket?.end()
+      resolve(ok)
+    }
+    const timer = setTimeout(() => done(false), timeoutMs)
+    const hostHeader = hostname.includes(':') && !hostname.startsWith('[') ? `[${hostname}]:${port}` : `${hostname}:${port}`
+    void Bun.connect({
+      hostname,
+      port,
+      socket: {
+        open(socket) {
+          socket.write(`GET ${path} HTTP/1.1\r\nHost: ${hostHeader}\r\nConnection: close\r\n\r\n`)
+        },
+        data(socket, chunk) {
+          head += Buffer.from(chunk).toString('latin1')
+          const lineEnd = head.indexOf('\r\n')
+          if (lineEnd !== -1) {
+            const status = Number(head.slice(0, lineEnd).split(' ')[1])
+            done(status >= 200 && status < 300, socket)
+          }
+          else if (head.length > 1024) {
+            done(false, socket)
+          }
+        },
+        error() { done(false) },
+        close() { done(false) },
+        connectError() { done(false) },
+      },
+    }).catch(() => done(false))
+  })
+}

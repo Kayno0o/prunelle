@@ -7,7 +7,7 @@ import type { BundleEnv } from './bundle'
 import type { BuildManifest } from './index'
 import type { ServerEntryModule } from './server-entry'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join, relative, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { pluginTransforms } from './bundle'
 import { formatBunBuildLogs, relPosix } from './files'
 import { isInside } from './is-inside'
@@ -65,6 +65,7 @@ const STORE_RE = /\bstore\b/
 const STORE_API_RE = /\b(?:parseStoreSpec|SHARED_STORE)\b/
 const COOKIE_TABLE_RE = /\bCookieTable\b/
 const CONSENT_RE = /\b(?:consent|ConsentBanner|ConsentPreferences|ConsentGate)\b/
+const CSP_REPORTS_RE = /\bcspReports\b/
 const HTTP2_RE = /\bhttp2\b/
 const ACTION_RE = /\b(?:action|useAction|actionError|getActionError)\b/
 const STREAMING_RE = /\b(?:Suspense|ReadableStream)\b/
@@ -97,6 +98,8 @@ function serverFeatureDefines(manifest: BuildManifest, source: CompileSourceCont
   const consent = source.fileConfig.consent !== undefined
     || CONSENT_RE.test(configText)
     || graphHasPattern(source, CONSENT_RE)
+  const cspReports = (source.fileConfig.security !== false && source.fileConfig.security?.cspReports === true)
+    || CSP_REPORTS_RE.test(configText)
   const http2 = source.fileConfig.http2 === true || HTTP2_RE.test(configText)
   const actions = manifest.actions.length > 0 || graphHasPattern(source, ACTION_RE)
   const streaming = manifest.routes.some(r => r.isApi === true)
@@ -108,6 +111,7 @@ function serverFeatureDefines(manifest: BuildManifest, source: CompileSourceCont
     PRUNELLE_SERVER_SHARED_STORE: String(sharedStore),
     PRUNELLE_SERVER_COOKIE_TABLE: String(cookieTable),
     PRUNELLE_SERVER_CONSENT: String(consent),
+    PRUNELLE_SERVER_CSP_REPORTS: String(cspReports),
     PRUNELLE_SERVER_HTTP2: String(http2),
     PRUNELLE_SERVER_ACTIONS: String(actions),
     PRUNELLE_SERVER_STREAMING: String(streaming),
@@ -198,13 +202,13 @@ export async function compileExecutable(opts: CompileExecutableOptions): Promise
     ...imports,
     `import type { AppEntryOptions } from ${JSON.stringify(appEntry)};`,
     // Static imports for CLI flags & lifecycle; the server entry is imported with a static literal path after `--health` so health probes skip server module initialization while Bun 1.5 AOT still analyzes and trims it statically.
-    `import { listenFlags, listenSettings, parsePort } from ${JSON.stringify(listen)};`,
+    `import { listenFlags, listenSettings, parsePort, probeHealth } from ${JSON.stringify(listen)};`,
     `import { handleSignals } from ${JSON.stringify(lifecycle)};`,
     // The flags and checks of `prunelle start`: `--port`, `--host`, an invalid port refused, the loopback notice.
     `const failUsage = (error: unknown): never => { console.error(error instanceof Error ? error.message : String(error)); process.exit(2); };`,
     `const flags = listenFlags(Bun.argv.slice(2));`,
     `const formatHost = (h: string) => h.includes(':') && !h.startsWith('[') ? \`[\${h}]\` : h;`,
-    `if (Bun.argv.includes('--health')) { let healthPort = 0; try { healthPort = parsePort(flags.port ?? process.env.PORT, ${JSON.stringify(defaultPort ?? 3000)}); } catch (error) { failUsage(error); } const hostname = flags.host ?? (process.env.HOST || undefined); const rawHost = !hostname || hostname === '0.0.0.0' || hostname === '::' ? '127.0.0.1' : hostname; const r = await fetch(\`http://\${formatHost(rawHost)}:\${healthPort}\${${JSON.stringify(healthPath)}}\`).catch(() => null); process.exit(r && r.ok ? 0 : 1); }`,
+    `if (Bun.argv.includes('--health')) { let healthPort = 0; try { healthPort = parsePort(flags.port ?? process.env.PORT, ${JSON.stringify(defaultPort ?? 3000)}); } catch (error) { failUsage(error); } const hostname = flags.host ?? (process.env.HOST || undefined); const rawHost = !hostname || hostname === '0.0.0.0' || hostname === '::' ? '127.0.0.1' : hostname; process.exit(await probeHealth(rawHost, healthPort, ${JSON.stringify(healthPath)}) ? 0 : 1); }`,
     `const _envKey = 'NODE_ENV';`,
     `process.env[_envKey] ??= 'production';`,
     `const { createApp, prunelleConfig } = await import(${JSON.stringify(serverEntryImport)});`,
@@ -262,14 +266,24 @@ export async function compileExecutable(opts: CompileExecutableOptions): Promise
         }),
       )
     }
-    const tsconfigPath = join(root, 'tsconfig.json')
-    // SSR codegen strips `key`, event handlers, and `$hydrate="client"` refs, which conflict with strict unused checks even when `prunelle check` passed.
-    const compileTsconfigPath = useTypedDirectAot && existsSync(tsconfigPath)
+    // Walk up so workspace sub-apps inheriting a parent tsconfig with `noUnusedLocals` still disable unused checks for SSR-stripped JSX bindings.
+    let tsconfigPath: string | undefined
+    for (let dir = resolve(root); ; dir = dirname(dir)) {
+      const candidate = join(dir, 'tsconfig.json')
+      if (existsSync(candidate)) {
+        tsconfigPath = candidate
+        break
+      }
+      if (dirname(dir) === dir)
+        break
+    }
+    const compileTsconfigPath = useTypedDirectAot && tsconfigPath !== undefined
       ? join(root, `.prunelle-compile-tsconfig-${process.pid}-${Math.random().toString(36).slice(2, 8)}.json`)
       : undefined
-    if (compileTsconfigPath !== undefined) {
+    if (compileTsconfigPath !== undefined && tsconfigPath !== undefined) {
+      const rel = relative(root, tsconfigPath).replaceAll('\\', '/')
       writeFileSync(compileTsconfigPath, JSON.stringify({
-        extends: './tsconfig.json',
+        extends: rel.startsWith('.') ? rel : `./${rel}`,
         compilerOptions: { noUnusedLocals: false, noUnusedParameters: false },
       }))
     }

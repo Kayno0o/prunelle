@@ -123,6 +123,28 @@ describe('#3637 item 1: SSR static literal attribute folding and linear child wa
     expect(staticOnly).not.toContain('get children()')
     expect(out).toContain('get children()')
   })
+
+  test('compiles <Region> and <Catch> with plain thunks instead of get children() object-literal getters', () => {
+    const regionOut = compileSsr('Regions.tsx', `
+      import { Region } from 'prunelle'
+      function Item({ name }: { name: string }) { return <li>{name}</li> }
+      export default function Page({ items }: { items: string[] }) {
+        return <Region name="list" aria-label="List"><ul>{items.map(name => <Item name={name} />)}</ul></Region>
+      }
+    `).code
+    expect(regionOut).toContain('ssrRegion(')
+    expect(regionOut).not.toContain('get children()')
+
+    const catchOut = compileSsr('Caught.tsx', `
+      import { Catch } from 'prunelle'
+      function Risky() { return <p>ok</p> }
+      export default function Page() {
+        return <Catch fallback={<p>err</p>}><Risky /></Catch>
+      }
+    `).code
+    expect(catchOut).toContain('ssrCatch(')
+    expect(catchOut).not.toContain('get children()')
+  })
 })
 
 describe('#3637 item 2: DOM skips effect() for static objects/identifiers while keeping reactive sources live', () => {

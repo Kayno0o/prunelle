@@ -9,6 +9,8 @@ import { isRouteHandler, normalizeResponseSchemas } from './route-contract'
 import { isStandardSchema } from './route-input'
 import { HTTP_METHOD_EXPORTS } from './route-table'
 
+declare const PRUNELLE_SERVER_ACTIONS: boolean | undefined
+
 export interface SurfaceManifest {
   readonly actions: readonly { readonly file: string, readonly exportName: string, readonly url: string }[]
   readonly routes: readonly { readonly path: string, readonly file: string }[]
@@ -62,17 +64,19 @@ export function appSurface(
   pluginRoutes?: ReadonlyMap<string, ReadonlyMap<string, SurfacePluginRouteEntry>>,
 ): AppSurface {
   const actions: AppSurface['actions'][number][] = []
-  for (const entry of manifest.actions) {
-    const act = (modules[entry.file] as Record<string, unknown> | undefined)?.[entry.exportName]
-    if (isServerAction(act)) {
-      actions.push({
-        name: entry.exportName,
-        url: entry.url,
-        input: inputOf(act.schema),
-        rateLimited: act.rateLimit !== undefined,
-        ...(act.response !== undefined ? { response: inputOf(act.response) } : {}),
-        ...(act.security !== undefined ? { security: act.security } : {}),
-      })
+  if (typeof PRUNELLE_SERVER_ACTIONS === 'undefined' || PRUNELLE_SERVER_ACTIONS) {
+    for (const entry of manifest.actions) {
+      const act = (modules[entry.file] as Record<string, unknown> | undefined)?.[entry.exportName]
+      if (isServerAction(act)) {
+        actions.push({
+          name: entry.exportName,
+          url: entry.url,
+          input: inputOf(act.schema),
+          rateLimited: act.rateLimit !== undefined,
+          ...(act.response !== undefined ? { response: inputOf(act.response) } : {}),
+          ...(act.security !== undefined ? { security: act.security } : {}),
+        })
+      }
     }
   }
   const routes: AppSurface['routes'][number][] = []

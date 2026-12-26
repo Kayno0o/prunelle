@@ -19,6 +19,19 @@ import { requestedRegion } from './region'
 import { GATED_ROUTE_CACHE_CONTROL } from './route-cache'
 import { expectedOrigin, getClientIp, isHttpsRequest } from './security'
 
+declare const PRUNELLE_SERVER_CONSENT: boolean | undefined
+
+const NO_CONSENT: RequestConsent = {
+  decided: false,
+  decidedAt: undefined,
+  categories: [],
+  labels: {},
+  endpoint: '/_pru/consent',
+  lang: 'en',
+  has: category => category === 'essential',
+  all: () => ({}),
+}
+
 export const DEFAULT_MAX_REQUEST_BODY_SIZE = 1024 * 1024
 
 const NOT_FOUND_SYMBOL = Symbol.for('pru.notFound')
@@ -438,6 +451,8 @@ class ServerRequestContext implements RequestContext {
   }
 
   get consent(): RequestConsent {
+    if (typeof PRUNELLE_SERVER_CONSENT !== 'undefined' && !PRUNELLE_SERVER_CONSENT)
+      return NO_CONSENT
     const cfg = this._consentConfig
     const raw = cfg !== undefined ? this.cookies.get(cfg.cookieName) : undefined
     if (this._cachedConsent === undefined || raw !== this._cachedConsentRaw) {

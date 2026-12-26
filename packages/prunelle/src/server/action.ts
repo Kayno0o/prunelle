@@ -9,6 +9,7 @@ import type { RouteSecurity } from './route-contract'
 import type { TrustProxy } from './security'
 import type { InferInput, InferOutput, StandardSchemaIssue, StandardSchemaV1, ValidationFailure, ValidationResult } from './standard-schema'
 import { ACTION_ERROR_COOKIE, ACTION_ERROR_MAX_AGE, buildActionErrorFlash, flashAllowlist } from './action-flash'
+import { FormFieldConflict, MAX_NESTED_DEPTH, parseFormData, UNSAFE_NESTED_KEYS } from './form-data'
 import { assertActionProtect, needsProtectBody, verifyActionProtection } from './action-protect'
 import { extractFormSchema } from './form-schema'
 import { isExternalRedirect, wantsJson } from './http'
@@ -19,6 +20,7 @@ import { isTrustedOrigin } from './security'
 import { validateSchema } from './standard-schema'
 
 export { ACTION_ERROR_COOKIE, hydrateActionErrorFlash } from './action-flash'
+export { FormFieldConflict, parseFormData } from './form-data'
 export type { ActionProtectOptions } from './action-protect'
 
 declare module './public' {
@@ -172,75 +174,8 @@ export function isServerAction(value: unknown): value is ServerAction<unknown, u
   return typeof value === 'function' && (value as { __pruAction?: boolean }).__pruAction === true
 }
 
-const UNSAFE_NESTED_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
-const MAX_NESTED_DEPTH = 10
-
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof Blob)
-}
-
-/** A form field whose name both holds a value and nests dotted fields (`a` and `a.b`): the body has no shape that keeps both. */
-export class FormFieldConflict extends Error {
-  constructor(readonly field: string) {
-    super(`form field "${field}" conflicts with another field`)
-  }
-}
-
-function appendFormValue(target: Map<string, unknown>, key: string, value: FormDataEntryValue, forceArray: boolean, rawKey: string): void {
-  if (!target.has(key)) {
-    target.set(key, forceArray ? [value] : value)
-    return
-  }
-  const prev = target.get(key)
-  if (prev instanceof Map)
-    throw new FormFieldConflict(rawKey)
-  if (Array.isArray(prev))
-    prev.push(value)
-  else
-    target.set(key, [prev, value])
-}
-
-function mapToRecord(map: Map<string, unknown>): Record<string, unknown> {
-  const entries: [string, unknown][] = []
-  for (const [k, v] of map)
-    entries.push([k, v instanceof Map ? mapToRecord(v) : v])
-  return Object.fromEntries(entries)
-}
-
-/** Parses `FormData` into a plain record, mapping trailing `[]` names to arrays and dotted names (`a.b`, `a.b.c`) to nested objects safely; throws `FormFieldConflict` when a name both holds a value and nests others. */
-export function parseFormData(formData: FormData): Record<string, unknown> {
-  const out = new Map<string, unknown>()
-  for (const [rawKey, val] of formData.entries()) {
-    const forceArray = rawKey.length > 2 && rawKey.endsWith('[]')
-    const key = forceArray ? rawKey.slice(0, -2) : rawKey
-    if (!key.includes('.')) {
-      appendFormValue(out, key, val, forceArray, rawKey)
-      continue
-    }
-    const parts = key.split('.')
-    if (parts.some(p => UNSAFE_NESTED_KEYS.has(p)))
-      continue
-    if (parts.length > MAX_NESTED_DEPTH || parts.some(p => p.length === 0)) {
-      appendFormValue(out, key, val, forceArray, rawKey)
-      continue
-    }
-    let cur = out
-    for (let i = 0; i < parts.length - 1; i++) {
-      const seg = parts[i]!
-      if (!cur.has(seg)) {
-        const next = new Map<string, unknown>()
-        cur.set(seg, next)
-        cur = next
-        continue
-      }
-      const held = cur.get(seg)
-      if (!(held instanceof Map))
-        throw new FormFieldConflict(rawKey)
-      cur = held
-    }
-    appendFormValue(cur, parts[parts.length - 1]!, val, forceArray, rawKey)
-  }
-  return mapToRecord(out)
 }
 
 async function parseActionBody(boundedReq: Request): Promise<unknown> {

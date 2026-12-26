@@ -54,6 +54,7 @@ import { SHARED_STORE } from './shared-store-key'
 
 declare const PRUNELLE_SERVER_HTTP2: boolean | undefined
 declare const PRUNELLE_SERVER_ACTIONS: boolean | undefined
+declare const PRUNELLE_SERVER_CONSENT: boolean | undefined
 import { createStreamTracker } from './stream'
 import { createBunWebSocketHandler, createUpgradeHandler } from './websocket'
 import { perProcessState } from './workers'
@@ -263,7 +264,9 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
   const csrfOrigins = [...trustedOriginsList, ...cors?.trusted ?? []]
   const trustedOrigins = csrfOrigins.length > 0 ? new Set(csrfOrigins) : undefined
   const trustProxy = resolveTrustProxy(config.trustProxy ?? false, site, trustedOriginsList)
-  const consent = normalizeConsentConfig(config.consent, lang)
+  const consent = typeof PRUNELLE_SERVER_CONSENT === 'undefined' || PRUNELLE_SERVER_CONSENT
+    ? normalizeConsentConfig(config.consent, lang)
+    : undefined
   const maxRequestBodySize = config.maxRequestBodySize ?? DEFAULT_MAX_REQUEST_BODY_SIZE
   const streamTimeout = config.streamTimeout ?? DEFAULT_STREAM_TIMEOUT
   const isDev = config.dev ?? devFromEnv()

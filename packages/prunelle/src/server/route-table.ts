@@ -26,7 +26,8 @@ import type { StreamTracker } from './stream'
 import { runWithAppContext } from '../plugins/context'
 import { createRenderContext, hasRenderedRegions, runWithRenderContext } from '../ssr/context'
 import { raw, renderDocument, ssrChild, ssrIsland } from '../ssr/index'
-import { ACTION_ERROR_COOKIE, getActionError, hydrateActionErrorFlash } from './action'
+import { getActionError } from './action'
+import { ACTION_ERROR_COOKIE, hydrateActionErrorFlash } from './action-flash'
 import { markFlashedFields } from './field-errors'
 
 declare const PRUNELLE_SERVER_ACTIONS: boolean | undefined
@@ -587,7 +588,7 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
       if (existing !== undefined) {
         const shared = await existing
         if (shared !== undefined)
-          return deps.routeCache.respondMiss(shared.entry, shared.html, shared.headers, ctx.request, ctx.requestId, deps.compressCache)
+          return deps.routeCache.respondSharedMiss(shared, ctx.request, ctx.requestId, deps.compressCache)
       }
       else {
         inflight = Promise.withResolvers<RouteCacheSingleflightResult | undefined>()
@@ -604,7 +605,9 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
       const loaded = await runCompiledRouteLoad(deps, route, privateTracker?.ctx ?? ctx, timing)
       if (loaded.kind === 'response')
         return loaded.response
-      const pageProps: Record<string, unknown> = { params: ctx.params, locals: privateTracker?.locals ?? ctx.locals, url: ctx.url, ...(loaded.data !== undefined ? { data: loaded.data } : {}) }
+      const pageProps: Record<string, unknown> = loaded.data !== undefined
+        ? { params: ctx.params, locals: privateTracker?.locals ?? ctx.locals, url: ctx.url, data: loaded.data }
+        : { params: ctx.params, locals: privateTracker?.locals ?? ctx.locals, url: ctx.url }
 
       if (isRegion)
         return renderRegionResponse(deps, route, ctx, pageProps, hasFlash)
@@ -619,7 +622,7 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
         const cachedHeaders = withCacheControl(rendered.headers, cacheSpec.cacheControl)
         // A matching drop while this rendered may have changed what it read: answer with it, but keep it out of the cache.
         const stored = deps.routeCache.set(cacheKey, rendered.html, cachedHeaders, cacheSpec, undefined, render)
-        inflight?.resolve({ entry: stored, html: rendered.html, headers: cachedHeaders })
+        inflight?.resolve({ storedKey: stored !== undefined ? cacheKey : undefined, html: rendered.html, headers: cachedHeaders })
         return deps.routeCache.respondMiss(stored, rendered.html, cachedHeaders, ctx.request, ctx.requestId, deps.compressCache)
       }
       return compressedHtmlResponse(rendered.html, rendered.status, rendered.headers, ctx.request, deps.compressCache)

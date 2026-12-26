@@ -20,6 +20,8 @@ export interface CookieOptions {
   purpose?: string | undefined
 }
 
+const EPOCH_DATE = new Date(0)
+
 const warnedUncategorized = new Set<string>()
 
 // Once per cookie name and process, in dev only: production has no one to read it.
@@ -239,7 +241,8 @@ export class CookieStore implements Cookies {
 
   delete(name: string, options?: Pick<CookieOptions, 'path' | 'domain' | 'secure'>): void {
     this.#ensureValues().delete(name)
-    ;(this.#headers ??= new Map()).set(cookieKey(name, options), serializeCookie(name, '', { ...options, maxAge: 0, expires: new Date(0) }, this.#resolveHttps()))
+    const opts: CookieOptions = { path: options?.path, domain: options?.domain, secure: options?.secure, maxAge: 0, expires: EPOCH_DATE }
+    ;(this.#headers ??= new Map()).set(cookieKey(name, options), serializeCookie(name, '', opts, this.#resolveHttps()))
   }
 
   all(): Record<string, string> {

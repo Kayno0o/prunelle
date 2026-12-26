@@ -316,35 +316,62 @@ function asString(value: unknown): string {
   return isRawHtml(value) ? value.__html : ssrChild(value as Html)
 }
 
-function makeLayoutProps(children: Html, request: Request, url: URL | undefined, locals: PrunelleLocals, cookieStore: CookieStore | undefined, trustProxy: TrustProxy, httpsSite: boolean) {
-  let parsedUrl = url
-  let parsedCookies = cookieStore
-  return {
-    children,
-    get url() { return (parsedUrl ??= new URL(request.url)) },
-    params: EMPTY_PARAMS,
-    locals,
-    get cookies() { return (parsedCookies ??= CookieJar.fromRequest(request, trustProxy, httpsSite)) },
+const LazyLayoutProps = class {
+  readonly children: Html
+  readonly params: Record<string, string> = EMPTY_PARAMS
+  readonly locals: PrunelleLocals
+  private _request: Request
+  private _url: URL | undefined
+  private _cookies: CookieStore | undefined
+  private _trustProxy: TrustProxy
+  private _httpsSite: boolean
+
+  constructor(children: Html, request: Request, url: URL | undefined, locals: PrunelleLocals, cookieStore: CookieStore | undefined, trustProxy: TrustProxy, httpsSite: boolean) {
+    this.children = children
+    this.locals = locals
+    this._request = request
+    this._url = url
+    this._cookies = cookieStore
+    this._trustProxy = trustProxy
+    this._httpsSite = httpsSite
   }
+
+  get url(): URL {
+    return (this._url ??= new URL(this._request.url))
+  }
+
+  get cookies(): CookieStore {
+    return (this._cookies ??= CookieJar.fromRequest(this._request, this._trustProxy, this._httpsSite))
+  }
+}
+
+const LazyPageProps = class {
+  readonly params: Record<string, string> = EMPTY_PARAMS
+  readonly locals: PrunelleLocals
+  readonly data: unknown
+  private _request: Request
+  private _url: URL | undefined
+
+  constructor(request: Request, url: URL | undefined, locals: PrunelleLocals, data: unknown) {
+    this.locals = locals
+    this.data = data
+    this._request = request
+    this._url = url
+  }
+
+  get url(): URL {
+    return (this._url ??= new URL(this._request.url))
+  }
+}
+
+function makeLayoutProps(children: Html, request: Request, url: URL | undefined, locals: PrunelleLocals, cookieStore: CookieStore | undefined, trustProxy: TrustProxy, httpsSite: boolean) {
+  return new LazyLayoutProps(children, request, url, locals, cookieStore, trustProxy, httpsSite)
 }
 
 function makePageProps(request: Request, url: URL | undefined, locals: PrunelleLocals, data: unknown): Record<string, unknown> {
   if (url !== undefined)
     return data !== undefined ? { params: EMPTY_PARAMS, locals, url, data } : { params: EMPTY_PARAMS, locals, url }
-  let parsedUrl: URL | undefined
-  if (data !== undefined) {
-    return {
-      params: EMPTY_PARAMS,
-      locals,
-      get url() { return (parsedUrl ??= new URL(request.url)) },
-      data,
-    }
-  }
-  return {
-    params: EMPTY_PARAMS,
-    locals,
-    get url() { return (parsedUrl ??= new URL(request.url)) },
-  }
+  return new LazyPageProps(request, undefined, locals, data) as unknown as Record<string, unknown>
 }
 
 function createLayoutWrapper(

@@ -27,6 +27,8 @@ import { openSharedStore } from './shared-store'
 import { SHARED_STORE } from './shared-store-key'
 
 declare const PRUNELLE_SERVER_SHARED_STORE: boolean | undefined
+declare const PRUNELLE_SERVER_CONSENT: boolean | undefined
+declare const PRUNELLE_SERVER_CSP_REPORTS: boolean | undefined
 import type { RequestPath } from './request-path'
 import type { RouteMatch } from './router'
 import { shadowedPages, shadowMessage } from './plugin-route-shadow'
@@ -369,10 +371,12 @@ export async function createServerPluginHost(options: ServerPluginHostOptions) {
   const readonlyRuntimeConfig: Readonly<Record<string, unknown>> = Object.freeze({ ...forwardedConfig })
 
   try {
-    const consentConfig = normalizeConsentConfig(config.consent)
-    if (consentConfig !== undefined)
+    const consentConfig = typeof PRUNELLE_SERVER_CONSENT === 'undefined' || PRUNELLE_SERVER_CONSENT
+      ? normalizeConsentConfig(config.consent)
+      : undefined
+    if ((typeof PRUNELLE_SERVER_CONSENT === 'undefined' || PRUNELLE_SERVER_CONSENT) && consentConfig !== undefined)
       registerConsentRoute(registerRouteFor('pru:consent'), consentConfig, trustedOrigins, trustProxy)
-    if (config.security !== false && config.security?.cspReports === true)
+    if ((typeof PRUNELLE_SERVER_CSP_REPORTS === 'undefined' || PRUNELLE_SERVER_CSP_REPORTS) && config.security !== false && config.security?.cspReports === true)
       registerCspReportRoute(registerRouteFor('pru:csp-report'), options.notifyError)
 
     if (config.prerender !== true || config.static === true) {

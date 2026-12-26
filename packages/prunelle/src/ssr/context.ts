@@ -176,11 +176,12 @@ function activeScope(ctx: RenderContext): RenderScope {
 }
 
 const EMPTY_SET: ReadonlySet<string> = new Set()
-const EMPTY_STRINGS: string[] = Object.freeze([]) as unknown as string[]
-const EMPTY_PENDING: PendingChunk[] = Object.freeze([]) as unknown as PendingChunk[]
+// Kept unfrozen so Bun AOT sees one array/object shape across empty and populated contexts; callers replace the field instead of mutating these sentinels.
+const EMPTY_STRINGS: string[] = []
+const EMPTY_PENDING: PendingChunk[] = []
 const EMPTY_CONTEXTS: Map<symbol, unknown> = new Map()
 const EMPTY_ISLANDS: Map<string, boolean> = new Map()
-const EMPTY_HTML_ATTRS: Record<string, string> = Object.freeze({})
+const EMPTY_HTML_ATTRS: Record<string, string> = {}
 
 class RenderContextImpl implements RenderContext {
   headParts: string[] = EMPTY_STRINGS
@@ -227,6 +228,7 @@ class RenderContextImpl implements RenderContext {
   ) {
     // A region answer is swapped or appended into a document that already holds ids from its own render, so it gets a scope of its own.
     const idScope = region === undefined ? '' : `r${Math.random().toString(36).slice(2, 8)}-`
+    this.pending = EMPTY_PENDING
     this.idPrefix = idScope
     this.idScope = idScope
     this.region = region
@@ -525,8 +527,8 @@ export function currentRenderContext(): RenderContext | undefined {
   return renderFast.syncCtx ?? (renderFast.alsDepth > 0 || renderFast.pendingSuspense > 0 ? renderStorage.getStore() : undefined)
 }
 
-/** Renders `children`, or `fallback` when they throw or reject; the compiler hands it `children` as a getter, so they render inside the try. */
-export function Catch(props: CatchProps): Html | Promise<Html> {
+/** Compiler-emitted `<Catch>` helper taking a plain thunk so SSR avoids object-literal `get children()` getters under Bun AOT. */
+export function ssrCatch(props: Omit<CatchProps, 'children'>, renderChildren?: () => PrunelleChild | Promise<PrunelleChild>): Html | Promise<Html> {
   const ctx = currentRenderContext()
   const fail = (error: unknown): Html => {
     if (ctx?.onCaught !== undefined)
@@ -537,7 +539,7 @@ export function Catch(props: CatchProps): Html | Promise<Html> {
     return raw(ssrChild(typeof fallback === 'function' ? fallback(error, () => {}) : fallback))
   }
   try {
-    const children = props.children as PrunelleChild | Promise<PrunelleChild>
+    const children = renderChildren !== undefined ? renderChildren() : null
     if (children instanceof Promise)
       return children.then(resolved => raw(ssrChild(resolved))).catch(fail)
     return raw(ssrChild(children))
@@ -545,6 +547,11 @@ export function Catch(props: CatchProps): Html | Promise<Html> {
   catch (error) {
     return fail(error)
   }
+}
+
+/** Renders `children`, or `fallback` when they throw or reject; the compiler hands it `children` as a getter, so they render inside the try. */
+export function Catch(props: CatchProps): Html | Promise<Html> {
+  return ssrCatch(props, () => props.children as PrunelleChild | Promise<PrunelleChild>)
 }
 
 /** Renders `children` only when consent for `category` is granted; otherwise renders `fallback`. */

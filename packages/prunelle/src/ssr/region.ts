@@ -10,12 +10,15 @@ const TAG_RE = /^[a-z][a-z0-9-]*$/
 const DEFAULT_REGION_STREAM_TIMEOUT = 30_000
 const PRUNELLE_S_TAG_RE = /<(\/?)pru-s(?=\s|>)/g
 
+const REGION_SKIP_ATTRS: ReadonlySet<string> = new Set(['name', 'as', 'children'])
+
 // The requested region's children render with `inTarget` set, so the regions inside it come out in full.
 function renderTarget(ctx: RenderContext, children: () => PrunelleChild): string {
   return runInTarget(ctx, () => ssrChild(children()))
 }
 
-export function Region(props: RegionProps): Html {
+/** Compiler-emitted `<Region>` helper taking a plain thunk so SSR avoids object-literal `get children()` getters under Bun AOT. */
+export function ssrRegion(props: RegionProps, renderChildren?: () => PrunelleChild): Html {
   const { name, as = 'div' } = props
   if (typeof name !== 'string' || name === '')
     throw new Error('prunelle: <Region> needs a name: write <Region name="pane">.')
@@ -28,26 +31,20 @@ export function Region(props: RegionProps): Html {
     ctx.regionNames.add(name)
     if (ctx.region !== undefined && !isInTarget(ctx)) {
       if (ctx.region === name) {
-        ctx.regionAttrs = ssrSpread(attributesOf(props))
-        ctx.regionHtml = renderTarget(ctx, () => props.children)
+        ctx.regionAttrs = ssrSpread(props as Record<string, unknown>, undefined, REGION_SKIP_ATTRS)
+        ctx.regionHtml = renderTarget(ctx, renderChildren ?? (() => null))
       }
-      else if (ctx.regionAncestors.has(name))
-        ssrChild(props.children)
+      else if (ctx.regionAncestors.has(name) && renderChildren !== undefined)
+        ssrChild(renderChildren())
       return raw('')
     }
   }
-  const inner = ssrChild(props.children)
-  return raw(`<${as} data-pru-region="${escAttr(name)}"${ssrSpread(attributesOf(props))}>${inner}</${as}>`)
+  const inner = renderChildren !== undefined ? ssrChild(renderChildren()) : ''
+  return raw(`<${as} data-pru-region="${escAttr(name)}"${ssrSpread(props as Record<string, unknown>, undefined, REGION_SKIP_ATTRS)}>${inner}</${as}>`)
 }
 
-// Copied key by key: spreading `props` would read `children`, a lazy getter the other regions must never trigger.
-function attributesOf(props: RegionProps): Record<string, unknown> {
-  const attributes: Record<string, unknown> = {}
-  for (const key of Object.keys(props)) {
-    if (key !== 'name' && key !== 'as' && key !== 'children')
-      attributes[key] = props[key]
-  }
-  return attributes
+export function Region(props: RegionProps): Html {
+  return ssrRegion(props, () => props.children)
 }
 
 function findPlaceholderRange(html: string, id: number): [number, number] | undefined {
