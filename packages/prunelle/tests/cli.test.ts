@@ -33,6 +33,23 @@ describe('#3568 CLI argument parsing, plugin commands & dev config fidelity', ()
     expect(check.out).toContain('--no-typecheck')
     expect(check.out).toContain('Exit codes:')
     expect((await prunelle(['upgrade', '--help'])).out).toContain('Exit codes:')
+    const buildHelp = await prunelle(['build', '--help'])
+    expect(buildHelp.code).toBe(0)
+    expect(buildHelp.out).toContain('--shared-runtime')
+    expect(buildHelp.out).toContain('--pgo-record')
+    expect(buildHelp.out).toContain('--trim-locales')
+    expect(buildHelp.out).toContain('--explain')
+  })
+
+  test('prunelle build rejects compile-only flags without --compile and conflicting trim flags', async () => {
+    for (const flag of [['--shared-runtime'], ['--pgo-record'], ['--pgo', 'a.order'], ['--trim-locales', 'en'], ['--explain']]) {
+      const res = await prunelle(['build', ...flag])
+      expect(res.code).toBe(2)
+      expect(res.err).toContain('require --compile')
+    }
+    const conflict = await prunelle(['build', '--compile', '--no-trim', '--trim-locales', 'en'])
+    expect(conflict.code).toBe(2)
+    expect(conflict.err).toContain('--no-trim and --trim-locales')
   })
 
   test('prunelle upgrade moved to @prunellejs/upgrade: it exits 1 naming the new command, and takes the old flags (#442)', async () => {

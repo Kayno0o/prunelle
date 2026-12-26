@@ -360,4 +360,101 @@ describe('every first-party plugin in a compiled binary', () => {
       await server.stop()
     }
   }, 120_000)
+
+  it('supports shared-runtime .aot artifacts, explain callbacks, PGO order round-trip, trim.locales, and rejects invalid option pairs', async () => {
+    const root = makeTemp('prunelle-compile-modes-')
+    linkWorkspacePackages(root)
+    const runDir = makeTemp('prunelle-compile-modes-run-')
+    mkdirSync(join(root, 'src/routes'), { recursive: true })
+    writeFileSync(join(root, 'prunelle.config.ts'), `import { defineConfig } from 'prunelle/config'\nexport default defineConfig({ lang: 'en', compliance: { legalNotice: false } })\n`)
+    writeFileSync(join(root, 'src/routes/index.tsx'), `export default function Home() { return <main><h1>Modes OK</h1></main> }\n`)
+
+    await expect(build({ root, warnings: false, compile: { outfile: join(runDir, 'bad1'), aot: false, runtime: false } })).rejects.toThrow('--shared-runtime')
+    await expect(build({ root, warnings: false, compile: { outfile: join(runDir, 'bad2'), runtime: false, trim: true } })).rejects.toThrow('runtime-less .aot')
+    await expect(build({ root, warnings: false, compile: { outfile: join(runDir, 'bad3'), aotRecordOrder: true, aotOrder: 'a.order' } })).rejects.toThrow('--pgo-record and --pgo')
+    await expect(build({ root, warnings: false, compile: { outfile: join(runDir, 'bad4'), aot: false, explain: 'text' } })).rejects.toThrow('--explain')
+
+    const sharedOut = join(runDir, 'server.aot')
+    let explained: readonly string[] = []
+    await build({
+      root,
+      warnings: false,
+      compile: {
+        outfile: sharedOut,
+        runtime: false,
+        explain: 'text',
+        onExplain(lines) { explained = lines },
+      },
+    })
+    expect(statSync(sharedOut).size).toBeLessThan(15 * 1024 * 1024)
+    expect(explained.some(line => line.includes('property accesses'))).toBe(true)
+
+    const sharedProc = Bun.spawn([process.execPath, '--aot-program-file', sharedOut], {
+      cwd: runDir,
+      env: { ...process.env, PORT: '0', HOST: '127.0.0.1' },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    try {
+      const reader = sharedProc.stdout.getReader()
+      const dec = new TextDecoder()
+      let out = ''
+      while (!/http:\/\/\S+/.test(out)) {
+        const { done, value } = await reader.read()
+        if (done)
+          throw new Error(`shared-runtime server exited: ${out}${await new Response(sharedProc.stderr).text()}`)
+        out += dec.decode(value)
+      }
+      reader.releaseLock()
+      const url = /http:\/\/\S+/.exec(out)![0]
+      const res = await fetch(`${url}/`)
+      expect(res.status).toBe(200)
+      expect(await res.text()).toContain('Modes OK')
+    }
+    finally {
+      sharedProc.kill()
+      await sharedProc.exited
+    }
+
+    const recBin = join(runDir, 'server-rec')
+    const pgoBin = join(runDir, 'server-pgo')
+    const orderFile = join(runDir, 'app.order')
+    await build({ root, warnings: false, compile: { outfile: recBin, aotRecordOrder: true } })
+    const recProc = Bun.spawn([recBin], {
+      cwd: runDir,
+      env: { ...process.env, PORT: '0', HOST: '127.0.0.1', BUN_AOT_ORDER_OUT: orderFile },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    try {
+      const reader = recProc.stdout.getReader()
+      const dec = new TextDecoder()
+      let out = ''
+      while (!/http:\/\/\S+/.test(out)) {
+        const { done, value } = await reader.read()
+        if (done)
+          throw new Error(`pgo-record server exited: ${out}${await new Response(recProc.stderr).text()}`)
+        out += dec.decode(value)
+      }
+      reader.releaseLock()
+      const url = /http:\/\/\S+/.exec(out)![0]
+      expect((await fetch(`${url}/`)).status).toBe(200)
+    }
+    finally {
+      recProc.kill('SIGTERM')
+      await recProc.exited
+    }
+    expect(statSync(orderFile).size).toBeGreaterThan(0)
+
+    await build({ root, warnings: false, compile: { outfile: pgoBin, aotOrder: orderFile, trim: { locales: ['en'] } } })
+    const pgoServer = await startCompiled(pgoBin, runDir)
+    try {
+      const res = await fetch(`${pgoServer.url}/`)
+      expect(res.status).toBe(200)
+      expect(await res.text()).toContain('Modes OK')
+    }
+    finally {
+      await pgoServer.stop()
+    }
+  }, 120_000)
 })

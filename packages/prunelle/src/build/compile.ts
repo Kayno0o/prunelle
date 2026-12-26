@@ -13,13 +13,47 @@ import { formatBunBuildLogs, relPosix } from './files'
 import { isInside } from './is-inside'
 import { SERVER_ENTRY_FILE, serverEntrySource } from './server-entry'
 import { createServerBundlePlugin } from './server-plugin'
-import type { CompileOptions } from './run'
+
+export type CompileExplainReport = 'text' | 'json' | 'guards' | 'guards-json' | 'trim' | 'allocations' | 'forms' | 'statistics'
+
+export interface CompileTrimOptions {
+  /** Only keep ICU data for these locale tags (e.g. `['en', 'fr']`); requesting any other locale exits the binary. */
+  locales?: readonly string[] | undefined
+  /** Bun trim feature names to keep even when static analysis sees no call site. */
+  allow?: readonly string[] | undefined
+  /** Bun trim feature names to remove even if referenced (calls throw `ERR_FEATURE_REMOVED`). */
+  remove?: readonly string[] | undefined
+  /** Include trim size-savings notes in build logs. */
+  log?: boolean | undefined
+}
+
+export interface CompileOptions {
+  /** Output binary path (defaults to `dist/server-bin`, or `dist/server-bin.aot` when `runtime: false`). */
+  outfile?: string | undefined
+  /** Ahead-of-time native machine code compilation via Bun 1.5 (default: true). Pass false to emit a JIT bytecode binary. */
+  aot?: boolean | undefined
+  /** Bundle the Bun runtime into the output executable (default: true). Pass false to emit a small `.aot` program run with `bun --aot-program-file <outfile>`. */
+  runtime?: boolean | undefined
+  /** Strip unused Bun and Node.js runtime APIs from the executable (default: same as `aot` when `runtime !== false`). Pass an object to configure `locales`, `allow`, `remove`, or `log`. */
+  trim?: boolean | CompileTrimOptions | undefined
+  /** Allow runtime `eval()`/`new Function()`/`node:vm` inside AOT binaries (default: false). */
+  allowEval?: boolean | undefined
+  /** Build an AOT executable that records startup execution order to `BUN_AOT_ORDER_OUT=<path>` for profile-guided layout. */
+  aotRecordOrder?: boolean | undefined
+  /** Profile-guided layout order file(s) previously recorded with `aotRecordOrder: true`. */
+  aotOrder?: string | readonly string[] | undefined
+  /** Request Bun 1.5 AOT explain report(s) (`true` maps to `'text'`). */
+  explain?: boolean | CompileExplainReport | readonly CompileExplainReport[] | undefined
+  /** Receives Bun 1.5 AOT explain lines in-process without printing to stdout. */
+  onExplain?: ((lines: readonly string[]) => void) | undefined
+}
 
 /** Where `--compile` writes the binary: a path inside the output folder goes into the stage, so the swap keeps it. */
 export function compileOutfile(compile: string | true | CompileOptions, root: string, stageDir: string, finalOutDir: string): string {
+  const sharedRuntime = typeof compile === 'object' && compile.runtime === false
   const target = typeof compile === 'object' ? compile.outfile : compile
   if (target === true || target === undefined)
-    return join(stageDir, 'server-bin')
+    return join(stageDir, sharedRuntime ? 'server-bin.aot' : 'server-bin')
   const outfile = resolve(root, target)
   return isInside(finalOutDir, outfile) ? join(stageDir, relative(finalOutDir, outfile)) : outfile
 }
@@ -45,10 +79,20 @@ export interface CompileExecutableOptions {
   outfile: string
   /** Ahead-of-time native machine code compilation via Bun 1.5 (default: true). */
   aot?: boolean | undefined
-  /** Strip unused Bun and Node.js runtime APIs from the executable (default: same as `aot`). */
-  trim?: boolean | undefined
+  /** Bundle the Bun runtime into the output executable (default: true). Pass false for a small `.aot` program file. */
+  runtime?: boolean | undefined
+  /** Strip unused Bun and Node.js runtime APIs from the executable (default: same as `aot` when `runtime !== false`). */
+  trim?: boolean | CompileTrimOptions | undefined
   /** Allow runtime `eval()`/`new Function()`/`node:vm` inside AOT binaries (default: false, blocking code generation from strings and trimming the JS interpreter). */
   allowEval?: boolean | undefined
+  /** Build an AOT executable that records startup function order to `BUN_AOT_ORDER_OUT=<path>` for PGO. */
+  aotRecordOrder?: boolean | undefined
+  /** Profile-guided layout order file(s) previously recorded with `aotRecordOrder: true`. */
+  aotOrder?: string | readonly string[] | undefined
+  /** Request Bun 1.5 AOT explain report(s) (`true` maps to `'text'`). */
+  explain?: boolean | CompileExplainReport | readonly CompileExplainReport[] | undefined
+  /** Receives Bun 1.5 AOT explain lines in-process without printing to stdout. */
+  onExplain?: ((lines: readonly string[]) => void) | undefined
   /** Raw TypeScript/TSX server graph so AOT compiles route modules directly with full static types and server feature-shaking. */
   source?: CompileSourceContext | undefined
   resolvePrunelleSpecifier: (specifier: string) => string | undefined
@@ -171,8 +215,67 @@ function collectEmbeddedAssets(outDir: string, clientDir: string, manifest: Buil
   return { imports, assets, publicAssets, publicEtags, prerenderedFiles, prerenderedEtags }
 }
 
+function buildBunCompileConfig(opts: Pick<CompileExecutableOptions, 'root' | 'outfile' | 'aot' | 'runtime' | 'trim' | 'allowEval' | 'aotRecordOrder' | 'aotOrder' | 'explain'>): Bun.CompileBuildOptions {
+  const { root, outfile, aot = true, runtime = true, allowEval = false, aotRecordOrder = false, aotOrder, explain } = opts
+  if (!runtime && !aot)
+    throw new Error('prunelle build: compile.runtime: false (--shared-runtime) requires AOT compilation: remove --no-aot.')
+  if (!runtime && opts.trim !== undefined && opts.trim !== false)
+    throw new Error('prunelle build: compile.runtime: false (--shared-runtime) writes a runtime-less .aot file and cannot be combined with compile.trim or --trim-locales.')
+  if (aotRecordOrder && !aot)
+    throw new Error('prunelle build: compile.aotRecordOrder (--pgo-record) requires AOT compilation: remove --no-aot.')
+  if (aotOrder !== undefined && !aot)
+    throw new Error('prunelle build: compile.aotOrder (--pgo) requires AOT compilation: remove --no-aot.')
+  if (aotRecordOrder && aotOrder !== undefined)
+    throw new Error('prunelle build: --pgo-record and --pgo cannot be combined: record a profile first, then rebuild with --pgo <file>.')
+  if (explain !== undefined && explain !== false && !aot)
+    throw new Error('prunelle build: compile.explain (--explain) requires AOT compilation: remove --no-aot.')
+
+  const trimOpt = opts.trim === undefined ? (runtime ? aot : false) : opts.trim
+  const trim: Bun.CompileBuildOptions['trim'] = trimOpt === false
+    ? undefined
+    : trimOpt === true
+      ? true
+      : {
+          ...(trimOpt.locales !== undefined ? { locales: [...trimOpt.locales] } : {}),
+          ...(trimOpt.allow !== undefined ? { allow: [...trimOpt.allow] as Bun.Build.TrimFeature[] } : {}),
+          ...(trimOpt.remove !== undefined ? { remove: [...trimOpt.remove] as Bun.Build.TrimFeature[] } : {}),
+          ...(trimOpt.log !== undefined ? { log: trimOpt.log } : {}),
+        }
+  const resolvedOrder = aotOrder === undefined
+    ? undefined
+    : typeof aotOrder === 'string'
+      ? resolve(root, aotOrder)
+      : aotOrder.map(p => resolve(root, p))
+  const resolvedExplain: Bun.CompileBuildOptions['explain'] = explain === undefined || explain === false
+    ? undefined
+    : explain === true
+      ? 'text'
+      : typeof explain === 'string'
+        ? explain
+        : [...explain]
+
+  return {
+    outfile,
+    autoloadDotenv: false,
+    autoloadBunfig: false,
+    ...(aot
+      ? {
+          aot: true,
+          functionSource: false,
+          ...(runtime ? {} : { runtime: false }),
+          ...(allowEval ? {} : { disallowCodeGenerationFromStrings: 'strict' as const }),
+          ...(aotRecordOrder ? { aotRecordOrder: true } : {}),
+          ...(resolvedOrder !== undefined ? { aotOrder: resolvedOrder } : {}),
+          ...(resolvedExplain !== undefined ? { explain: resolvedExplain } : {}),
+        }
+      : {}),
+    ...(trim !== undefined ? { trim } : {}),
+  }
+}
+
 export async function compileExecutable(opts: CompileExecutableOptions): Promise<void> {
-  const { root, outDir, clientDir, manifest, assetPrefix, site, defaultPort, outfile, aot = true, trim = aot, allowEval = false, source, resolvePrunelleSpecifier, bunPlugins = [] } = opts
+  const { root, outDir, clientDir, manifest, assetPrefix, site, defaultPort, aot = true, explain, onExplain, source, resolvePrunelleSpecifier, bunPlugins = [] } = opts
+  const bunCompile = buildBunCompileConfig(opts)
   // Beside the server bundle, so the entrypoints share dist/server as their root and a worker is embedded where the bundle's `new URL('./x.worker.js', import.meta.url)` points.
   const entryPath = join(outDir, 'server', '__compile_entry.ts')
   const useTypedDirectAot = aot && source !== undefined
@@ -298,13 +401,7 @@ export async function compileExecutable(opts: CompileExecutableOptions): Promise
         ...(compileTsconfigPath !== undefined ? { tsconfig: compileTsconfigPath } : {}),
         define: serverFeatureDefines(manifest, source),
         // The host passes the environment: a .env or bunfig.toml (with its preload) in whatever cwd the binary starts in is not the app's.
-        compile: {
-          outfile,
-          autoloadDotenv: false,
-          autoloadBunfig: false,
-          ...(aot ? { aot: true, functionSource: false, ...(allowEval ? {} : { disallowCodeGenerationFromStrings: 'strict' as const }) } : {}),
-          ...(trim ? { trim: true } : {}),
-        },
+        compile: bunCompile,
         minify: true,
         plugins: [prunelleResolvePlugin, ...extraPlugins, ...bunPlugins],
       })
@@ -321,6 +418,13 @@ export async function compileExecutable(opts: CompileExecutableOptions): Promise
     if (!res.success) {
       const msgs = formatBunBuildLogs(res.logs, root)
       throw new Error(`prunelle build: --compile failed:\n${msgs}`)
+    }
+    if (explain !== undefined && explain !== false) {
+      const lines = res.logs.map(l => l.message).filter(m => m.length > 0)
+      if (onExplain !== undefined)
+        onExplain(lines)
+      else if (lines.length > 0)
+        console.log(lines.join('\n'))
     }
   }
   finally {

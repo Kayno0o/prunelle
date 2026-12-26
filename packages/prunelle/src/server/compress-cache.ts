@@ -1,5 +1,7 @@
 // Bounded byte-budget LRU caches for compressed HTTP responses, build files, and precompressed sidecars.
 
+import type { int32 } from 'bun'
+
 export type CompressionEncoding = 'zstd' | 'gzip'
 
 export const MIN_COMPRESS_BYTES = 256
@@ -26,20 +28,20 @@ export class CompressionCache {
   // Path-keyed build files (assets, public, prerendered pages): bounded byte-budget LRU + in-flight dedup. `null` marks a file that does not shrink.
   readonly #files = new Map<string, Uint8Array<ArrayBuffer> | null>()
   readonly #fileInflight = new Map<string, Promise<Uint8Array<ArrayBuffer> | undefined>>()
-  readonly #maxFileBytes: number
-  readonly #maxFileEntryBytes: number
-  #fileBytes = 0
+  readonly #maxFileBytes: int32
+  readonly #maxFileEntryBytes: int32
+  #fileBytes: int32 = 0
   // Content-hashed HTML of routes rendered per request: a byte-budget LRU.
   readonly #map = new Map<string, Uint8Array<ArrayBuffer>>()
-  readonly #maxBytes: number
-  readonly #maxEntryBytes: number
-  #totalBytes = 0
+  readonly #maxBytes: int32
+  readonly #maxEntryBytes: int32
+  #totalBytes: int32 = 0
 
   constructor(maxBytes = DEFAULT_MAX_CACHE_BYTES, maxFileBytes = DEFAULT_MAX_FILE_CACHE_BYTES) {
-    this.#maxBytes = maxBytes
-    this.#maxEntryBytes = Math.floor(maxBytes / 4)
-    this.#maxFileBytes = maxFileBytes
-    this.#maxFileEntryBytes = Math.floor(maxFileBytes / 4)
+    this.#maxBytes = maxBytes | 0
+    this.#maxEntryBytes = (maxBytes >> 2) | 0
+    this.#maxFileBytes = maxFileBytes | 0
+    this.#maxFileEntryBytes = (maxFileBytes >> 2) | 0
   }
 
   get(key: string): Uint8Array<ArrayBuffer> | undefined {
@@ -59,18 +61,18 @@ export class CompressionCache {
       return
     const prev = this.#map.get(key)
     if (prev !== undefined) {
-      this.#totalBytes -= prev.byteLength
+      this.#totalBytes = (this.#totalBytes - prev.byteLength) | 0
       this.#map.delete(key)
     }
     this.#map.set(key, value)
-    this.#totalBytes += size
+    this.#totalBytes = (this.#totalBytes + size) | 0
     while (this.#totalBytes > this.#maxBytes) {
       const oldest = this.#map.keys().next()
       if (oldest.done)
         break
       const evicted = this.#map.get(oldest.value)!
       this.#map.delete(oldest.value)
-      this.#totalBytes -= evicted.byteLength
+      this.#totalBytes = (this.#totalBytes - evicted.byteLength) | 0
     }
   }
 
@@ -155,7 +157,7 @@ export class CompressionCache {
       }
       if (variant.byteLength <= this.#maxFileEntryBytes) {
         this.#files.set(variantKey, variant)
-        this.#fileBytes += variant.byteLength
+        this.#fileBytes = (this.#fileBytes + variant.byteLength) | 0
         while (this.#fileBytes > this.#maxFileBytes) {
           const oldest = this.#files.keys().next()
           if (oldest.done)
@@ -163,7 +165,7 @@ export class CompressionCache {
           const evicted = this.#files.get(oldest.value)
           this.#files.delete(oldest.value)
           if (evicted !== null && evicted !== undefined)
-            this.#fileBytes -= evicted.byteLength
+            this.#fileBytes = (this.#fileBytes - evicted.byteLength) | 0
         }
       }
       return variant

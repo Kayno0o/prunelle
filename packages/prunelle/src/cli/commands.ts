@@ -1,6 +1,7 @@
 // The built-in `prunelle` commands, declared for @kaynooo/cli-kit: each parses its own arguments first (so `--help` and shell completion work), then loads what it runs.
 
 import type { Commands, ExitRow } from '@kaynooo/cli-kit'
+import type { CompileExplainReport, CompileOptions } from '../build/run'
 import type { ScaffoldTemplate } from './new'
 import { resolve } from 'node:path'
 import { badUsage, Exit, fail, parse } from '@kaynooo/cli-kit'
@@ -156,6 +157,63 @@ function inspectCommand(cwd: string): Commands[string] {
   }
 }
 
+const EXPLAIN_MODES = ['text', 'json', 'guards', 'guards-json', 'trim', 'allocations', 'forms', 'statistics'] as const
+
+function parseCompileFlags(values: {
+  'compile'?: string | undefined
+  'no-aot'?: boolean | undefined
+  'no-trim'?: boolean | undefined
+  'trim-locales'?: string | undefined
+  'allow-eval'?: boolean | undefined
+  'shared-runtime'?: boolean | undefined
+  'pgo-record'?: boolean | undefined
+  'pgo'?: string | undefined
+  'explain'?: string | undefined
+}): string | true | CompileOptions | undefined {
+  const hasOption = values['no-aot'] === true
+    || values['no-trim'] === true
+    || values['trim-locales'] !== undefined
+    || values['allow-eval'] === true
+    || values['shared-runtime'] === true
+    || values['pgo-record'] === true
+    || values.pgo !== undefined
+    || values.explain !== undefined
+  if (values.compile === undefined) {
+    if (hasOption)
+      return badUsage('--no-aot, --no-trim, --trim-locales, --allow-eval, --shared-runtime, --pgo-record, --pgo and --explain require --compile')
+    return undefined
+  }
+  if (!hasOption)
+    return values.compile === '' ? true : values.compile
+  const locales = values['trim-locales'] !== undefined
+    ? values['trim-locales'].split(',').map(s => s.trim()).filter(Boolean)
+    : undefined
+  if (values['trim-locales'] !== undefined && (locales === undefined || locales.length === 0))
+    return badUsage('--trim-locales requires at least one locale tag, e.g. --trim-locales en,fr')
+  if (values['no-trim'] === true && locales !== undefined)
+    return badUsage('--no-trim and --trim-locales cannot be combined')
+  const orderFiles = values.pgo !== undefined
+    ? values.pgo.split(',').map(s => s.trim()).filter(Boolean)
+    : undefined
+  if (values.pgo !== undefined && (orderFiles === undefined || orderFiles.length === 0))
+    return badUsage('--pgo requires an order file recorded with --pgo-record, e.g. --pgo server.order')
+  const trim = values['no-trim'] === true
+    ? false
+    : locales !== undefined
+      ? { locales }
+      : undefined
+  return {
+    outfile: values.compile === '' ? undefined : values.compile,
+    aot: values['no-aot'] !== true,
+    runtime: values['shared-runtime'] === true ? false : undefined,
+    trim,
+    allowEval: values['allow-eval'] === true ? true : undefined,
+    aotRecordOrder: values['pgo-record'] === true ? true : undefined,
+    aotOrder: orderFiles === undefined ? undefined : orderFiles.length === 1 ? orderFiles[0] : orderFiles,
+    explain: values.explain as CompileExplainReport | undefined,
+  }
+}
+
 function buildCommand(cwd: string): Commands[string] {
   return {
     summary: 'build the app into dist/',
@@ -166,7 +224,12 @@ function buildCommand(cwd: string): Commands[string] {
         'compile': { type: 'string', optional: { bare: '' }, description: 'also produce one AOT native binary, at [out] when given' },
         'no-aot': { type: 'boolean', description: 'with --compile, emit a JIT bytecode binary instead of AOT machine code' },
         'no-trim': { type: 'boolean', description: 'with --compile, keep unused Bun and Node.js runtime APIs in the binary' },
+        'trim-locales': { type: 'string', description: 'with --compile, keep ICU data only for these comma-separated locales (e.g. en,fr)' },
         'allow-eval': { type: 'boolean', description: 'with --compile, allow eval()/new Function()/node:vm instead of blocking code generation from strings' },
+        'shared-runtime': { type: 'boolean', description: 'with --compile, write a small .aot program without the Bun runtime (run with bun --aot-program-file <out>)' },
+        'pgo-record': { type: 'boolean', description: 'with --compile, build an executable that records startup order to BUN_AOT_ORDER_OUT=<path>' },
+        'pgo': { type: 'string', description: 'with --compile, lay out the AOT binary from recorded order file(s) (comma-separated)' },
+        'explain': { type: 'string', optional: { bare: 'text' }, choices: EXPLAIN_MODES, description: 'with --compile, print Bun 1.5 AOT diagnostics (text, json, trim, guards, allocations, forms, statistics)' },
         'analyze': { type: 'boolean', description: 'list each island with why it is one' },
         'json': { type: 'boolean', description: 'with --analyze, print the bundle report as JSON' },
         'max-js': { type: 'string', description: 'fail a route whose eager JS gzips over this size (40kb, or bytes)' },
@@ -174,14 +237,8 @@ function buildCommand(cwd: string): Commands[string] {
       }, { positionals: ['[dir]'], exits: [[0, 'the build succeeded'], [1, 'the build failed, or a route is over --max-js'], USAGE_EXIT] })
       if (values.json === true && values.analyze !== true)
         return badUsage('--json requires --analyze: pass prunelle build --analyze --json')
-      if ((values['no-aot'] === true || values['no-trim'] === true || values['allow-eval'] === true) && values.compile === undefined)
-        return badUsage('--no-aot, --no-trim and --allow-eval require --compile')
       const maxJs = values['max-js'] === undefined ? undefined : parseSize(values['max-js'])
-      const compile = values.compile === undefined
-        ? undefined
-        : values['no-aot'] === true || values['no-trim'] === true || values['allow-eval'] === true
-          ? { outfile: values.compile === '' ? undefined : values.compile, aot: values['no-aot'] !== true, trim: values['no-trim'] !== true ? undefined : false, allowEval: values['allow-eval'] === true ? true : undefined }
-          : values.compile === '' ? true : values.compile
+      const compile = parseCompileFlags(values)
       const analyzeJson = values.analyze === true && values.json === true
       const { build } = await import('../build/run')
       const t0 = performance.now()

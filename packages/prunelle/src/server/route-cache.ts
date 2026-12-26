@@ -1,5 +1,6 @@
 // Bounded in-memory route response cache with stale-while-revalidate (SWR) and per-encoding compression reuse.
 
+import type { int32 } from 'bun'
 import type { CompressionCache, CompressionEncoding } from './compress'
 import { ACTION_ERROR_COOKIE } from './action-flash'
 import { markCompressionHandled, mergeVaryValue, pickEncoding } from './compress'
@@ -37,6 +38,24 @@ interface ActiveRender {
   readonly pathname: string
   readonly tags: readonly string[]
   valid: boolean
+}
+
+const ActiveRouteRender = class implements RouteCacheRender {
+  private _active: ActiveRender
+  private _renders: Set<ActiveRender>
+
+  constructor(active: ActiveRender, renders: Set<ActiveRender>) {
+    this._active = active
+    this._renders = renders
+  }
+
+  get valid(): boolean {
+    return this._active.valid
+  }
+
+  finish(): void {
+    this._renders.delete(this._active)
+  }
 }
 
 const EMPTY_TAGS: readonly string[] = []
@@ -206,19 +225,19 @@ export class RouteCache {
   readonly #inflight = new Map<string, { promise: Promise<RouteCacheSingleflightResult | undefined>, tags: readonly string[] }>()
   readonly #failedUntil = new Map<string, { until: number, tags: readonly string[] }>()
   readonly #activeRenders = new Set<ActiveRender>()
-  readonly #maxEntries: number
-  readonly #maxBytes: number
-  readonly #failureCooldownMs: number
-  #totalBytes = 0
-  #generation = 0
+  readonly #maxEntries: int32
+  readonly #maxBytes: int32
+  readonly #failureCooldownMs: int32
+  #totalBytes: int32 = 0
+  #generation: int32 = 0
 
   constructor(options?: RouteCacheOptions) {
     const entries = options?.maxEntries ?? DEFAULT_MAX_ENTRIES
     const bytes = options?.maxBytes ?? DEFAULT_MAX_BYTES
     const cooldown = options?.failureCooldownMs ?? DEFAULT_FAILURE_COOLDOWN_MS
-    this.#maxEntries = Number.isFinite(entries) && entries > 0 ? Math.floor(entries) : 0
-    this.#maxBytes = Number.isFinite(bytes) && bytes > 0 ? Math.floor(bytes) : 0
-    this.#failureCooldownMs = Number.isFinite(cooldown) && cooldown >= 0 ? Math.floor(cooldown) : DEFAULT_FAILURE_COOLDOWN_MS
+    this.#maxEntries = (Number.isFinite(entries) && entries > 0 ? Math.min(Math.floor(entries), 0x7FFF_FFFF) : 0) | 0
+    this.#maxBytes = (Number.isFinite(bytes) && bytes > 0 ? Math.min(Math.floor(bytes), 0x7FFF_FFFF) : 0) | 0
+    this.#failureCooldownMs = (Number.isFinite(cooldown) && cooldown >= 0 ? Math.min(Math.floor(cooldown), 0x7FFF_FFFF) : DEFAULT_FAILURE_COOLDOWN_MS) | 0
   }
 
   get size(): number {
@@ -237,17 +256,13 @@ export class RouteCache {
   /** Registers an in-flight render for `key` and `tags`; invalidated only if a matching `invalidate()` or `clear()` runs before it finishes. */
   beginRender(key: string, tags: readonly string[] = EMPTY_TAGS): RouteCacheRender {
     const active: ActiveRender = { pathname: pathnameOfKey(key), tags, valid: true }
-    const renders = this.#activeRenders
-    renders.add(active)
-    return {
-      get valid() { return active.valid },
-      finish() { renders.delete(active) },
-    }
+    this.#activeRenders.add(active)
+    return new ActiveRouteRender(active, this.#activeRenders)
   }
 
   /** Drops the entries whose path and route tags `matches`, and scopes inflight/cooldown/render invalidation to matching keys; returns how many entries it dropped. */
   invalidate(matches: (pathname: string, tags: readonly string[]) => boolean): number {
-    this.#generation++
+    this.#generation = (this.#generation + 1) | 0
     let dropped = 0
     for (const [key, entry] of this.#map) {
       if (matches(pathnameOfKey(key), entry.spec.tags ?? EMPTY_TAGS)) {
@@ -291,7 +306,7 @@ export class RouteCache {
   }
 
   clear(): void {
-    this.#generation++
+    this.#generation = (this.#generation + 1) | 0
     this.#map.clear()
     this.#inflight.clear()
     this.#failedUntil.clear()
@@ -306,7 +321,7 @@ export class RouteCache {
     if (prev === undefined)
       return
     this.#map.delete(key)
-    this.#totalBytes -= prev.bytes
+    this.#totalBytes = (this.#totalBytes - prev.bytes) | 0
   }
 
   /** Looks up `key`, returning the entry directly without wrapper allocation (or `undefined` when absent/expired). */
@@ -316,7 +331,7 @@ export class RouteCache {
       return undefined
     if (now >= entry.staleUntil) {
       this.#map.delete(key)
-      this.#totalBytes -= entry.bytes
+      this.#totalBytes = (this.#totalBytes - entry.bytes) | 0
       return undefined
     }
     if (this.#map.size > 1) {
@@ -347,7 +362,7 @@ export class RouteCache {
     this.#failedUntil.delete(key)
     const prev = this.#map.get(key)
     if (prev !== undefined) {
-      this.#totalBytes -= prev.bytes
+      this.#totalBytes = (this.#totalBytes - prev.bytes) | 0
       this.#map.delete(key)
     }
     const etag = weakEtagOf(html)
@@ -374,7 +389,7 @@ export class RouteCache {
       ageSec: 0,
     }
     this.#map.set(key, entry)
-    this.#totalBytes += rawBytes
+    this.#totalBytes = (this.#totalBytes + rawBytes) | 0
     this.#evict(key)
     return entry
   }
@@ -533,7 +548,7 @@ export class RouteCache {
       else if (this.#map.get(entry.key) === entry && entry.bytes + buf.byteLength <= this.#maxBytes) {
         entry.compressed[enc] = buf
         entry.bytes += buf.byteLength
-        this.#totalBytes += buf.byteLength
+        this.#totalBytes = (this.#totalBytes + buf.byteLength) | 0
         this.#evictEntry(entry)
       }
     }
@@ -550,7 +565,7 @@ export class RouteCache {
         break
       const evicted = this.#map.get(key)!
       this.#map.delete(key)
-      this.#totalBytes -= evicted.bytes
+      this.#totalBytes = (this.#totalBytes - evicted.bytes) | 0
     }
   }
 
@@ -567,7 +582,7 @@ export class RouteCache {
         break
       const evicted = this.#map.get(victimKey)!
       this.#map.delete(victimKey)
-      this.#totalBytes -= evicted.bytes
+      this.#totalBytes = (this.#totalBytes - evicted.bytes) | 0
     }
   }
 }

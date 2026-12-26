@@ -7,7 +7,8 @@ import type { ComplianceConfig } from '../compiler/compliance'
 import type { AppRuntimeContext } from '../plugins/context'
 import type { PrunellePlugin } from '../plugins/index'
 import type { BudgetConfig, PrunelleConfig } from '../plugins/types'
-import type { CompileSourceContext } from './compile'
+import type { CompileOptions, CompileSourceContext } from './compile'
+export type { CompileExplainReport, CompileOptions, CompileTrimOptions } from './compile'
 import type { BuildCache } from './graph'
 import type { ActionsByFile } from './islands'
 import type { BuildManifest } from './manifest'
@@ -36,17 +37,6 @@ import { assertNoRouteConflicts, discoverRouteMatchers, fileToRoutePath, hasRout
 import { SERVER_ENTRY_FILE, serverEntrySource } from './server-entry'
 import { findServerWorkers, serverWorkerFiles, workerOutput } from './server-workers'
 import { findUnknownStatusPages } from './status-pages'
-
-export interface CompileOptions {
-  /** Output binary path (defaults to `dist/server-bin`). */
-  outfile?: string | undefined
-  /** Ahead-of-time native machine code compilation via Bun 1.5 (default: true). Pass false to emit a JIT bytecode binary. */
-  aot?: boolean | undefined
-  /** Strip unused Bun and Node.js runtime APIs from the executable (default: same as `aot`). */
-  trim?: boolean | undefined
-  /** Allow runtime `eval()`/`new Function()`/`node:vm` inside AOT binaries (default: false). */
-  allowEval?: boolean | undefined
-}
 
 export interface BuildOptions {
   root: string
@@ -668,8 +658,13 @@ async function landBuild(run: BuildRun, built: BuiltOutput): Promise<void> {
       defaultPort: run.defaultPort,
       outfile: compileOutfile(options.compile, root, outDir, run.finalOutDir),
       aot: compileOpts?.aot,
+      runtime: compileOpts?.runtime,
       trim: compileOpts?.trim,
       allowEval: compileOpts?.allowEval,
+      aotRecordOrder: compileOpts?.aotRecordOrder,
+      aotOrder: compileOpts?.aotOrder,
+      explain: compileOpts?.explain,
+      onExplain: compileOpts?.onExplain,
       source: built.compileSource,
       resolvePrunelleSpecifier,
       bunPlugins: built.pluginBunPlugins(env, 'compile'),
