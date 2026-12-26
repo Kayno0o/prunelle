@@ -1,10 +1,12 @@
 import { afterAll, describe, expect, it, mock } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as oxc from 'oxc-parser'
 import { analyzeModule, compileDom } from '../src/compiler/index'
+import { diskCachePath, loadDiskBuildCache } from '../src/build/disk-cache'
 import { build, createBuildCache } from '../src/build/index'
+import { pruneForClientWithAnalysis } from '../src/build/client-prune'
 import { ModuleGraph, reviveAnalysis } from '../src/build/graph'
 import { createPromoter } from '../src/build/island-promote'
 import { createReachWalker } from '../src/build/reach'
@@ -401,5 +403,56 @@ describe('#259: a page reach is one walk', () => {
     const reach = walk(g.name(1))
     expect(reach.files.size).toBeGreaterThan(3)
     expect(Math.max(...calls.values())).toBe(1)
+  })
+})
+
+describe('Phase 4: zero-reparse client pruning & persistent disk BuildCache', () => {
+  it('prunes same-file islands without re-parsing or re-analyzing in compileDom', () => {
+    const src = [
+      'import { Head, signal } from \'prunelle\'',
+      'export function load() { return { title: \'Hello\' } }',
+      'export function Counter({ start }: { start: number }) {',
+      '  const n = signal(start)',
+      '  return <button type="button" onClick={() => { n.value++ }}>{n.value}</button>',
+      '}',
+      'export default function Page({ data }: { data: { title: string } }) {',
+      '  return <main><Head><title>{data.title}</title></Head><Counter start={1} /></main>',
+      '}',
+      '',
+    ].join('\n')
+    const analysis = analyzeModule('/tmp/same-file-prune.tsx', src)
+    parses.files.length = 0
+    const pruned = pruneForClientWithAnalysis(src, analysis, new Set(['Counter', 'signal']))
+    const compiled = compileDom('/tmp/same-file-prune.tsx', pruned.code, { analysis: pruned.analysis })
+    expect(parses.files).toEqual([])
+    expect(pruned.analysis.jsxNodes).toBe(analysis.jsxNodes)
+    expect(compiled.code).toContain('Counter')
+    expect(compiled.code).not.toContain('Hello')
+  })
+
+  it('persists BuildCache to .prunelle-cache across CLI builds, survives mtime touch via content hash, and invalidates edits', async () => {
+    const dir = makeApp({
+      'src/routes/index.tsx': 'export default function Home() { return <main><h1>v1</h1></main> }\n',
+    })
+    const pageFile = join(dir, 'src/routes/index.tsx')
+
+    await build({ root: dir, minify: false, prerender: false, warnings: false })
+    expect(existsSync(diskCachePath(dir))).toBe(true)
+
+    // Touch mtime without changing content: persistent disk cache still hits via content hash with zero re-parses
+    const later = new Date(Date.now() + 60_000)
+    utimesSync(pageFile, later, later)
+    const reloaded = loadDiskBuildCache(dir)
+    const graph = new ModuleGraph(dir, reloaded)
+    parses.files.length = 0
+    const analysis = graph.load(pageFile)
+    expect(analysis.hasJsx).toBe(true)
+    expect(parses.files).toEqual([])
+
+    // Editing file content invalidates the persisted cache and rebuilds fresh output
+    writeFileSync(pageFile, 'export default function Home() { return <main><h1>v2-updated</h1></main> }\n')
+    await build({ root: dir, minify: false, prerender: false, warnings: false })
+    const built = readFileSync(join(dir, 'dist/server/_entry.js'), 'utf8')
+    expect(built).toContain('v2-updated')
   })
 })

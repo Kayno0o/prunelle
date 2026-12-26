@@ -414,7 +414,7 @@ export async function createServerFromEmbedded(config: EmbeddedServerConfig): Pr
     healthPath, healthHandler, resolveRequestId, runRequest, runFast, notifyError, serverError, fileGone, observe, cors: corsWrap,
   })
 
-  return appFacade({ config, plugins, handle, upgrade, handlers, maxRequestBodySize: serveBodyCap, pluginHost, actions, inject: serverAppCtx.inject, streams, securityRecord })
+  return appFacade({ config, plugins, handle, upgrade, handlers, maxRequestBodySize: serveBodyCap, pluginHost, actions, inject: serverAppCtx.inject, streams, securityRecord, refreshPublic: files.refreshPublicFiles })
 }
 
 interface FastDispatchDeps {
@@ -529,6 +529,7 @@ interface AppFacadeDeps {
   actions: ActionRegistry
   streams: ReturnType<typeof createStreamTracker>
   securityRecord: Readonly<Record<string, string>>
+  refreshPublic?: PrunelleApp['refreshPublic'] | undefined
 }
 
 // What `createServerFromEmbedded` hands its caller: the request handler, and the ways to listen, reload, shut down and report.
@@ -556,6 +557,7 @@ function appFacade(deps: AppFacadeDeps): PrunelleApp {
     upgrade: deps.upgrade,
     serve,
     reloadInto: server => server.reload(handlers(() => server) as Parameters<PrunelleServer['reload']>[0]),
+    ...(deps.refreshPublic !== undefined ? { refreshPublic: deps.refreshPublic } : {}),
     perProcessState: () => perProcessState({
       store: config.store,
       limiters: memoryLimiters() + pluginHost.rateLimits.limiters,

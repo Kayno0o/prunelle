@@ -11,40 +11,43 @@ export interface BindingUnit {
   node: Node
   /** The other names a destructuring declarator binds, sharing its facts (#450). */
   aliases?: string[] | undefined
+  /** Enclosing top-level wrapper nodes (e.g. `ExportNamedDeclaration`, `VariableDeclaration`) to mark in `jsxNodes` when `node` contains JSX. */
+  parents?: Node[] | undefined
 }
 
 // A module's body as top-level bindings, each with the node holding its code; module-level statements go under ''.
 export function bindingUnits(program: Program): BindingUnit[] {
   const units: BindingUnit[] = []
-  const add = (node: Node): void => {
+  const add = (node: Node, outer?: Node): void => {
     if (node.type.startsWith('TS'))
       return
     if ((node.type === 'FunctionDeclaration' || node.type === 'ClassDeclaration') && node.id !== null) {
-      units.push({ name: node.id.name, node })
+      units.push(outer !== undefined ? { name: node.id.name, node, parents: [outer] } : { name: node.id.name, node })
     }
     else if (node.type === 'VariableDeclaration') {
+      const parents = outer !== undefined ? [outer, node] : [node]
       for (const d of node.declarations) {
         const names = new Set<string>()
         collectPatternNames(d.id, names)
         const [name = '', ...aliases] = names
-        units.push({ name, node: d, aliases })
+        units.push({ name, node: d, aliases, parents })
       }
     }
     else {
-      units.push({ name: '', node })
+      units.push(outer !== undefined ? { name: '', node, parents: [outer] } : { name: '', node })
     }
   }
   for (const stmt of program.body) {
     if (stmt.type === 'ExportNamedDeclaration') {
       if (stmt.declaration !== null)
-        add(stmt.declaration)
+        add(stmt.declaration, stmt)
     }
     else if (stmt.type === 'ExportDefaultDeclaration') {
       const decl = unwrapTsExpr(stmt.declaration)
       if ((decl.type === 'FunctionDeclaration' || decl.type === 'ClassDeclaration') && decl.id !== null)
-        add(decl)
+        add(decl, stmt)
       else if (decl.type !== 'Identifier')
-        units.push({ name: 'default', node: decl })
+        units.push({ name: 'default', node: decl, parents: decl !== stmt.declaration ? [stmt, stmt.declaration] : [stmt] })
     }
     else if (stmt.type !== 'ImportDeclaration') {
       add(stmt)

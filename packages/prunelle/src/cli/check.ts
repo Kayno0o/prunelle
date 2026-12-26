@@ -8,7 +8,9 @@ import { existsSync, readFileSync } from 'node:fs'
 import type { CompilerWarning } from '../compiler/mistakes'
 import { basename, join, relative, resolve } from 'node:path'
 import { isInNodeModules, isNotSourceDir, isTsFile, relPosix, walkFiles, walkRoutes } from '../build/files'
-import { ModuleGraph } from '../build/graph'
+import type { BuildCache } from '../build/graph'
+import { loadDiskBuildCache, saveDiskBuildCache } from '../build/disk-cache'
+import { ModuleGraph, reviveAnalysis, slimAnalysis } from '../build/graph'
 import { formatIslandValueWarnings } from '../build/island-promote'
 import { formatIslandSchemaWarnings } from '../build/island-validation-weight'
 import { nodeEnvWarning, renderProblems, serverNodeEnvReads } from '../build/render-rules'
@@ -114,18 +116,49 @@ function loadCheckedModule(
   fileWarnings: { file: string, warning: CompilerWarning }[],
   compliance?: ComplianceConfig | undefined,
   site?: string | undefined,
+  diskCache?: BuildCache | undefined,
+  graph?: ModuleGraph | undefined,
 ): ModuleAnalysis | undefined {
   const existing = analyses.get(file)
   if (existing !== undefined)
     return existing
   if (unparsable.has(file) || !isTsFile(file))
     return undefined
-  const { value, mistakes, error } = collectMistakes(() => analyzeModule(file, sourceOf(file, sources)))
+  const stamp = diskCache !== undefined && graph !== undefined ? graph.stamp(file) : undefined
+  const cached = stamp !== undefined ? diskCache!.analyses.get(file) : undefined
+  if (cached !== undefined && cached.size === stamp!.size) {
+    let hit = cached.mtimeMs === stamp!.mtimeMs
+    if (!hit && cached.hash !== undefined) {
+      const code = sourceOf(file, sources)
+      if (Bun.hash(code).toString(36) === cached.hash) {
+        cached.mtimeMs = stamp!.mtimeMs
+        diskCache!.dirty = true
+        hit = true
+      }
+    }
+    if (hit) {
+      const code = cached.mtimeMs === stamp!.mtimeMs ? cached.code : sourceOf(file, sources)
+      sources.set(file, code)
+      const revived = reviveAnalysis(cached.analysis, code)
+      analyses.set(file, revived)
+      for (const w of revived.warnings) {
+        if (!isInNodeModules(file) && shouldEmitWarning(w, compliance, site))
+          fileWarnings.push({ file, warning: w })
+      }
+      return revived
+    }
+  }
+  const code = sourceOf(file, sources)
+  const { value, mistakes, error } = collectMistakes(() => analyzeModule(file, code))
   const rel = relPosix(root, file)
   for (const m of mistakes)
     errors.push(formatDiagnostic(locOf(root, file, sources, m.start), m.message.replaceAll(file, rel)))
   if (value !== undefined) {
     analyses.set(file, value)
+    if (mistakes.length === 0 && diskCache !== undefined && stamp !== undefined) {
+      diskCache.analyses.set(file, { mtimeMs: stamp.mtimeMs, size: stamp.size, hash: Bun.hash(code).toString(36), code, analysis: slimAnalysis(value) })
+      diskCache.dirty = true
+    }
     for (const w of value.warnings) {
       if (!isInNodeModules(file) && shouldEmitWarning(w, compliance, site))
         fileWarnings.push({ file, warning: w })
@@ -447,14 +480,15 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
   const srcDir = resolve(root, 'src')
   const configFile = resolve(root, 'prunelle.config.ts')
   const files = discoverProjectFiles(srcDir, routesDir, configFile)
-  const graph = new ModuleGraph(root)
+  const diskCache = loadDiskBuildCache(root)
+  const graph = new ModuleGraph(root, diskCache)
   const { analyses } = graph
   const sources = new Map<string, string>()
   const unparsable = new Set<string>()
   const warnings: string[] = []
   const fileWarnings: { file: string, warning: CompilerWarning }[] = []
   const load = (file: string): ModuleAnalysis | undefined =>
-    loadCheckedModule(file, root, analyses, sources, unparsable, errors, fileWarnings, compliance, site)
+    loadCheckedModule(file, root, analyses, sources, unparsable, errors, fileWarnings, compliance, site, diskCache, graph)
 
   // Then every module they import, as `prunelle build` loads them: a workspace package's components plan islands too (#34).
   const pending = [...files]
@@ -462,6 +496,7 @@ export async function checkProject(rootDir: string, options: { skipTypecheck?: b
     if (load(pending[i]!) !== undefined)
       pending.push(...graph.localDeps(pending[i]!).filter(dep => !analyses.has(dep)))
   }
+  saveDiskBuildCache(root, diskCache)
 
   // Exact route discovery matching `prunelle build` (`walkRoutes` skips `_components/` dirs, `.d.ts`, `.test.ts`)
   const routeFiles = hasRoutesDir ? walkRoutes(routesDir).sort() : []

@@ -7,6 +7,7 @@ import type { RouteCacheSpec } from '../server/route-cache'
 import { existsSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { relPosix, walkRoutes } from '../build/files'
+import { loadDiskBuildCache, saveDiskBuildCache } from '../build/disk-cache'
 import { ModuleGraph } from '../build/graph'
 import { analyzeIslands } from '../build/islands'
 import { buildActionEntries, buildRouteEntries } from '../build/manifest'
@@ -189,7 +190,8 @@ export async function inspectProject(rootDir: string): Promise<InspectReport> {
   const configSrc = join(root, 'prunelle.config.ts')
   const hasConfigFile = existsSync(configSrc)
 
-  const graph = new ModuleGraph(root)
+  const diskCache = loadDiskBuildCache(root)
+  const graph = new ModuleGraph(root, diskCache)
   try {
     for (const f of [...specialFiles, ...candidateFiles, ...(hasConfigFile ? [configSrc] : [])])
       graph.load(f)
@@ -199,6 +201,7 @@ export async function inspectProject(rootDir: string): Promise<InspectReport> {
       throw err
     throw new Error(`prunelle inspect: ${err instanceof Error ? err.message : String(err)}`, { cause: err })
   }
+  saveDiskBuildCache(root, diskCache)
 
   const pageFiles = candidateFiles.filter(f => hasRouteHandlerExport(graph.analyses.get(f)!))
   const actionsByFile: ActionsByFile = new Map()

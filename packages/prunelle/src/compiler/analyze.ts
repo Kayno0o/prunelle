@@ -1,8 +1,7 @@
 // OXC-based static analysis for TSX/TS files: automatic island detection, actions, prerender, Head/Suspense.
 
-import type { CallExpression, ExportNamedDeclaration, Function as OxcFunction, Node, Program, Statement, VariableDeclaration } from 'oxc-parser'
-import { parseSync } from 'oxc-parser'
-import { computeJsxNodes, walk } from './ast'
+import type { CallExpression, ExportNamedDeclaration, Function as OxcFunction, Node, Program, VariableDeclaration } from 'oxc-parser'
+import { walk, walkCollectJsx } from './ast'
 import type { RouteCacheSpec } from '../server/route-cache'
 import type { BindingFacts, Interactivity } from './interactivity'
 import type { CompilerWarning } from './mistakes'
@@ -12,12 +11,14 @@ import { parseCacheExport } from './cacheability'
 import { analyzeDefaultDataKeys } from './data-keys'
 import { checkCompliance } from './compliance'
 import { assertNoForeignImport } from './foreign-imports'
-import { checkMissingImports } from './missing-imports'
+import { createMissingImportCollector } from './missing-imports'
 import { resolveInteractivity } from './interactivity'
 import { findNodeEnvReads } from './node-env'
-import { assertNoKayImport, asyncInteractiveError, checkExportHydrate, checkHabits, checkHydrateMode, checkMistakes, frontmatterMistake, guarded, islandRemoved, mistake, serverOnlyTagError, staticStringValue, wholeLoadShippedWarning } from './mistakes'
+import { assertNoKayImport, asyncInteractiveError, checkExportHydrate, checkHabits, checkHydrateMode, checkMistakes, guarded, islandRemoved, mistake, serverOnlyTagError, staticStringValue, wholeLoadShippedWarning } from './mistakes'
+import { exportedName, loadDeclarations, parseTsx } from './parse'
 import { walkScoped } from './scope'
-import { calleeName, decodeHtmlEntities, EVENT_ATTR, formatCodeFrame, formatDiagnostic, formatLoc, isComponentTag, isJsxNode, jsxTagName, resolvePrunelleTag, unwrapTsExpr } from './shared'
+import { calleeName, EVENT_ATTR, isComponentTag, isJsxNode, jsxTagName, resolvePrunelleTag, unwrapTsExpr } from './shared'
+export { loadDeclarations, parseTsx } from './parse'
 import { checkKeyDefaults } from './key-defaults'
 import { checkBodyPropsDestructure } from './props-body'
 import { checkReactiveCallbacks } from './callback-mistakes'
@@ -100,79 +101,6 @@ export interface ModuleAnalysis extends Interactivity {
   warnings: CompilerWarning[]
   /** Offsets of the `process.env.NODE_ENV` reads, warned about once the island plan says which run on the server only. */
   nodeEnvReads: number[]
-}
-
-function exportedName(node: { type: string, name?: string, value?: string }): string | undefined {
-  return node.type === 'Identifier' ? node.name : node.value
-}
-
-// The server-only code behind a module's `load` / `clientData` exports: a function declaration or declarator initialiser, in any export form.
-export function loadDeclarations(program: Program): Node[] {
-  const SERVER_ROUTE_EXPORTS = new Set(['load', 'clientData'])
-  const localNames = new Set<string>()
-  const found: Node[] = []
-  const collect = (stmt: Statement | ExportNamedDeclaration['declaration'], names: Set<string>): void => {
-    if (stmt?.type === 'FunctionDeclaration' && stmt.id !== null && names.has(stmt.id.name))
-      found.push(stmt)
-    else if (stmt?.type === 'VariableDeclaration') {
-      for (const d of stmt.declarations) {
-        if (d.id.type === 'Identifier' && names.has(d.id.name) && d.init !== null)
-          found.push(d.init)
-      }
-    }
-  }
-  for (const stmt of program.body) {
-    if (stmt.type !== 'ExportNamedDeclaration' || stmt.source !== null)
-      continue
-    if (stmt.declaration !== null)
-      collect(stmt.declaration, SERVER_ROUTE_EXPORTS)
-    for (const spec of stmt.specifiers) {
-      const exp = exportedName(spec.exported)
-      if (exp !== undefined && SERVER_ROUTE_EXPORTS.has(exp) && spec.local.type === 'Identifier')
-        localNames.add(spec.local.name)
-    }
-  }
-  if (localNames.size > 0) {
-    for (const stmt of program.body)
-      collect(stmt, localNames)
-  }
-  return found
-}
-
-// An entity cannot hide in `&&` or `a & b`: only `&name;`, `&#n;` or `&#xh;` decodes.
-const ENTITY_HINT_RE = /&(?:#\d+|#x[0-9a-f]+|[a-z][a-z0-9]*);/i
-
-// JSX string attributes hold HTML entities as text children do (TypeScript and Babel decode both): decoded once here, every compile target reads the value. `innerHTML` stays as written, since it is markup.
-function decodeAttributeEntities(program: Program): void {
-  walk(program, (node) => {
-    if (node.type !== 'JSXAttribute' || node.value?.type !== 'Literal' || typeof node.value.value !== 'string')
-      return
-    if (node.name.type === 'JSXIdentifier' && node.name.name === 'innerHTML')
-      return
-    node.value.value = decodeHtmlEntities(node.value.value)
-  })
-}
-
-const FRONTMATTER_RE = /^\s*---[ \t]*\r?\n/
-
-export function parseTsx(filename: string, code: string): Program {
-  const lang = /\.[cm]?ts$/i.test(filename) ? 'ts' : 'tsx'
-  const result = parseSync(filename, code, { lang, sourceType: 'module' })
-  if (result.errors.length > 0) {
-    const frontmatter = FRONTMATTER_RE.exec(code)
-    if (frontmatter !== null)
-      throw frontmatterMistake(filename, frontmatter[0].indexOf('---'))
-    const first = result.errors[0]!
-    const label = first.labels?.[0]
-    const offset = label?.start ?? 0
-    const loc = formatLoc(filename, code, offset)
-    const frame = formatCodeFrame(code, offset, label?.end)
-    const header = formatDiagnostic(loc, `prunelle compiler: syntax error: ${first.message}`)
-    throw new Error(frame ? `${header}\n${frame}` : header)
-  }
-  if (ENTITY_HINT_RE.test(code))
-    decodeAttributeEntities(result.program)
-  return result.program
 }
 
 function isAsyncFunction(node: Node | null | undefined): boolean {
@@ -421,6 +349,7 @@ interface BodyScan {
   hasJsx: boolean
   hasJsxSpread: boolean
   usesRenderContext: boolean
+  jsxNodes: WeakSet<Node>
   /** Per component tag, the `$hydrate` modes of its uses (`''` for a use with none, which takes the island file's own mode). */
   hydrateUses: Map<string, Set<string>>
   hydrateModes: Set<string>
@@ -432,15 +361,20 @@ interface BodyScan {
 
 const TS_EXPR_WRAPPERS = new Set(['TSAsExpression', 'TSNonNullExpression', 'TSSatisfiesExpression', 'TSTypeAssertion', 'TSInstantiationExpression'])
 
-// Walks each top-level binding for JSX, mistakes, action() placement and what makes it run in the browser.
+// Walks each top-level binding for JSX, mistakes, missing imports, action() placement and what makes it run in the browser.
 function scanBody(program: Program, filename: string, code: string, imports: ImportScan, decls: DeclarationScan, warnings: CompilerWarning[], loadCode: ReadonlySet<Node>): BodyScan {
   const units = bindingUnits(program)
-  const body: BodyScan = { hasJsx: false, hasJsxSpread: false, usesRenderContext: imports.usesRenderContext, hydrateUses: new Map(), hydrateModes: new Set(), jsxTags: new Set(), dynamicImports: [], bindings: [], units }
+  const jsxNodes = new WeakSet<Node>()
+  const body: BodyScan = { hasJsx: false, hasJsxSpread: false, usesRenderContext: imports.usesRenderContext, jsxNodes, hydrateUses: new Map(), hydrateModes: new Set(), jsxTags: new Set(), dynamicImports: [], bindings: [], units }
   const tracked = new Set(units.flatMap(u => [u.name, ...u.aliases ?? []]))
+  const importedNames: string[] = []
   for (const imp of imports.imports) {
-    for (const spec of imp.specifiers)
+    for (const spec of imp.specifiers) {
       tracked.add(spec.local)
+      importedNames.push(spec.local)
+    }
   }
+  const missingImports = createMissingImportCollector(importedNames)
   const checkActions = imports.actionLocalName !== undefined || imports.serverNamespaces.size > 0
   const isEffect = (callee: string): boolean => imports.effectCallees.has(callee) || (callee.endsWith('.effect') && imports.prunelleNamespaces.has(callee.slice(0, -'.effect'.length)))
   const ref = (binding: BindingFacts, name: string, offset: number): void => {
@@ -478,9 +412,10 @@ function scanBody(program: Program, filename: string, code: string, imports: Imp
       },
     })
     let unitInits: ReadonlyMap<string, Node> | undefined
-    walk(unit.node, (node): boolean | void => {
+    const unitHasJsx = walkCollectJsx(unit.node, jsxNodes, (node): boolean | void => {
       if (node.type.startsWith('TS') && !TS_EXPR_WRAPPERS.has(node.type))
         return false
+      missingImports.visit(node)
       if (isJsxNode(node))
         body.hasJsx = true
       if (node.type === 'JSXElement')
@@ -495,7 +430,7 @@ function scanBody(program: Program, filename: string, code: string, imports: Imp
           body.dynamicImports.push({ source: src, start: node.start })
       }
       else if (node.type === 'JSXOpeningElement') {
-        scanOpeningElement(node, binding, body, imports, unitInits ??= collectUnitInits(unit.node, decls.localInits), filename)
+        scanOpeningElement(node, binding, body, imports, () => (unitInits ??= collectUnitInits(unit.node, decls.localInits)), filename)
         const tag = jsxTagName(node.name)
         if (isComponentTag(tag))
           ref(binding, tag.split('.')[0]!, node.start)
@@ -506,16 +441,23 @@ function scanBody(program: Program, filename: string, code: string, imports: Imp
         scanPrunelleMember(node, binding, body, imports, filename, isLoadUnit)
       }
     })
+    if (unitHasJsx && unit.parents !== undefined) {
+      for (const p of unit.parents)
+        jsxNodes.add(p)
+    }
     for (const [start, name] of freeIds) {
       if (!memberObjStarts.has(start))
         addMember(binding, name, '*')
     }
     body.bindings.push(...unit.aliases?.map(name => ({ ...binding, name })) ?? [])
   }
+  if (body.hasJsx)
+    jsxNodes.add(program)
+  missingImports.finish(filename)
   return body
 }
 
-function scanOpeningElement(node: Extract<Node, { type: 'JSXOpeningElement' }>, binding: BindingFacts, body: BodyScan, imports: ImportScan, unitInits: ReadonlyMap<string, Node>, filename: string): void {
+function scanOpeningElement(node: Extract<Node, { type: 'JSXOpeningElement' }>, binding: BindingFacts, body: BodyScan, imports: ImportScan, getUnitInits: () => ReadonlyMap<string, Node>, filename: string): void {
   const tag = jsxTagName(node.name)
   const isComponent = isComponentTag(tag)
   if (isComponent) {
@@ -534,7 +476,7 @@ function scanOpeningElement(node: Extract<Node, { type: 'JSXOpeningElement' }>, 
     if (attr.type === 'JSXSpreadAttribute') {
       body.hasJsxSpread = true
       if (!isComponent && tag !== '') {
-        const found = findSpreadInteractiveAttr(attr.argument, unitInits)
+        const found = findSpreadInteractiveAttr(attr.argument, getUnitInits())
         if (found !== undefined)
           binding.fact ??= { reason: `uses ${found}`, offset: attr.start }
       }
@@ -600,10 +542,10 @@ export function analyzeModule(filename: string, code: string, program: Program =
   const warnings: CompilerWarning[] = []
   const loadNodes = loadDeclarations(program)
   const body = scanBody(program, filename, code, imports, decls, warnings, new Set(loadNodes))
-  checkBareSignals(program, imports.signalCallees, filename)
-  checkMissingImports(program, filename)
-  const jsxNodes = body.hasJsx ? computeJsxNodes(program) : new WeakSet<Node>()
-  checkReactiveCallbacks(program, code, jsxNodes, filename, warnings)
+  checkBareSignals(program, imports.signalCallees, filename, undefined, undefined, code)
+  const jsxNodes = body.jsxNodes
+  if (imports.reactiveLocals.size > 0 || imports.prunelleNamespaces.size > 0)
+    checkReactiveCallbacks(program, code, jsxNodes, filename, warnings)
   if (body.hasJsx) {
     checkCompliance(program, filename, code, warnings, tag => resolvePrunelleTag(tag, imports.imports), jsxNodes)
     checkBrowserGlobals(program, code, filename, warnings, jsxNodes)

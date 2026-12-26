@@ -548,6 +548,81 @@ describe('#3633 prunelle dev config propagation, cleanup, shutdown race, and dyn
     expect(Number(g[key])).toBe(afterStop)
     Reflect.deleteProperty(g, key)
   })
+
+  it('refreshes edited public/ files in place without restarting server plugins', async () => {
+    const dir = makeTemp('prunelle-dev-public-inplace-')
+    linkWorkspacePackages(dir)
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    mkdirSync(join(dir, 'public'), { recursive: true })
+    const startKey = `__pruPubStarts_${Math.random().toString(36).slice(2)}`
+    const g = globalThis as Record<string, unknown>
+    g[startKey] = 0
+    writeFileSync(join(dir, 'src/routes/index.tsx'), 'export default function Home() { return <main>home</main> }\n')
+    writeFileSync(join(dir, 'public/robots.txt'), 'User-agent: *\nAllow: /\n')
+    writeFileSync(join(dir, 'prunelle.config.ts'), `export default { plugins: [{ name: 'pub-counter', server() { const g = globalThis as Record<string, number>; g[${JSON.stringify(startKey)}] = (g[${JSON.stringify(startKey)}] ?? 0) + 1 } }] }\n`)
+
+    let resolveReload: (() => void) | undefined
+    const srv = await devServer({
+      root: dir,
+      port: 0,
+      broadcast(msg) {
+        if (msg === 'reload')
+          resolveReload?.()
+      },
+    })
+    try {
+      expect(Number(g[startKey])).toBe(1)
+      const r1 = await fetch(`${srv.url}/robots.txt`)
+      const etag1 = r1.headers.get('etag')
+      expect(await r1.text()).toContain('Allow: /')
+
+      const reloaded = new Promise<void>((r) => { resolveReload = r })
+      writeFileSync(join(dir, 'public/robots.txt'), 'User-agent: *\nDisallow: /private\n')
+      await Promise.race([reloaded, Bun.sleep(2000)])
+
+      const r2 = await fetch(`${srv.url}/robots.txt`)
+      expect(await r2.text()).toContain('Disallow: /private')
+      expect(r2.headers.get('etag')).not.toBe(etag1)
+      expect(Number(g[startKey])).toBe(1)
+    }
+    finally {
+      await srv.stop()
+      Reflect.deleteProperty(g, startKey)
+    }
+  })
+
+  it('createModuleStore skips unchanged synced files and refreshes on edit or reloadAll', async () => {
+    const { createModuleStore } = await import('../src/dev/modules')
+    const dir = makeTemp('prunelle-dev-modstore-')
+    const serverDir = join(dir, 'server')
+    const storeRoot = join(dir, 'store')
+    mkdirSync(serverDir, { recursive: true })
+    const modA = join(serverDir, 'a.js')
+    writeFileSync(modA, 'export const v = 1\n')
+    const store = createModuleStore(storeRoot)
+    try {
+      store.sync(serverDir)
+      const imp1 = store.importFrom(serverDir)
+      expect((await imp1(modA)).v).toBe(1)
+
+      // Skipped sync leaves existing modules intact
+      store.sync(serverDir, { skipped: true })
+      expect((await store.importFrom(serverDir)(modA)).v).toBe(1)
+
+      // Edit updates the synced copy on next non-skipped sync
+      writeFileSync(modA, 'export const v = 2\n')
+      store.sync(serverDir)
+      expect((await store.importFrom(serverDir)(modA)).v).toBe(2)
+
+      // reloadAll forces a fresh generation even with identical content
+      store.reloadAll()
+      store.sync(serverDir, { skipped: true })
+      expect((await store.importFrom(serverDir)(modA)).v).toBe(2)
+    }
+    finally {
+      store.dispose()
+    }
+  })
 })
 
 describe('#108 the config watcher scans each import with its own loader', () => {

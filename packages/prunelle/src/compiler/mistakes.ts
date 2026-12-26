@@ -399,6 +399,32 @@ function checkFocusAndChange(tag: string, attributes: readonly JSXAttributeItem[
 }
 
 /** Throws when a JSX element would compile into something other than what its author meant, and adds to `warnings` what may be meant but usually is not. */
+function checkElementAttrGuarded(
+  element: JSXElement,
+  tag: string,
+  attr: JSXAttribute,
+  name: string,
+  isCustomElement: boolean,
+  filename: string,
+  code: string,
+  warnings: CompilerWarning[],
+): void {
+  try {
+    if (name === 'innerHTML')
+      checkInnerHtml(element, tag, attr, filename, code)
+    else
+      checkElementAttribute(attr, tag, isCustomElement, filename, code, warnings)
+  }
+  catch (err) {
+    if (!(err instanceof PrunelleMistake))
+      throw err
+    err.start ??= attr.start
+    if (collected === undefined)
+      throw err
+    collected.push(err)
+  }
+}
+
 export function checkMistakes(
   element: JSXElement,
   filename: string,
@@ -409,9 +435,9 @@ export function checkMistakes(
   const tag = jsxTagName(element.openingElement.name)
   const canonical = resolveTag(tag)
   const isElement = tag !== '' && !isComponentTag(tag)
-  const isCustomElement = tag.includes('-')
+  const attributes = element.openingElement.attributes
   if (tag === 'slot') {
-    const named = staticAttr(element.openingElement.attributes, 'name') !== undefined
+    const named = staticAttr(attributes, 'name') !== undefined
     guarded(element.start, () => { throw mistake('<slot>', filename, withGuide(named ? 'prunelle has no slots, pass the named part as its own prop, <Card footer={<p />} />, and write {footer} where it goes' : 'prunelle has no slots, take children as a prop, function Card({ children }) { return <div>{children}</div> }, and write {children} where the content goes', ASTRO_GUIDE)) })
   }
   if (canonical === 'Suspense') {
@@ -419,35 +445,64 @@ export function checkMistakes(
     if (children > 1)
       guarded(element.start, () => { throw mistake(`<Suspense> with ${children} children`, filename, 'give it one child, and one <Suspense> per async component') })
   }
-  const attributes = element.openingElement.attributes
-  guarded(element.start, () => checkRegionMarkup(tag, canonical, isElement, attributes, filename, element, resolveTag))
-  if (isElement)
+  if (canonical === 'Region')
+    guarded(element.start, () => checkRegionMarkup(tag, canonical, isElement, attributes, filename, element, resolveTag))
+
+  if (attributes.length === 0) {
+    if (isElement && VOID_ELEMENTS.has(tag) && filterMeaningfulChildren(element.children).length > 0)
+      guarded(element.start, () => { throw mistake(`<${tag}> with children`, filename, `a void element has no content; write <${tag} />`) })
+    return
+  }
+
+  let hasClass = false
+  let classNameAttr: JSXAttribute | undefined
+  let hasFor = false
+  let htmlForAttr: JSXAttribute | undefined
+  let childrenAttr: JSXAttribute | undefined
+  let hasRegionAttr = false
+  let hasKeepScroll = false
+  let hasFocusOrChange = false
+  const isCustomElement = isElement && tag.includes('-')
+
+  for (let i = 0; i < attributes.length; i++) {
+    const attr = attributes[i]!
+    if (attr.type !== 'JSXAttribute')
+      continue
+    if (attr.name.type === 'JSXNamespacedName') {
+      const ns = attr.name.namespace.name
+      const local = attr.name.name.name
+      guarded(attr.start, () => checkNamespacedAttribute(ns, local, filename))
+      continue
+    }
+    if (!isElement)
+      continue
+    const name = attr.name.name
+    if (name === 'class') hasClass = true
+    else if (name === 'className') classNameAttr = attr
+    else if (name === 'for') hasFor = true
+    else if (name === 'htmlFor') htmlForAttr = attr
+    else if (name === 'children') childrenAttr = attr
+    else if (name === 'data-pru-keep-scroll') hasKeepScroll = true
+    else if (name === 'data-pru-target' || name === 'data-pru-append' || name === 'data-pru-live') hasRegionAttr = true
+    else if (name === 'onFocus' || name === 'onBlur' || name === 'onChange') hasFocusOrChange = true
+
+    checkElementAttrGuarded(element, tag, attr, name, isCustomElement, filename, code, warnings)
+  }
+
+  if (hasRegionAttr)
+    guarded(element.start, () => checkRegionMarkup(tag, canonical, isElement, attributes, filename, element, resolveTag))
+  if (hasKeepScroll)
     guarded(element.start, () => checkKeepScroll(element, attributes, filename))
-  const childrenAttr = isElement ? staticAttr(attributes, 'children') : undefined
   if (isElement && VOID_ELEMENTS.has(tag) && (filterMeaningfulChildren(element.children).length > 0 || childrenAttr !== undefined))
     guarded(element.start, () => { throw mistake(`<${tag}> with children`, filename, `a void element has no content; write <${tag} />`) })
   else if (childrenAttr !== undefined)
     guarded(childrenAttr.start, () => { throw mistake(`children attribute on <${tag}>`, filename, `pass children between tags, <${tag}>...</${tag}>`) })
-  const className = isElement && staticAttr(attributes, 'class') !== undefined ? staticAttr(attributes, 'className') : undefined
-  if (className !== undefined)
-    guarded(className.start, () => { throw mistake('class and className', filename, 'keep one, they set the same attribute') })
-  const htmlFor = isElement && staticAttr(attributes, 'for') !== undefined ? staticAttr(attributes, 'htmlFor') : undefined
-  if (htmlFor !== undefined)
-    guarded(htmlFor.start, () => { throw mistake('for and htmlFor', filename, 'keep one, they set the same attribute') })
-  if (isElement)
+  if (hasClass && classNameAttr !== undefined)
+    guarded(classNameAttr.start, () => { throw mistake('class and className', filename, 'keep one, they set the same attribute') })
+  if (hasFor && htmlForAttr !== undefined)
+    guarded(htmlForAttr.start, () => { throw mistake('for and htmlFor', filename, 'keep one, they set the same attribute') })
+  if (hasFocusOrChange)
     checkFocusAndChange(tag, attributes, filename, warnings)
-  for (const attr of attributes) {
-    if (attr.type !== 'JSXAttribute')
-      continue
-    guarded(attr.start, () => {
-      if (attr.name.type === 'JSXNamespacedName')
-        checkNamespacedAttribute(attr.name.namespace.name, attr.name.name.name, filename)
-      else if (isElement && attr.name.name === 'innerHTML')
-        checkInnerHtml(element, tag, attr, filename, code)
-      else if (isElement)
-        checkElementAttribute(attr, tag, isCustomElement, filename, code, warnings)
-    })
-  }
 }
 
 // A literal string value of an attribute, when it has one.

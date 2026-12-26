@@ -150,8 +150,16 @@ export function createServerBundlePlugin(opts: ServerBundlePluginOptions): BunPl
         }
         const stamp = graph.stamp(args.path)
         const cachedSsr = stamp !== undefined ? cache?.ssrCompiled.get(args.path) : undefined
-        if (cachedSsr !== undefined && cachedSsr.mtimeMs === stamp!.mtimeMs && cachedSsr.size === stamp!.size && cachedSsr.key === key)
-          return { contents: cachedSsr.code, loader: 'tsx' }
+        if (cachedSsr !== undefined && cachedSsr.size === stamp!.size && cachedSsr.key === key) {
+          if (cachedSsr.mtimeMs === stamp!.mtimeMs)
+            return { contents: cachedSsr.code, loader: 'tsx' }
+          if (cachedSsr.hash !== undefined && cachedSsr.hash === graph.sourceHash(args.path)) {
+            cachedSsr.mtimeMs = stamp!.mtimeMs
+            if (cache !== undefined)
+              cache.dirty = true
+            return { contents: cachedSsr.code, loader: 'tsx' }
+          }
+        }
         const compiled = compileSsr(args.path, graph.source(args.path), {
           analysis,
           externalTypes: extTypes.types,
@@ -162,8 +170,10 @@ export function createServerBundlePlugin(opts: ServerBundlePluginOptions): BunPl
           preserveTypes: opts.forCompile === true,
         } as Parameters<typeof compileSsr>[2])
         const code = transforms.apply(islands.seedsModuleState ? nameModuleState(compiled.code, args.path, relPosix(root, args.path), 'server') : compiled.code, args.path, 'server')
-        if (cache !== undefined && stamp !== undefined)
-          cache.ssrCompiled.set(args.path, { mtimeMs: stamp.mtimeMs, size: stamp.size, key, code })
+        if (cache !== undefined && stamp !== undefined) {
+          cache.ssrCompiled.set(args.path, { mtimeMs: stamp.mtimeMs, size: stamp.size, hash: graph.sourceHash(args.path), key, code })
+          cache.dirty = true
+        }
         return { contents: code, loader: 'tsx' }
       }
       b.onLoad({ filter: serverLoadFilter }, (args) => {

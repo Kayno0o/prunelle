@@ -1,8 +1,9 @@
 // The browser's copy of a module it loads only for the islands declared in it: the code those islands reach, without the server code around them.
 
-import type { Declaration, ImportDeclaration, ModuleExportName, Node, Program } from 'oxc-parser'
+import type { Declaration, ImportDeclaration, ModuleExportName, Node, Program, Statement } from 'oxc-parser'
 import type { ModuleAnalysis } from '../compiler/analyze'
 import { parseTsx } from '../compiler/analyze'
+import { computeJsxNodes } from '../compiler/ast'
 import { clientReach, statementKeptBy } from '../compiler/interactivity'
 import { SourceEditor } from '../compiler/patch'
 import { referencesAny } from '../compiler/scope'
@@ -57,6 +58,115 @@ function padPreservingLines(original: string, replacement: string): string {
   const origNewlines = original.split('\n').length - 1
   const nextNewlines = replacement.split('\n').length - 1
   return origNewlines > nextNewlines ? `${replacement}${'\n'.repeat(origNewlines - nextNewlines)}` : replacement
+}
+
+function padToLength(original: string, replacement: string): string | undefined {
+  if (replacement === '')
+    return original.replace(/[^\r\n]/g, ' ')
+  if (replacement.length > original.length)
+    return undefined
+  const origNewlines = original.split('\n').length - 1
+  const nextNewlines = replacement.split('\n').length - 1
+  const extraNewlines = Math.max(0, origNewlines - nextNewlines)
+  const padSpaces = original.length - replacement.length - extraNewlines
+  if (padSpaces < 0)
+    return undefined
+  return `${replacement}${' '.repeat(padSpaces)}${'\n'.repeat(extraNewlines)}`
+}
+
+/**
+ * Prunes server-only declarations while returning a ready `ModuleAnalysis` for `compileDom`:
+ * pads shrunk edits to preserve exact byte offsets so kept AST nodes and `jsxNodes` reuse directly with zero re-parse and zero re-analysis.
+ */
+export function pruneForClientWithAnalysis(
+  code: string,
+  analysis: ModuleAnalysis,
+  keep: ReadonlySet<string>,
+  options?: { preserveLines?: boolean | undefined },
+): { code: string, analysis: ModuleAnalysis } {
+  const program = analysis.program
+  const editor = new SourceEditor(code)
+  const preserveLines = options?.preserveLines === true
+  const prunedNames = new Set<string>()
+  const planned: { stmt: Statement, text: string | undefined }[] = []
+  for (const stmt of program.body) {
+    const text = keptText(stmt, code, keep)
+    planned.push({ stmt, text })
+    collectPrunedNames(stmt, text, keep, prunedNames)
+  }
+
+  let offsetsPreserved = true
+  let modified = false
+  const keptBody: Statement[] = []
+  const rawEdits: { start: number, end: number, orig: string, next: string }[] = []
+  for (const { stmt, text } of planned) {
+    let next = text
+    if (next === undefined && prunedNames.size > 0 && stmt.type.endsWith('Statement') && referencesAny(stmt, prunedNames))
+      next = ''
+    if (next === undefined) {
+      keptBody.push(stmt)
+      continue
+    }
+    modified = true
+    const orig = code.slice(stmt.start, stmt.end)
+    if (next !== '')
+      keptBody.push(stmt)
+    rawEdits.push({ start: stmt.start, end: stmt.end, orig, next })
+  }
+  if (!modified)
+    return { code, analysis }
+
+  for (const edit of rawEdits) {
+    const padded = padToLength(edit.orig, edit.next)
+    if (padded === undefined) {
+      offsetsPreserved = false
+      break
+    }
+  }
+  for (const edit of rawEdits) {
+    const replacement = offsetsPreserved
+      ? padToLength(edit.orig, edit.next)!
+      : preserveLines
+        ? padPreservingLines(edit.orig, edit.next)
+        : edit.next
+    editor.replace(edit.start, edit.end, replacement)
+  }
+  const prunedCode = editor.toString()
+
+  const imports = analysis.imports.flatMap((imp) => {
+    if (imp.specifiers.length === 0)
+      return [imp]
+    const specifiers = imp.specifiers.filter(s => keep.has(s.local))
+    return specifiers.length === 0 ? [] : [{ ...imp, specifiers }]
+  })
+
+  if (offsetsPreserved) {
+    const prunedProgram: Program = { ...program, body: keptBody }
+    return {
+      code: prunedCode,
+      analysis: {
+        ...analysis,
+        program: prunedProgram,
+        jsxNodes: analysis.jsxNodes,
+        exprContext: undefined,
+        imports,
+        reexports: [],
+      },
+    }
+  }
+
+  const reparsed = parseTsx(analysis.filename, prunedCode)
+  return {
+    code: prunedCode,
+    analysis: {
+      ...analysis,
+      program: reparsed,
+      jsxNodes: analysis.hasJsx ? computeJsxNodes(reparsed) : new WeakSet(),
+      exprContext: undefined,
+      imports,
+      reexports: [],
+    },
+  }
 }
 
 /** `code` with each top-level declaration, import, re-export, and pruned-binding statement outside `keep` removed. Everything else stays. */

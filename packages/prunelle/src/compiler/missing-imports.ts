@@ -44,6 +44,36 @@ function useOf(node: Node): Use | undefined {
   return undefined
 }
 
+export interface MissingImportCollector {
+  visit: (node: Node) => void
+  finish: (filename: string) => void
+}
+
+/** Single-pass collector folded into `analyzeModule`'s body walk, avoiding a separate full-program traversal. */
+export function createMissingImportCollector(importedNames: Iterable<string>): MissingImportCollector {
+  const bound = new Set<string>(importedNames)
+  const uses: Use[] = []
+  return {
+    visit(node: Node): void {
+      const use = useOf(node)
+      if (use !== undefined)
+        uses.push(use)
+      collectBinding(node, bound)
+    },
+    finish(filename: string): void {
+      for (const { name, shown, start } of uses) {
+        if (bound.has(name))
+          continue
+        guarded(start, () => {
+          throw PRUNELLE_EXPORTS.has(name)
+            ? mistake(`${shown} without an import`, filename, `add import { ${name} } from 'prunelle'`)
+            : mistake(`${shown} without an import or a declaration`, filename, 'import it from the file that exports it')
+        })
+      }
+    },
+  }
+}
+
 export function checkMissingImports(program: Program, filename: string): void {
   const bound = new Set<string>()
   const uses: Use[] = []

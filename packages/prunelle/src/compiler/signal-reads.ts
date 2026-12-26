@@ -165,7 +165,11 @@ function signalPropsForType(tsNode: Node | null | undefined, localTypes: Readonl
   return undefined
 }
 
-function hasSignalTypeAnnotations(program: Program): boolean {
+const SIGNAL_TYPE_HINT_RE = /\b(?:Signal|ReadonlySignal|Computed|Resource|SearchParam)\b/
+
+function hasSignalTypeAnnotations(program: Program, code?: string): boolean {
+  if (code !== undefined && !SIGNAL_TYPE_HINT_RE.test(code))
+    return false
   let found = false
   walk(program, (node) => {
     if (found)
@@ -553,10 +557,11 @@ export function checkBareSignals(
   filename: string,
   importedSignals: ReadonlySet<string> = new Set(),
   importedSignalMembers: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+  code?: string,
 ): void {
   const checkLocal = importedSignals.size === 0 && importedSignalMembers.size === 0
   const signalFieldCallees = checkLocal ? collectReactiveImportCallees(program).signalFieldCallees : EMPTY_FIELD_MAP
-  const hasTypedSignals = checkLocal && hasSignalTypeAnnotations(program)
+  const hasTypedSignals = checkLocal && hasSignalTypeAnnotations(program, code)
   if (signalCallees.size === 0 && signalFieldCallees.size === 0 && importedSignals.size === 0 && importedSignalMembers.size === 0 && !hasTypedSignals)
     return
   const localTypes = hasTypedSignals ? collectLocalSignalPropTypes(program) : new Map<string, PropSignalMap>()

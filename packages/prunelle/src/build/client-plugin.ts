@@ -8,7 +8,7 @@ import { parseSync } from 'oxc-parser'
 import { compileDom } from '../compiler/dom'
 import { PRUNELLE_BARREL_MODULES } from '../compiler/prunelle-exports'
 import { SERVER_ONLY_FILTER } from '../compiler/server-only'
-import { pruneForClient } from './client-prune'
+import { pruneForClientWithAnalysis } from './client-prune'
 import { isInNodeModules, relPosix } from './files'
 import { PRUNELLE_SRC_ROOT, resolvePrunelleSpecifier } from './resolve'
 import { nameModuleState } from './seed-ids'
@@ -234,20 +234,32 @@ export function clientPlugin(env: ClientPluginEnv): BunPlugin {
         const extTypes = graph.externalTypesFor(args.path)
         const key = `${isDev ? 'd:' : ''}${seedsModuleState ? 'n:' : ''}${transforms.key}${extraExports}${keep === undefined ? '' : `|keep=${[...keep].sort().join(',')}`}${extTypes.key}`
         const cachedDom = stamp !== undefined ? cache?.domCompiled.get(args.path) : undefined
-        if (cachedDom !== undefined && cachedDom.mtimeMs === stamp!.mtimeMs && cachedDom.size === stamp!.size && (cachedDom.key ?? '') === key)
-          return { contents: cachedDom.code, loader: 'tsx' }
+        if (cachedDom !== undefined && cachedDom.size === stamp!.size && (cachedDom.key ?? '') === key) {
+          if (cachedDom.mtimeMs === stamp!.mtimeMs)
+            return { contents: cachedDom.code, loader: 'tsx' }
+          if (cachedDom.hash !== undefined && cachedDom.hash === graph.sourceHash(args.path)) {
+            cachedDom.mtimeMs = stamp!.mtimeMs
+            if (cache !== undefined)
+              cache.dirty = true
+            return { contents: cachedDom.code, loader: 'tsx' }
+          }
+        }
         const analysis = graph.analyses.get(args.path)
         const source = graph.source(args.path)
-        const clientSource = keep === undefined || analysis === undefined ? source : pruneForClient(source, analysis.program, keep, { preserveLines: isDev })
-        const dom = compileDom(args.path, clientSource, {
-          ...(clientSource === source ? { analysis } : {}),
+        const pruned = keep === undefined || analysis === undefined
+          ? { code: source, analysis }
+          : pruneForClientWithAnalysis(source, analysis, keep, { preserveLines: isDev })
+        const dom = compileDom(args.path, pruned.code, {
+          ...(pruned.analysis !== undefined ? { analysis: pruned.analysis } : {}),
           externalTypes: extTypes.types,
           devSourceRoot: isDev ? root : undefined,
         })
         const named = isInNodeModules(args.path) || !seedsModuleState ? dom.code : nameModuleState(dom.code, args.path, relPosix(root, args.path), 'client')
         const compiled = directPrunelleImports(transforms.apply(named, args.path, 'client'), graph, args.path) + extraExports
-        if (cache !== undefined && stamp !== undefined)
-          cache.domCompiled.set(args.path, { mtimeMs: stamp.mtimeMs, size: stamp.size, key, code: compiled })
+        if (cache !== undefined && stamp !== undefined) {
+          cache.domCompiled.set(args.path, { mtimeMs: stamp.mtimeMs, size: stamp.size, hash: graph.sourceHash(args.path), key, code: compiled })
+          cache.dirty = true
+        }
         return { contents: compiled, loader: 'tsx' }
       })
     },

@@ -1,7 +1,13 @@
 // prunelle dev's module store: each generation runs in its own `Bun.ModuleGraph`, so unchanged chunks keep their loaded instance across incremental saves while full reloads and `stop()` dispose old graphs, releasing their module cache, timers and handles.
 
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
+
+interface SyncedFileStamp {
+  ino: number
+  mtimeMs: number
+  size: number
+}
 
 function createGraph(): Bun.ModuleGraph {
   return new Bun.ModuleGraph({
@@ -13,6 +19,7 @@ function createGraph(): Bun.ModuleGraph {
 
 export function createModuleStore(storeRoot: string) {
   const hashes = new Map<string, string>()
+  const stamps = new Map<string, SyncedFileStamp>()
   let generation = 0
   let stale = false
   let activeGraph: Bun.ModuleGraph | undefined
@@ -22,21 +29,14 @@ export function createModuleStore(storeRoot: string) {
     reloadAll(): void {
       stale = true
     },
-    sync(serverDir: string): void {
-      const nextFiles = new Map<string, { bytes: Buffer, hash: string }>()
-      for (const entry of readdirSync(serverDir, { recursive: true, withFileTypes: true })) {
-        if (!entry.isFile())
-          continue
-        const from = join(entry.parentPath, entry.name)
-        const rel = relative(serverDir, from).replaceAll('\\', '/')
-        const bytes = readFileSync(from)
-        const hash = Bun.hash(bytes).toString(36)
-        nextFiles.set(rel, { bytes, hash })
-      }
+    sync(serverDir: string, options?: { skipped?: boolean | undefined }): void {
+      if (options?.skipped === true && !stale && hashes.size > 0)
+        return
 
       if (stale) {
         stale = false
         hashes.clear()
+        stamps.clear()
         generation++
         if (activeGraph !== undefined) {
           retiredGraphs.push(activeGraph)
@@ -45,8 +45,25 @@ export function createModuleStore(storeRoot: string) {
         // The previous generation stays for requests the old app is still serving.
         rmSync(generationDir(generation - 2), { recursive: true, force: true })
       }
+
       const storeDir = generationDir(generation)
-      for (const [rel, { bytes, hash }] of nextFiles) {
+      const seen = new Set<string>()
+      for (const entry of readdirSync(serverDir, { recursive: true, withFileTypes: true })) {
+        if (!entry.isFile())
+          continue
+        const from = join(entry.parentPath, entry.name)
+        const rel = relative(serverDir, from).replaceAll('\\', '/')
+        seen.add(rel)
+
+        // Skip reading and hashing files whose inode, mtime, and size match what is already synced in this generation.
+        const st = statSync(from)
+        const prev = stamps.get(rel)
+        if (prev !== undefined && prev.ino === st.ino && prev.mtimeMs === st.mtimeMs && prev.size === st.size && hashes.has(rel))
+          continue
+
+        const bytes = readFileSync(from)
+        const hash = Bun.hash(bytes).toString(36)
+        stamps.set(rel, { ino: st.ino, mtimeMs: st.mtimeMs, size: st.size })
         if (hashes.get(rel) === hash)
           continue
         const to = join(storeDir, rel)
@@ -54,10 +71,12 @@ export function createModuleStore(storeRoot: string) {
         writeFileSync(to, bytes)
         hashes.set(rel, hash)
       }
+
       // Prune removed chunk files from current generation to avoid unbounded disk/map growth.
       for (const rel of [...hashes.keys()]) {
-        if (!nextFiles.has(rel)) {
+        if (!seen.has(rel)) {
           hashes.delete(rel)
+          stamps.delete(rel)
           rmSync(join(storeDir, rel), { force: true })
         }
       }

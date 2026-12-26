@@ -24,6 +24,7 @@ import { keepSiteConfigPlugin } from '../plugins/site-config'
 import { actionHash } from '../server/action-hash'
 import { recordCachedPluginAssets, refreshCacheWatches, relocateCache, restoreCachedPluginAssets } from './cache-state'
 import { assertSafeOutDir, fileSize, isHiddenPublicPath, isInNodeModules, normalizeAssetPrefix, relPosix, walkAllFiles, walkRoutes } from './files'
+import { loadDiskBuildCache, saveDiskBuildCache } from './disk-cache'
 import { ModuleGraph } from './graph'
 import { formatIslandValueWarnings } from './island-promote'
 import { formatIslandSchemaWarnings } from './island-validation-weight'
@@ -347,6 +348,11 @@ function serverRootFor(root: string, routesDir: string, ...outsideRoutes: boolea
   return outsideRoutes.includes(true) ? root : routesDir
 }
 
+function openBuildCache(root: string, explicit: BuildCache | undefined): { diskCache: BuildCache | undefined, activeCache: BuildCache } {
+  const diskCache = explicit === undefined ? loadDiskBuildCache(root) : undefined
+  return { diskCache, activeCache: explicit ?? diskCache! }
+}
+
 async function runBuild(run: BuildRun, bundleModPromise: Promise<typeof import('./bundle')>): Promise<BuildManifest> {
   const { options, root, plugins, routesDir, outDir, assetPrefix, isDev, publicFiles } = run
   const clientDir = join(outDir, 'client')
@@ -367,7 +373,8 @@ async function runBuild(run: BuildRun, bundleModPromise: Promise<typeof import('
   // prunelle.config.ts enters the graph too, so an action or component reached only from it is analyzed and gets its URL.
   const configSrc = join(root, 'prunelle.config.ts')
   const hasConfigFile = existsSync(configSrc)
-  const graph = new ModuleGraph(root, options.cache)
+  const { diskCache, activeCache } = openBuildCache(root, options.cache)
+  const graph = new ModuleGraph(root, activeCache)
   for (const f of [...specialFiles, ...candidateFiles, ...(hasConfigFile ? [configSrc] : [])])
     graph.load(f)
 
@@ -390,7 +397,7 @@ async function runBuild(run: BuildRun, bundleModPromise: Promise<typeof import('
     for (const warning of workerWarnings)
       console.warn(warning)
   }
-  const env = { root, outDir, clientDir, serverDir, assetPrefix, lang: run.lang, publicEnv: run.publicEnv, isStatic, minify: run.minify, isDev, splitServer: options.splitServer ?? isDev, nodeEnv: run.nodeEnv, analyze: wantsAnalyze, graph, cache: options.cache, plugins, actionsByFile, islands, workers, compile: Boolean(options.compile) }
+  const env = { root, outDir, clientDir, serverDir, assetPrefix, lang: run.lang, publicEnv: run.publicEnv, isStatic, minify: run.minify, isDev, splitServer: options.splitServer ?? isDev, nodeEnv: run.nodeEnv, analyze: wantsAnalyze, graph, cache: activeCache, plugins, actionsByFile, islands, workers, compile: Boolean(options.compile) }
 
   const routeEntryFiles = new Set([...specialFiles, ...pageFiles])
   const standaloneActionFiles = [...actionsByFile.keys()].filter(f => !routeEntryFiles.has(f))
@@ -505,6 +512,7 @@ async function runBuild(run: BuildRun, bundleModPromise: Promise<typeof import('
   const compileSource = compileSourceFor(run, env, activeConfigSrc, serverRoot, client.islandChunks, serverEntryModules, workers)
 
   await landBuild(run, { manifest, writeManifest, host, env, pluginBunPlugins, assets, builtClientAssets, consolidatedCssAssets: consolidated.emitted, hasNotFoundFile, metafile: client.metafile, analyzeOrigins, outPublicDir, pendingPrecompress: client.precompressPromise, compileSource })
+  saveDiskBuildCache(root, diskCache)
   return manifest
 }
 

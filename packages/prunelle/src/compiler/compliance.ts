@@ -365,11 +365,12 @@ export function checkCompliance(
     visitChildren(node, ancestors, scope, labelTargets)
   }
 
+  const hasLabelFor = code.includes('for=') || code.includes('htmlFor')
   visit(
     program,
     { labelDepth: 0, consentGateDepth: 0, interactiveAncestor: undefined, inLoop: false },
     createRgaaScope(),
-    labelTargetsOf(program),
+    hasLabelFor ? labelTargetsOf(program) : new Set<string>(),
   )
 }
 

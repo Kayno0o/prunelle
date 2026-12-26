@@ -8,7 +8,7 @@ import type { PrunelleApp, WebSocketHandlers } from '../server/index'
 import type { TrustProxy } from '../server/security'
 import type { RecycleReason } from './protocol'
 import type { PendingBuild } from './queue'
-import { existsSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { clearBuildCache } from '../build/graph'
 import { build, createBuildCache } from '../build/index'
@@ -183,6 +183,26 @@ async function handleAppFetch(
   return withReloadScript(request, res, state.reloadAssets)
 }
 
+function refreshAppPublicFiles(root: string, publicDir: string | undefined, outDir: string, publicFiles: readonly string[], app: PrunelleApp): boolean {
+  if (app.refreshPublic === undefined)
+    return false
+  const srcPublicDir = resolve(root, publicDir ?? 'public')
+  const outPublicDir = join(root, outDir, 'public')
+  const publicAssets: Record<string, string> = {}
+  const publicEtags: Record<string, string> = {}
+  for (const rel of publicFiles) {
+    const outAbs = join(outPublicDir, rel)
+    const abs = existsSync(outAbs) ? outAbs : join(srcPublicDir, rel)
+    if (existsSync(abs)) {
+      publicAssets[rel] = abs
+      const st = statSync(abs)
+      publicEtags[rel] = `W/"${st.size.toString(36)}-${Math.floor(st.mtimeMs).toString(36)}"`
+    }
+  }
+  app.refreshPublic(publicAssets, publicEtags)
+  return true
+}
+
 export async function devServer(options: DevServerOptions): Promise<{
   url: string
   assetPrefix: string
@@ -223,6 +243,7 @@ export async function devServer(options: DevServerOptions): Promise<{
 
   let buildNum = 0
   let current: { app: PrunelleApp, outDir: string } | undefined
+  let lastPublicFiles: readonly string[] = []
   const hotSwaps = createHotSwaps(buildCache)
   const types = createDevTypecheck(root, reportTypeErrors(broadcast))
   let lastError: string | undefined
@@ -249,9 +270,10 @@ export async function devServer(options: DevServerOptions): Promise<{
     const t0 = performance.now()
     hotSwaps.start()
     try {
-      // An edited `public/` file only needs the app's file table, and its ETag, built again.
+      // An edited `public/` file refreshes `publicMap` + ETags in place without restarting plugins or re-importing modules.
       if (publicOnly && current !== undefined && hadApp) {
-        await swapApp(current.outDir)
+        if (!refreshAppPublicFiles(root, activeCfg.publicDir, current.outDir, lastPublicFiles, current.app))
+          await swapApp(current.outDir)
         broadcast('reload')
         return
       }
@@ -266,9 +288,11 @@ export async function devServer(options: DevServerOptions): Promise<{
       }
       if (reloadAll)
         modules.reloadAll()
+      const serverSkipsBefore = buildCache.stats.serverSkips
       const manifest = await build({ root, routesDir: options.routesDir, outDir, minify: false, prerender: false, copyPublic: false, dev: true, cache: buildCache })
+      lastPublicFiles = manifest.publicFiles ?? []
       if (!stopped) {
-        modules.sync(join(root, outDir, 'server'))
+        modules.sync(join(root, outDir, 'server'), { skipped: buildCache.stats.serverSkips > serverSkipsBefore })
         await swapApp(outDir)
       }
       if (stopped) {

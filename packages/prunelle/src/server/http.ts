@@ -211,6 +211,8 @@ export interface PrunelleApp {
   perProcessState?: () => string[]
   /** @internal Swaps this app's handlers into a server another app started, with no dropped connection: `prunelle start` reloads a new build with it. */
   reloadInto?: (server: PrunelleServer) => void
+  /** @internal Refreshes `public/` file entries and ETags in place so `prunelle dev` skips restarting plugins on `public/` edits. */
+  refreshPublic?: (files: Readonly<Record<string, EmbeddedBody>>, etags: Readonly<Record<string, string>>) => void
   /** Looks up a server-scoped plugin service registered during `server(api)` (e.g. `JOBS_SERVICE`). */
   inject?: <T>(key: ServiceKey<T>) => T | undefined
   /** Closes active long-lived streams (such as SSE) before `server.stop()` drains normal in-flight HTTP requests. */

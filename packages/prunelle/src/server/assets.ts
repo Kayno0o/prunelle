@@ -114,6 +114,20 @@ export function createAssets(options: AssetsOptions) {
       registerPublic(rel, body, etags[rel], sidecarsOf(files, rel))
   }
 
+  // Updates existing public/ entries in place (fresh ETags and sources) without rebuilding the app or restarting plugins.
+  const refreshPublicFiles = (files: Readonly<Record<string, EmbeddedBody>>, etags: Readonly<Record<string, string>>): void => {
+    const nextKeys = new Set<string>()
+    for (const [rel, body] of Object.entries(files)) {
+      const cleanRel = rel.replace(/^\/+/, '')
+      nextKeys.add(`/${cleanRel}`)
+      registerPublic(rel, body, etags[rel], sidecarsOf(files, rel))
+    }
+    for (const key of [...publicMap.keys()]) {
+      if (!nextKeys.has(key))
+        publicMap.delete(key)
+    }
+  }
+
   // A file a plugin writes into the public dir at runtime, served once it exists on disk.
   const registerPublicFromDisk = (publicDir: string, rel: string): void => {
     const cleanRel = rel.replace(/^\/+/, '')
@@ -199,5 +213,5 @@ export function createAssets(options: AssetsOptions) {
     return { all, fast }
   }
 
-  return { assetMap, publicMap, registerPublicFiles, registerPublicFromDisk, collectPrerendered, serveFile }
+  return { assetMap, publicMap, registerPublicFiles, refreshPublicFiles, registerPublicFromDisk, collectPrerendered, serveFile }
 }

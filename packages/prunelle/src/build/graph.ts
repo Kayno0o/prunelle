@@ -70,13 +70,17 @@ export function reviveAnalysis(slim: SlimAnalysis, code: string): ModuleAnalysis
 }
 
 export interface BuildCache {
-  analyses: Map<string, FileStamp & { code: string, analysis: SlimAnalysis }>
-  domCompiled: Map<string, FileStamp & { key?: string | undefined, code: string }>
-  ssrCompiled: Map<string, FileStamp & { key: string, code: string }>
+  analyses: Map<string, FileStamp & { hash?: string | undefined, code: string, analysis: SlimAnalysis }>
+  domCompiled: Map<string, FileStamp & { hash?: string | undefined, key?: string | undefined, code: string }>
+  ssrCompiled: Map<string, FileStamp & { hash?: string | undefined, key: string, code: string }>
   lastClient?: CachedClientBuild | undefined
   lastServer?: CachedServerBuild | undefined
   watchedFiles: Set<string>
   stats: BuildCacheStats
+  /** True when the cache only persists per-file analysis/compile entries across CLI runs (never whole-dir bundle reuse). */
+  persistentOnly?: boolean | undefined
+  /** Set when new or refreshed entries are written so disk persistence skips clean hits. */
+  dirty?: boolean | undefined
 }
 
 export function createBuildCache(): BuildCache {
@@ -193,6 +197,7 @@ function inferConstValueType(
 export class ModuleGraph {
   readonly analyses = new Map<string, ModuleAnalysis>()
   private readonly sources = new Map<string, string>()
+  private readonly hashes = new Map<string, string>()
   private readonly stamps = new Map<string, FileStamp>()
   private readonly resolved = new Map<string, string | undefined>()
   private readonly deps = new Map<string, string[]>()
@@ -229,6 +234,16 @@ export class ModuleGraph {
     return code
   }
 
+  /** Fast content hash of a file's text, memoized per build. */
+  sourceHash(file: string): string {
+    let h = this.hashes.get(file)
+    if (h === undefined) {
+      h = Bun.hash(this.source(file)).toString(36)
+      this.hashes.set(file, h)
+    }
+    return h
+  }
+
   /** `resolveImportPath`, remembered for the build. */
   resolve(from: string, specifier: string): string | undefined {
     const key = `${from}\0${specifier}`
@@ -263,16 +278,33 @@ export class ModuleGraph {
       return existing
     const stamp = this.stamp(file)
     const cached = stamp === undefined ? undefined : this.cache?.analyses.get(file)
-    let analysis: ModuleAnalysis
-    if (cached !== undefined && cached.mtimeMs === stamp!.mtimeMs && cached.size === stamp!.size) {
-      analysis = reviveAnalysis(cached.analysis, cached.code)
-      this.sources.set(file, cached.code)
+    let analysis: ModuleAnalysis | undefined
+    if (cached !== undefined && cached.size === stamp!.size) {
+      if (cached.mtimeMs === stamp!.mtimeMs) {
+        analysis = reviveAnalysis(cached.analysis, cached.code)
+        this.sources.set(file, cached.code)
+        if (cached.hash !== undefined)
+          this.hashes.set(file, cached.hash)
+      }
+      else if (cached.hash !== undefined) {
+        const hash = this.sourceHash(file)
+        if (hash === cached.hash) {
+          cached.mtimeMs = stamp!.mtimeMs
+          if (this.cache !== undefined)
+            this.cache.dirty = true
+          analysis = reviveAnalysis(cached.analysis, this.source(file))
+        }
+      }
     }
-    else {
+    if (analysis === undefined) {
       const code = this.source(file)
       analysis = this.analyze(file, code)
-      if (this.cache !== undefined && stamp !== undefined)
-        this.cache.analyses.set(file, { mtimeMs: stamp.mtimeMs, size: stamp.size, code, analysis: slimAnalysis(analysis) })
+      if (this.cache !== undefined && stamp !== undefined) {
+        const hash = Bun.hash(code).toString(36)
+        this.hashes.set(file, hash)
+        this.cache.analyses.set(file, { mtimeMs: stamp.mtimeMs, size: stamp.size, hash, code, analysis: slimAnalysis(analysis) })
+        this.cache.dirty = true
+      }
     }
     this.analyses.set(file, analysis)
     for (const dep of this.localDeps(file))

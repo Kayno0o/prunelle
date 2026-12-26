@@ -253,12 +253,13 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[], preco
   const loaderFeatures = islandLoaderFeatures(env)
   const runtimeFeatures = clientRuntimeFeatures(env, pluginClientEntries, loaderFeatures.hasScriptProps)
 
+  const reuseBundle = cache !== undefined && !cache.persistentOnly
   const envDefines = publicEnvDefines(env.publicEnv)
-  const clientSignature = cache !== undefined
+  const clientSignature = reuseBundle
     ? buildClientSignature(env, standaloneCss, pluginClientEntries, hasRegions, hasSpa, transforms.key, strategies, hasClientOnlyHydrate, loaderFeatures, runtimeFeatures, envDefines)
     : ''
 
-  const reused = reuseClientBuild(env, clientSignature)
+  const reused = reuseBundle ? reuseClientBuild(env, clientSignature) : undefined
   if (reused !== undefined)
     return reused
 
@@ -353,7 +354,7 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[], preco
   if (runtimeFeatures.hasPublicEnv)
     result.assetFiles.push(writePublicEnvFile(env))
 
-  if (cache !== undefined) {
+  if (reuseBundle && cache !== undefined) {
     const affectsClientCss = env.plugins.some(p => p.affectsClientCss === true)
     const cssSourceFiles = affectsClientCss ? [...graph.analyses.keys()].filter(f => !isInNodeModules(f)) : []
     rememberClientBuild(cache, result, { signature: clientSignature, clientDir, inputFiles: [...standaloneCss, ...pluginClientEntries, ...cssSourceFiles], entriesDir, actionsByFile, graph, resolveMetaPath })
@@ -461,7 +462,8 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
   const workers = env.workers ?? new Map()
   const workerFiles = serverWorkerFiles(workers)
 
-  const serverSignature = cache !== undefined
+  const reuseBundle = cache !== undefined && !cache.persistentOnly
+  const serverSignature = reuseBundle
     ? JSON.stringify({
         serverRoot,
         assetPrefix: env.assetPrefix, lang: env.lang, multiLocale: pluginSetsLang(env.plugins),
@@ -482,7 +484,8 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
     : ''
 
   if (
-    cache !== undefined
+    reuseBundle
+    && cache !== undefined
     && cache.lastServer !== undefined
     && cache.lastServer.signature === serverSignature
     && stampsMatch(cache.lastServer.inputStamps)
@@ -529,14 +532,14 @@ export async function buildServer(env: BundleEnv, entries: string[], serverRoot:
     minify: false,
     // A stack trace names the source file and line: Bun reads the map beside each chunk.
     sourcemap: 'linked',
-    metafile: cache !== undefined,
+    metafile: reuseBundle,
     define: {
       'process.env.NODE_ENV': 'process.env.NODE_ENV',
     },
     plugins: [serverPlugin, ...pluginBunPlugins(env, 'server')],
   })
 
-  if (cache !== undefined) {
+  if (reuseBundle && cache !== undefined) {
     cache.stats.serverBuilds++
     const inputFiles = new Set<string>(entries)
     for (const inKey of Object.keys(serverResult.metafile?.inputs ?? {})) {
