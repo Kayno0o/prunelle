@@ -474,12 +474,26 @@ describe('every first-party plugin in a compiled binary', () => {
       await appNoTls.dispose?.()
     }
 
-    const keyPath = join(root, 'key.pem')
-    const certPath = join(root, 'cert.pem')
-    const gen = Bun.spawnSync(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-keyout', keyPath, '-out', certPath, '-days', '1', '-nodes', '-subj', '/CN=127.0.0.1'])
-    expect(gen.exitCode).toBe(0)
-    const key = readFileSync(keyPath, 'utf8')
-    const cert = readFileSync(certPath, 'utf8')
+    // Self-signed ECDSA P-256 test-only cert for 127.0.0.1 (no external `openssl` binary required in Alpine CI).
+    const key = [
+      '-----BEGIN PRIVATE KEY-----',
+      'MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgga4PGQp41uAyvQqT',
+      'mxLSEJ5reLkjtovT2G1LrylPOCKhRANCAASIOmvBPrFhs81558AZU1YxcT11g0M9',
+      'XjcNDt48AWwM1sCGqPbj31eGPt/W8vQmefhRFIQCYndlK/KoF0PnLBiu',
+      '-----END PRIVATE KEY-----',
+    ].join('\n')
+    const cert = [
+      '-----BEGIN CERTIFICATE-----',
+      'MIIBXjCCAQSgAwIBAgIUN1JHBz9V7COz0JW+jxncJIeVJmIwCgYIKoZIzj0EAwIw',
+      'FDESMBAGA1UEAwwJMTI3LjAuMC4xMCAXDTI2MTIyNzE4MDQxM1oYDzIwNTYxMjE5',
+      'MTgwNDEzWjAUMRIwEAYDVQQDDAkxMjcuMC4wLjEwWTATBgcqhkjOPQIBBggqhkjO',
+      'PQMBBwNCAASIOmvBPrFhs81558AZU1YxcT11g0M9XjcNDt48AWwM1sCGqPbj31eG',
+      'Pt/W8vQmefhRFIQCYndlK/KoF0PnLBiuozIwMDAdBgNVHQ4EFgQUgosaTWHWRsbB',
+      'dR9lE5GGyIebqNwwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNIADBFAiEA',
+      'xpO/nHARmCASwsctE8pmjP2Xt/zYzx3DIlOT+ezMIiMCIGN5XYxGVHpDXQAZsHRv',
+      'UFnrqH3il2KFbJa+CybwKw5k',
+      '-----END CERTIFICATE-----',
+    ].join('\n')
 
     const appTls = await createServer({ root })
     const server = appTls.serve(0, '127.0.0.1', { tls: { key, cert }, http3: true })

@@ -37,23 +37,12 @@ declare const PRUNELLE_STANDALONE: boolean | undefined
 
 const appGlobals = globalThis as {
   __pruAppStorage?: AsyncLocalStorage<AppRuntimeContext>
-  __pruAppFastState?: AppFastState
   __pruImportState?: ImportFallbackState
   __pruServiceReader?: <T>(key: ServiceKey<T>) => T | undefined
 }
 const appStorage: AsyncLocalStorage<AppRuntimeContext> = typeof PRUNELLE_STANDALONE !== 'undefined' && PRUNELLE_STANDALONE
   ? new AsyncLocalStorage<AppRuntimeContext>()
   : (appGlobals.__pruAppStorage ??= new AsyncLocalStorage<AppRuntimeContext>())
-
-interface AppFastState {
-  depth: number
-  activeCtx: AppRuntimeContext | undefined
-  alsDepth: number
-}
-
-const appFastState: AppFastState = typeof PRUNELLE_STANDALONE !== 'undefined' && PRUNELLE_STANDALONE
-  ? { depth: 0, activeCtx: undefined, alsDepth: 0 }
-  : (appGlobals.__pruAppFastState ??= { depth: 0, activeCtx: undefined, alsDepth: 0 })
 
 export function createAppContext(options: CreateAppContextOptions): AppRuntimeContext {
   const services = new Map<string, unknown>()
@@ -88,44 +77,7 @@ export function createAppContext(options: CreateAppContextOptions): AppRuntimeCo
 }
 
 export function runWithAppContext<T>(ctx: AppRuntimeContext, fn: () => T): T {
-  if (appFastState.alsDepth === 0 && (appFastState.depth === 0 || appFastState.activeCtx === ctx)) {
-    appFastState.activeCtx = ctx
-    appFastState.depth++
-    let out: T
-    try {
-      out = fn()
-    }
-    catch (err) {
-      if (--appFastState.depth === 0)
-        appFastState.activeCtx = undefined
-      throw err
-    }
-    if (out instanceof Promise) {
-      return out.finally(() => {
-        if (--appFastState.depth === 0)
-          appFastState.activeCtx = undefined
-      }) as T
-    }
-    if (--appFastState.depth === 0)
-      appFastState.activeCtx = undefined
-    return out
-  }
-  appFastState.alsDepth++
-  let out: T
-  try {
-    out = appStorage.run(ctx, fn)
-  }
-  catch (err) {
-    appFastState.alsDepth--
-    throw err
-  }
-  if (out instanceof Promise) {
-    return out.finally(() => {
-      appFastState.alsDepth--
-    }) as T
-  }
-  appFastState.alsDepth--
-  return out
+  return appStorage.run(ctx, fn)
 }
 
 // Bun does not carry an AsyncLocalStorage store into the top level of a module imported inside `run()` (1.4.5), so the context of a config being imported is also kept here.
@@ -187,12 +139,7 @@ export async function importWithAppContext<T>(ctx: AppRuntimeContext, load: () =
 }
 
 export function getAppContext(): AppRuntimeContext | undefined {
-  if (appFastState.alsDepth > 0) {
-    const stored = appStorage.getStore()
-    if (stored !== undefined)
-      return stored
-  }
-  return importState.current ?? appFastState.activeCtx
+  return appStorage.getStore() ?? importState.current
 }
 
 // Every copy of this module reads the same shared state, so whichever installed first serves them all.
