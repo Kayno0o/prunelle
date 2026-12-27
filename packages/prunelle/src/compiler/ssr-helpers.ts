@@ -378,9 +378,9 @@ export function buildSpreadObjectExpr(entries: readonly SpreadEntry[], tmpVar: s
     const cleanups: string[] = []
     for (const { idx, pair: [canon, alias] } of aliasLast.values()) {
       if (idx > lastSpread)
-        cleanups.push(`delete ${tmpVar}.${alias};`)
+        cleanups.push(`Reflect.deleteProperty(${tmpVar}, ${JSON.stringify(alias)});`)
       else
-        cleanups.push(`if (Object.hasOwn(${tmpVar}, ${JSON.stringify(alias)})) delete ${tmpVar}.${canon};`)
+        cleanups.push(`if (Object.hasOwn(${tmpVar}, ${JSON.stringify(alias)})) Reflect.deleteProperty(${tmpVar}, ${JSON.stringify(canon)});`)
     }
     return `((${tmpVar}) => { ${cleanups.join(' ')} return ${tmpVar}; })({ ${allCodes} })`
   }

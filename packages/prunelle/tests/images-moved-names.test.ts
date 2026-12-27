@@ -9,7 +9,7 @@ const surface = await Bun.file(join(import.meta.dir, '../../../scripts/api-surfa
 const pluginNames = Object.keys(surface['@prunellejs/images/plugin']!)
 const rootNames = Object.keys(surface['@prunellejs/images']!)
 // Exports of `/plugin` that never came from `.` before 0.12, so no old import needs moving.
-const NEW_IN_PLUGIN = ['CONTENT_IMAGE_RESOLVER_SERVICE', 'processImage', 'ProcessImageOptions']
+const NEW_IN_PLUGIN = ['CONTENT_IMAGE_RESOLVER_SERVICE', 'processImage', 'ProcessImageOptions', 'createPlaceholder']
 const movedNames = pluginNames.filter(name => !NEW_IN_PLUGIN.includes(name))
 
 const warned = (names: readonly string[]): string[] => names.filter(name => movedImportWarning('@prunellejs/images', [{ imported: name }]) !== undefined)

@@ -124,10 +124,10 @@ function emitSsrSpreadAttrs(
     pushStmt(`const ${spVar} = ${propsExpr};`)
     parts.pushExpr(`${use('ssrSpread')}(${spVar}, ${JSON.stringify(tag)})`)
     if (showsChildren)
-      return { textareaValue: undefined, nextSelectValue: undefined, spreadChildren: `${spVar}?.children` }
+      return { textareaValue: undefined, nextSelectValue: undefined, spreadChildren: `(${spVar} != null && "children" in ${spVar} ? ${spVar}.children : undefined)` }
     if (tag === 'textarea')
-      return { textareaValue: { expr: `${spVar}?.value`, spreadVar: spVar }, nextSelectValue: undefined }
-    return { textareaValue: undefined, nextSelectValue: { expr: `${spVar}?.value`, multiple: selectIsMultiple || `${spVar}?.multiple` } }
+      return { textareaValue: { expr: `(${spVar} != null && "value" in ${spVar} ? ${spVar}.value : undefined)`, spreadVar: spVar }, nextSelectValue: undefined }
+    return { textareaValue: undefined, nextSelectValue: { expr: `(${spVar} != null && "value" in ${spVar} ? ${spVar}.value : undefined)`, multiple: selectIsMultiple || `(${spVar} != null && "multiple" in ${spVar} ? ${spVar}.multiple : undefined)` } }
   }
   parts.pushExpr(`${use('ssrSpread')}(${propsExpr}, ${JSON.stringify(tag)})`)
   return { textareaValue: undefined, nextSelectValue: undefined }
