@@ -51,6 +51,9 @@ export const onEffectError = (fn: (node: Owned, err: unknown) => boolean): void 
 
 setCleanupRunner(fn => runWithOwner(undefined, fn))
 
+export const reportEffectError = (node: Owned, err: unknown): boolean =>
+  catchEffectError !== undefined && runWithOwner(undefined, () => catchEffectError!(node, err))
+
 function failEffect(node: SubNode, err: unknown, errors: unknown[] | undefined, savedSub: SubNode | undefined, savedOwner: Owner | undefined): unknown[] | undefined {
   if (node.f & F.RUNNING) {
     if (node.c) unlinkRemaining(node)
@@ -58,7 +61,7 @@ function failEffect(node: SubNode, err: unknown, errors: unknown[] | undefined, 
   }
   currentSub = savedSub
   currentOwner = savedOwner
-  if (!((typeof PRUNELLE_CATCH === 'undefined' || PRUNELLE_CATCH) && catchEffectError && runWithOwner(undefined, () => catchEffectError!(node, err))))
+  if (!((typeof PRUNELLE_CATCH === 'undefined' || PRUNELLE_CATCH) && reportEffectError(node, err)))
     (errors ??= []).push(err)
   return errors
 }
@@ -415,7 +418,7 @@ export const computed = <T>(fn: () => T, options?: SignalOptions<T>): ReadonlySi
 function noop(): void {}
 
 function flushAfterBatch(threw: boolean): void {
-  if (--batchDepth !== 0) return
+  if (--batchDepth !== 0 || !q.length) return
   if (!threw) { flush(); return }
   try { flush() }
   catch (flushErr) { console.error(flushErr) }
@@ -530,7 +533,7 @@ export function onMount(fn: () => void | (() => void)): void {
         runWithOwner(owner, run)
       }
       catch (err) {
-        if (!(catchEffectError && runWithOwner(undefined, () => catchEffectError!({ f: 0, o: owner, po: undefined, no: undefined }, err))))
+        if (!reportEffectError({ f: 0, o: owner, po: undefined, no: undefined }, err))
           throw err
       }
     }

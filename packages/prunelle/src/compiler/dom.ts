@@ -1,15 +1,7 @@
 // Prunelle Client DOM compiler: compiles TSX to hoisted template() clones, child-path walks,
 // delegated events, compiler-safe destructured props, reactive spreads, and shared balanced hydration markers.
 
-import type {
-  ArrowFunctionExpression,
-  BlockStatement,
-  Function as OxcFunction,
-  JSXChild,
-  JSXElement,
-  JSXFragment,
-  Node,
-} from 'oxc-parser'
+import type { ArrowFunctionExpression, BlockStatement, Function as OxcFunction, JSXChild, JSXElement, JSXFragment, Node } from 'oxc-parser'
 import type { ModuleAnalysis } from './analyze'
 import type { LoopHoistContext, WalkItem } from './emit'
 import type { LocalTypeMap } from './expr-context'
@@ -23,25 +15,7 @@ import { addSlot, asGetter, asThunk, emitWalkStatements, MATHML_CHILD_TAGS, modu
 import { SourceEditor } from './patch'
 import { compileParamList, createPropCompiler, hasLazyJsxDecl, isStaticPropExpr, withoutBindings } from './props'
 import { extractBlockKeyExpr, extractKeyExpr, literalArrayConsts, rewriteFreeIdentifiers } from './scope'
-import {
-  cleanJsxText,
-  compilesToBranch,
-  containsJsx,
-  decodeHtmlEntities,
-  escapeStaticText,
-  filterMeaningfulChildren,
-  isComponentTag,
-  isJsxNode,
-  jsxTagName,
-  matchJsxMapCall,
-  planChildSlots,
-  RAW_TEXT_ELEMENTS,
-  resolvePrunelleTag,
-  unwrapParens,
-
-  unwrapTsExpr,
-  VOID_ELEMENTS,
-} from './shared'
+import { cleanJsxText, compilesToBranch, containsJsx, decodeHtmlEntities, escapeStaticText, filterMeaningfulChildren, isComponentTag, isJsxNode, jsxTagName, matchJsxMapCall, planChildSlots, RAW_TEXT_ELEMENTS, resolvePrunelleTag, unwrapParens, unwrapTsExpr, VOID_ELEMENTS } from './shared'
 
 export interface CompileDomOptions {
   analysis?: ModuleAnalysis | undefined
@@ -69,6 +43,7 @@ interface DomCompilerCtx {
   svgDepth: number
   mathDepth: number
   clientOnlyDepth: number
+  currentRowSig: string | undefined
   loopHoist: LoopHoistContext | undefined
   alias: (name: string) => string
   use: (name: string) => string
@@ -93,8 +68,16 @@ function requestTreeChild(ctx: DomCompilerCtx, tree: ElementTreeState, parentVar
   return requestWalkChild(tree, parentVar, index, ctx.freshVar)
 }
 
+function withRowSig<T>(ctx: DomCompilerCtx, sig: string | undefined, fn: () => T): T {
+  const prev = ctx.currentRowSig
+  ctx.currentRowSig = sig
+  try { return fn() }
+  finally { ctx.currentRowSig = prev }
+}
+
 function compileComponentCall(ctx: DomCompilerCtx, node: JSXElement, scopeRewrites: ReadonlyMap<string, string>): string {
-  const tag = jsxTagName(node.openingElement.name)
+  return withRowSig(ctx, undefined, () => {
+    const tag = jsxTagName(node.openingElement.name)
   // `Catch` itself stays server-side, so the `prunelle` an island imports does not pull the DOM runtime into every client build.
   const callee = resolvePrunelleTag(tag, ctx.analysis.imports) === 'Catch' ? ctx.use('catchBoundary') : resolveComponentCallee(tag, scopeRewrites)
   const attrs = node.openingElement.attributes
@@ -153,6 +136,7 @@ function compileComponentCall(ctx: DomCompilerCtx, node: JSXElement, scopeRewrit
   flushObj()
   const props = !hasSpread || segments.length === 1 ? segments[0] ?? '{}' : `${ctx.use('mergeProps')}(${segments.join(', ')})`
   return hoisted ? `(() => { ${hoisted} return ${callee}(${props}); })()` : `${callee}(${props})`
+  })
 }
 
 // A conditional that only renders text re-renders cheaply, without branch().
@@ -188,7 +172,7 @@ function compileLoopCall(
     ctx.loopHoist = undefined
     let rowBody: string
     try {
-      rowBody = match.isJsxBody ? compileRootJsx(ctx, match.body as JSXElement | JSXFragment, shadowed) : ctx.compileExpression(match.body, shadowed)
+      rowBody = withRowSig(ctx, undefined, () => match.isJsxBody ? compileRootJsx(ctx, match.body as JSXElement | JSXFragment, shadowed) : ctx.compileExpression(match.body, shadowed))
     }
     finally {
       ctx.loopHoist = prevHoist
@@ -217,7 +201,7 @@ function compileLoopCall(
     ctx.clientOnlyDepth++
   let rawRowBody: string
   try {
-    rawRowBody = match.isJsxBody ? compileRootJsx(ctx, match.body as JSXElement | JSXFragment, rowRewrites) : ctx.compileExpression(match.body, rowRewrites)
+    rawRowBody = withRowSig(ctx, match.isJsxBody ? rowSig : undefined, () => match.isJsxBody ? compileRootJsx(ctx, match.body as JSXElement | JSXFragment, rowRewrites) : ctx.compileExpression(match.body, rowRewrites))
   }
   finally {
     if (isClientOnly)
@@ -244,9 +228,9 @@ function compileFragLoop(ctx: DomCompilerCtx, match: MapCallMatch, scopeRewrites
 }
 
 function compileShowBranch(ctx: DomCompilerCtx, node: Node, mapMatch: MapCallMatch | undefined, scopeRewrites: ReadonlyMap<string, string>): string {
-  if (mapMatch !== undefined)
-    return compileFragLoop(ctx, mapMatch, scopeRewrites)
-  return isJsxNode(node) ? compileRootJsx(ctx, node, scopeRewrites) : ctx.compileExpression(node, scopeRewrites)
+  return withRowSig(ctx, undefined, () => mapMatch !== undefined
+    ? compileFragLoop(ctx, mapMatch, scopeRewrites)
+    : isJsxNode(node) ? compileRootJsx(ctx, node, scopeRewrites) : ctx.compileExpression(node, scopeRewrites))
 }
 
 function emitTextSlotOp(
@@ -468,7 +452,7 @@ function compileElementTree(ctx: DomCompilerCtx, rootEl: JSXElement, scopeRewrit
     ctx.mathDepth = prevMathDepth
   }
   resolveElementAliases(tree)
-  coalesceLeafEffects(tree.ops, tree.depKeys, ctx.alias)
+  coalesceLeafEffects(tree.ops, tree.depKeys, ctx.alias, ctx.currentRowSig, ctx.freshVar)
 
   const tmplName = ctx.freshVar('_t')
   const ns: 1 | 2 | undefined = (ctx.mathDepth > 0 ? rootTag !== 'math' : MATHML_CHILD_TAGS.has(rootTag))
@@ -485,25 +469,27 @@ function compileElementTree(ctx: DomCompilerCtx, rootEl: JSXElement, scopeRewrit
 
 // The value function of a dynamic child: `&&` and `?:` go through `branch()`, `||` and `??` through `fallback()`, and `.map()` branches through keyed `fragRange(__loop)` (#564, #568, #577).
 function compileChildValue(ctx: DomCompilerCtx, expr: Node, scopeRewrites: ReadonlyMap<string, string>, wrapJsx = false): string {
-  const node = unwrapParens(expr)
-  const conditional = isConditionalExpr(ctx, node)
-  if (conditional && node.type === 'LogicalExpression') {
-    const left = `() => (${ctx.compileExpression(node.left, scopeRewrites)})`
-    const right = compileChildValue(ctx, node.right, scopeRewrites, wrapJsx)
-    return node.operator === '&&'
-      ? `${ctx.use('branch')}(${left}, ${right})`
-      : `${ctx.use('fallback')}(${left}, ${right}, ${node.operator === '??'})`
-  }
-  if (conditional && node.type === 'ConditionalExpression')
-    return `${ctx.use('branch')}(() => (${ctx.compileExpression(node.test, scopeRewrites)}), ${compileChildValue(ctx, node.consequent, scopeRewrites, wrapJsx)}, ${compileChildValue(ctx, node.alternate, scopeRewrites, wrapJsx)})`
-  const mapMatch = matchJsxMapCall(node, ctx.jsxNodes)
-  if (mapMatch !== undefined) {
-    const loopExpr = compileFragLoop(ctx, mapMatch, scopeRewrites)
-    return wrapJsx ? `() => (globalThis.__pruP ? {} : ${loopExpr})` : asThunk(loopExpr)
-  }
-  if (wrapJsx && isJsxNode(node))
-    return `() => (globalThis.__pruP ? {} : ${compileRootJsx(ctx, node, scopeRewrites)})`
-  return `() => (${ctx.compileExpression(node, scopeRewrites)})`
+  return withRowSig(ctx, undefined, () => {
+    const node = unwrapParens(expr)
+    const conditional = isConditionalExpr(ctx, node)
+    if (conditional && node.type === 'LogicalExpression') {
+      const left = `() => (${ctx.compileExpression(node.left, scopeRewrites)})`
+      const right = compileChildValue(ctx, node.right, scopeRewrites, wrapJsx)
+      return node.operator === '&&'
+        ? `${ctx.use('branch')}(${left}, ${right})`
+        : `${ctx.use('fallback')}(${left}, ${right}, ${node.operator === '??'})`
+    }
+    if (conditional && node.type === 'ConditionalExpression')
+      return `${ctx.use('branch')}(() => (${ctx.compileExpression(node.test, scopeRewrites)}), ${compileChildValue(ctx, node.consequent, scopeRewrites, wrapJsx)}, ${compileChildValue(ctx, node.alternate, scopeRewrites, wrapJsx)})`
+    const mapMatch = matchJsxMapCall(node, ctx.jsxNodes)
+    if (mapMatch !== undefined) {
+      const loopExpr = compileFragLoop(ctx, mapMatch, scopeRewrites)
+      return wrapJsx ? `() => (globalThis.__pruP ? {} : ${loopExpr})` : asThunk(loopExpr)
+    }
+    if (wrapJsx && isJsxNode(node))
+      return `() => (globalThis.__pruP ? {} : ${compileRootJsx(ctx, node, scopeRewrites)})`
+    return `() => (${ctx.compileExpression(node, scopeRewrites)})`
+  })
 }
 
 function compileFragmentChildren(ctx: DomCompilerCtx, children: readonly JSXChild[], scopeRewrites: ReadonlyMap<string, string>): string {
@@ -636,7 +622,7 @@ export function compileDom(filename: string, code: string, options: CompileDomOp
     const prevHoist = ctx.loopHoist
     ctx.loopHoist = undefined
     try {
-      return buildCompiledFunction(fn, outerRewrites)
+      return withRowSig(ctx, undefined, () => buildCompiledFunction(fn, outerRewrites))
     }
     finally {
       ctx.loopHoist = prevHoist
@@ -644,12 +630,12 @@ export function compileDom(filename: string, code: string, options: CompileDomOp
   }
 
   function compileExpression(node: Node, scopeRewrites: ReadonlyMap<string, string>): string {
-    return rewriteFreeIdentifiers(code, node, scopeRewrites, jsxNodes, (n, r) => compileRootJsx(ctx, n, r), compileNestedComponent)
+    return withRowSig(ctx, undefined, () => rewriteFreeIdentifiers(code, node, scopeRewrites, jsxNodes, (n, r) => compileRootJsx(ctx, n, r), compileNestedComponent))
   }
 
   const ctx: DomCompilerCtx = {
     code, analysis, jsxNodes, exprContext, staticArrays, staticStyleNames, devSrc, templates, delegatedEvents,
-    svgDepth: 0, mathDepth: 0, clientOnlyDepth: 0, loopHoist: undefined, alias, use, freshVar, nextVarId: () => varCounter++, compileExpression, compileLoopRow, withPrelude,
+    svgDepth: 0, mathDepth: 0, clientOnlyDepth: 0, currentRowSig: undefined, loopHoist: undefined, alias, use, freshVar, nextVarId: () => varCounter++, compileExpression, compileLoopRow, withPrelude,
   }
 
   walk(program, (node) => {

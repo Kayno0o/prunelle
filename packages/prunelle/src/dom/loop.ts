@@ -3,13 +3,18 @@
 
 import type { Owned, Owner, Signal } from '../reactivity/index'
 import type { LoopHydrateState } from './loop-hydrate'
-import { beginBatch, disposeRowOwner, domEffect, endBatch, getOwner, onCleanup, pauseTracking, resumeTracking, setOwner, SignalNode, throwErrors } from '../reactivity/index'
+import { beginBatch, disposeRowOwner, domEffect, endBatch, getOwner, onCleanup, pauseTracking, reportEffectError, resumeTracking, setOwner, SignalNode, throwErrors } from '../reactivity/index'
 import { withoutHydrating } from './claim'
+import { isHydrating } from './index'
 import { createRowsHydrated, resolveLoopRange } from './loop-hydrate'
 
 declare const PRUNELLE_LOOP_MULTI: boolean | undefined
 declare const PRUNELLE_LOOP_INDEX: boolean | undefined
 declare const PRUNELLE_LOOP_HYDRATE: boolean | undefined
+declare const PRUNELLE_STORE: boolean | undefined
+declare const PRUNELLE_CATCH: boolean | undefined
+
+const STORE_RAW = /* @__PURE__ */ Symbol.for('pru.sr')
 
 // Merged Row + Owner + item SignalNode: one monomorphic allocation per row instead of three.
 // All Owner fields are initialized upfront so adopt() never triggers a hidden-class transition across thousands of rows.
@@ -21,6 +26,7 @@ class Row<T> extends SignalNode<T> implements Owner {
   o: Owner | undefined
   fs: Owned | undefined = undefined
   declare cl: (() => void)[] | undefined
+  _u: ((item: T) => void) | undefined = undefined
 
   constructor(initial: T, key: unknown, parentOwner: Owner | undefined) {
     super(initial)
@@ -28,6 +34,18 @@ class Row<T> extends SignalNode<T> implements Owner {
     this.o = parentOwner
     if (parentOwner !== undefined && (parentOwner.f & 8))
       this.f |= 8
+  }
+
+  // Binds a pure row-only leaf DOM updater directly onto the Row without allocating an EffectNode or Link.
+  _b(fn: (item: T) => void): void {
+    const v = this._v
+    if ((typeof PRUNELLE_STORE === 'undefined' || PRUNELLE_STORE) && v && typeof v === 'object' && (v as Record<symbol, unknown>)[STORE_RAW] !== undefined) {
+      domEffect(() => fn(this.value))
+      return
+    }
+    fn(v)
+    const prev = this._u
+    this._u = prev ? (n: T) => { prev(n); fn(n) } : fn
   }
 }
 
@@ -43,7 +61,7 @@ function nextAnchor<T>(rows: Row<T>[], from: number, fallback?: Node | null): No
   return (typeof PRUNELLE_LOOP_HYDRATE === 'undefined' || PRUNELLE_LOOP_HYDRATE) ? (fallback ?? null) : null
 }
 
-function walkRowRange(list: Node[], fn: (n: Node, parent: Node) => void, fallback: (n: Node) => void, skipFrag: boolean): void {
+function walkRowRange(list: Node[], fn: (n: Node, parent: Node) => void, skipFrag: boolean, fallback?: (n: Node) => void): void {
   const first = list[0]!
   const last = list[list.length - 1]!
   const fp = first.parentNode
@@ -56,7 +74,7 @@ function walkRowRange(list: Node[], fn: (n: Node, parent: Node) => void, fallbac
     return
   }
   for (let i = 0; i < list.length; i++)
-    fallback(list[i]!)
+    (fallback ?? fn)(list[i]!, fp!)
 }
 
 function insertRow<T>(parent: Node, row: Row<T>, anchor: Node | null): void {
@@ -64,7 +82,7 @@ function insertRow<T>(parent: Node, row: Row<T>, anchor: Node | null): void {
     if (row.node) parent.insertBefore(row.node, anchor)
   }
   else {
-    walkRowRange(row.nodes, n => parent.insertBefore(n, anchor), n => parent.insertBefore(n, anchor), true)
+    walkRowRange(row.nodes, n => parent.insertBefore(n, anchor), true)
   }
 }
 
@@ -73,7 +91,7 @@ function removeRow<T>(row: Row<T>): void {
     // Through removeChild, not remove(): animate() patches removeChild to hold a leaving row until its animation ends.
     row.node?.parentNode?.removeChild(row.node)
   else
-    walkRowRange(row.nodes, (n, fp) => fp.removeChild(n), n => n.parentNode?.removeChild(n), false)
+    walkRowRange(row.nodes, (n, fp) => fp.removeChild(n), false, n => n.parentNode?.removeChild(n))
 }
 
 // A new rows array holding the kept prefix and suffix of the old one, with room for the middle.
@@ -98,6 +116,11 @@ function dropRow<T>(row: Row<T>): void {
   catch (err) {
     (dropErrors ??= []).push(err)
   }
+}
+
+function dropRows<T>(rows: Row<T>[]): void {
+  for (let i = 0; i < rows.length; i++)
+    dropRow(rows[i]!)
 }
 
 function warnDuplicateKey(key: unknown): void {
@@ -154,36 +177,46 @@ function matchMiddle<T>(
   return reused
 }
 
-function createRowsClient<T>(
+function appendRange<T>(
   parent: Node,
+  anchor: Node | null,
+  out: Row<T>[],
   items: readonly T[],
+  start: number,
+  end: number,
   keyFn: (item: T, index: number) => unknown,
   makeRow: (item: T, index: number, key: unknown) => Row<T>,
-  hyd?: LoopHydrateState,
-): Row<T>[] {
-  const created = new Array<Row<T>>(items.length)
-  if (items.length > 0) {
-    const frag = document.createDocumentFragment()
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i]!
-      const row = makeRow(item, i, keyFn(item, i))
-      created[i] = row
-      if (typeof PRUNELLE_LOOP_MULTI === 'undefined' || PRUNELLE_LOOP_MULTI)
-        insertRow(frag, row, null)
-      else if (row.node)
-        frag.appendChild(row.node)
-    }
-    if (typeof PRUNELLE_LOOP_HYDRATE === 'undefined' || PRUNELLE_LOOP_HYDRATE)
-      parent.insertBefore(frag, hyd ? hyd.m : null)
-    else
-      parent.appendChild(frag)
+  keys?: readonly unknown[],
+): void {
+  const frag = document.createDocumentFragment()
+  for (let i = start; i < end; i++) {
+    const item = items[i]!
+    const row = makeRow(item, i, keys ? keys[i] : keyFn(item, i))
+    out[i] = row
+    if (typeof PRUNELLE_LOOP_MULTI === 'undefined' || PRUNELLE_LOOP_MULTI)
+      insertRow(frag, row, null)
+    else if (row.node)
+      frag.appendChild(row.node)
   }
-  return created
+  if (anchor !== null)
+    parent.insertBefore(frag, anchor)
+  else
+    parent.appendChild(frag)
 }
 
 function updateRow<T>(row: Row<T>, item: T, idx?: number): void {
-  if (!Object.is(row._v, item))
+  if (!Object.is(row._v, item)) {
     row.value = item
+    if (row._u) {
+      try {
+        row._u(item)
+      }
+      catch (err) {
+        if (!((typeof PRUNELLE_CATCH === 'undefined' || PRUNELLE_CATCH) && reportEffectError(row, err)))
+          (dropErrors ??= []).push(err)
+      }
+    }
+  }
   if ((typeof PRUNELLE_LOOP_INDEX === 'undefined' || PRUNELLE_LOOP_INDEX) && row.index && row.index._v !== idx)
     row.index.value = idx!
 }
@@ -203,13 +236,11 @@ function materializeRow<T>(raw: ReturnType<RenderRow<T>>, row: Row<T>): Row<T> {
   if (typeof PRUNELLE_LOOP_MULTI === 'undefined' || PRUNELLE_LOOP_MULTI) {
     if (raw instanceof Node) {
       if (raw.nodeType === 11) {
-        const len = raw.childNodes.length
-        if (len === 1) {
-          row.node = raw.firstChild
-        }
-        else if (len > 1) {
-          row.nodes = Array.from(raw.childNodes)
-          row.node = row.nodes[0]!
+        const list = raw.childNodes
+        if (list.length) {
+          row.node = list[0]!
+          if (list.length > 1)
+            row.nodes = Array.from(list)
         }
       }
       else {
@@ -254,19 +285,9 @@ function reconcileMiddle<T>(
 
   // Full replacement fast path (replace 1,000 rows)
   if (!reused && !start && oldEnd === prevLen && (!(typeof PRUNELLE_LOOP_HYDRATE === 'undefined' || PRUNELLE_LOOP_HYDRATE) || !hyd || (!hyd.m && !hyd.k))) {
-    for (let i = 0; i < prevLen; i++)
-      dropRow(rows[i]!)
+    dropRows(rows)
     ;(parent as Element).textContent = ''
-    const frag = document.createDocumentFragment()
-    for (let i = 0; i < nextLen; i++) {
-      const row = makeRow(next[i]!, i, newKeys[i])
-      result[i] = row
-      if (typeof PRUNELLE_LOOP_MULTI === 'undefined' || PRUNELLE_LOOP_MULTI)
-        insertRow(frag, row, null)
-      else if (row.node)
-        frag.appendChild(row.node)
-    }
-    parent.appendChild(frag)
+    appendRange(parent, null, result, next, 0, nextLen, keyFn, makeRow, newKeys)
     if (process.env.NODE_ENV !== 'production')
       checkDuplicateKeys(result)
     return result
@@ -292,10 +313,7 @@ function reconcileMiddle<T>(
     let row: Row<T>
     if (oldIdx !== -1) {
       row = rows[oldIdx]!
-      if (typeof PRUNELLE_LOOP_INDEX === 'undefined' || PRUNELLE_LOOP_INDEX)
-        updateRow(row, next[idx]!, idx)
-      else
-        updateRow(row, next[idx]!)
+      updateRow(row, next[idx]!, idx)
       if (lisPos >= 0 && lis[lisPos] === i)
         lisPos--
       else
@@ -327,8 +345,7 @@ function reconcileRows<T>(
 
   // Fast path 1: Clear all rows
   if (nextLen === 0 && prevLen > 0) {
-    for (let i = 0; i < prevLen; i++)
-      dropRow(rows[i]!)
+    dropRows(rows)
     if (!(typeof PRUNELLE_LOOP_HYDRATE === 'undefined' || PRUNELLE_LOOP_HYDRATE) || !hyd || (!hyd.m && !hyd.k))
       (parent as Element).textContent = ''
     else
@@ -338,9 +355,15 @@ function reconcileRows<T>(
 
   // Fast path 2: Initial creation from empty
   if (prevLen === 0) {
-    const created = (typeof PRUNELLE_LOOP_HYDRATE === 'undefined' || PRUNELLE_LOOP_HYDRATE) && hyd
-      ? createRowsHydrated(parent, next, keyFn, makeRow, createRowsClient, insertRow, hyd)
-      : createRowsClient(parent, next, keyFn, makeRow)
+    let created: Row<T>[]
+    if ((typeof PRUNELLE_LOOP_HYDRATE === 'undefined' || PRUNELLE_LOOP_HYDRATE) && hyd && isHydrating()) {
+      created = createRowsHydrated(parent, next, keyFn, makeRow, insertRow, hyd)
+    }
+    else {
+      created = new Array<Row<T>>(nextLen)
+      if (nextLen > 0)
+        appendRange(parent, (typeof PRUNELLE_LOOP_HYDRATE === 'undefined' || PRUNELLE_LOOP_HYDRATE) && hyd ? hyd.m : null, created, next, 0, nextLen, keyFn, makeRow)
+    }
     if (process.env.NODE_ENV !== 'production')
       checkDuplicateKeys(created)
     return created
@@ -405,25 +428,13 @@ function reconcileRows<T>(
   // Fast path 5: Pure insertion (e.g. append 1,000 rows)
   if (start === oldEnd) {
     const result = keepEnds(rows, start, oldEnd, newEnd, nextLen)
-    const frag = document.createDocumentFragment()
-    for (let idx = start; idx < newEnd; idx++) {
-      const item = next[idx]!
-      const row = makeRow(item, idx, keyFn(item, idx))
-      result[idx] = row
-      if (typeof PRUNELLE_LOOP_MULTI === 'undefined' || PRUNELLE_LOOP_MULTI)
-        insertRow(frag, row, null)
-      else if (row.node)
-        frag.appendChild(row.node)
-    }
-    parent.insertBefore(frag, after)
+    appendRange(parent, after, result, next, start, newEnd, keyFn, makeRow)
     if (process.env.NODE_ENV !== 'production')
       checkDuplicateKeys(result)
     return result
   }
 
-  return (typeof PRUNELLE_LOOP_HYDRATE === 'undefined' || PRUNELLE_LOOP_HYDRATE)
-    ? reconcileMiddle(parent, after, rows, next, start, oldEnd, newEnd, keyFn, makeRow, hyd)
-    : reconcileMiddle(parent, after, rows, next, start, oldEnd, newEnd, keyFn, makeRow)
+  return reconcileMiddle(parent, after, rows, next, start, oldEnd, newEnd, keyFn, makeRow, (typeof PRUNELLE_LOOP_HYDRATE === 'undefined' || PRUNELLE_LOOP_HYDRATE) ? hyd : undefined)
 }
 
 function runLoop<T>(
@@ -497,9 +508,7 @@ function runLoop<T>(
     beginBatch()
     let threw = true
     try {
-      rows = (typeof PRUNELLE_LOOP_HYDRATE === 'undefined' || PRUNELLE_LOOP_HYDRATE)
-        ? reconcileRows(parent, rows, next, nextLen, keyFn, makeRow, hyd)
-        : reconcileRows(parent, rows, next, nextLen, keyFn, makeRow)
+      rows = reconcileRows(parent, rows, next, nextLen, keyFn, makeRow, hyd)
       ;(parent as unknown as Record<symbol, (() => void) | undefined>)[SELECT_SYNC]?.()
       threw = false
     }

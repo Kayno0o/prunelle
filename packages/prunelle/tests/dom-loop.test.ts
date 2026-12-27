@@ -13,7 +13,8 @@ import * as domExtras from '../src/dom/extras'
 import * as domIndex from '../src/dom/index'
 import { defineIslandElement } from '../src/dom/island'
 import * as domLoop from '../src/dom/loop'
-import { getOwner, root, signal } from '../src/reactivity/index'
+import { getOwner, onEffectError, root, signal } from '../src/reactivity/index'
+import { store } from '../src/reactivity/store'
 import { PRUNELLE_STREAM_SCRIPT } from '../src/ssr/context'
 import { writeIslandChunk } from './built-island'
 
@@ -774,5 +775,70 @@ describe('Phase 2: loop, select, setStyle, MathML/SVG, spread, Suspense reseed, 
     expect([...div.querySelectorAll('b')].map(n => n.textContent)).toEqual(['y', 'z'])
     expect(div.querySelectorAll('b')[0]).toBe(origBs[1])
     dispose()
+  })
+
+  test('Row._b() chains plain row updaters, routes throwing updates to onEffectError, and falls back to domEffect on reactive store proxies', () => {
+    const ul = document.createElement('ul')
+    const items = signal([{ id: 1, a: 'alpha', b: 'one' }])
+    const caught: { node: unknown, err: unknown }[] = []
+    let failOn = ''
+    let firstRow: unknown
+
+    const dispose = root((stop) => {
+      domLoop.loopClient(ul, () => items.value, r => r.id, (row) => {
+        firstRow = row
+        const li = document.createElement('li')
+        const s1 = document.createTextNode('')
+        const s2 = document.createTextNode('')
+        li.append(s1, document.createTextNode(':'), s2)
+        const r = row as typeof row & { _b: (fn: (v: { id: number, a: string, b: string }) => void) => void }
+        r._b((v) => {
+          if (v.a === failOn) throw new Error('boom')
+          domIndex.setText(s1, v.a)
+        })
+        r._b(v => domIndex.setText(s2, v.b))
+        return li
+      })
+      return stop
+    })
+
+    expect(ul.textContent).toBe('alpha:one')
+    items.value = [{ id: 1, a: 'beta', b: 'two' }]
+    expect(ul.textContent).toBe('beta:two')
+
+    failOn = 'bad'
+    onEffectError((node, err) => { caught.push({ node, err }); return true })
+    try {
+      items.value = [{ id: 1, a: 'bad', b: 'three' }]
+      expect(caught).toHaveLength(1)
+      expect(caught[0]!.node).toBe(firstRow)
+      expect((caught[0]!.err as Error).message).toBe('boom')
+    }
+    finally {
+      onEffectError(() => false)
+    }
+
+    expect(() => {
+      items.value = [{ id: 1, a: 'bad', b: 'four' }]
+    }).toThrow('boom')
+    dispose()
+
+    // Reactive store proxy rows must fall back to domEffect so in-place property mutations still update the DOM.
+    const storeUl = document.createElement('ul')
+    const state = store({ list: [{ id: 1, label: 'init' }] })
+    const disposeStore = root((stop) => {
+      domLoop.loopClient(storeUl, () => state.list, r => r.id, (row) => {
+        const li = document.createElement('li')
+        const txt = document.createTextNode('')
+        li.appendChild(txt)
+        ;(row as typeof row & { _b: (fn: (v: { id: number, label: string }) => void) => void })._b(v => domIndex.setText(txt, v.label))
+        return li
+      })
+      return stop
+    })
+    expect(storeUl.textContent).toBe('init')
+    state.list[0]!.label = 'mutated'
+    expect(storeUl.textContent).toBe('mutated')
+    disposeStore()
   })
 })

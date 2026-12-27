@@ -311,6 +311,7 @@ export async function buildClient(env: BundleEnv, standaloneCss: string[], preco
       PRUNELLE_SELECTOR_FN: String(runtimeFeatures.hasSelectorFn),
       PRUNELLE_KEY_SHORTCUTS: String(runtimeFeatures.hasKeyShortcuts),
       PRUNELLE_COMPUTED: String(runtimeFeatures.hasComputed),
+      PRUNELLE_STORE: String(runtimeFeatures.hasStore),
       PRUNELLE_CATCH: String(runtimeFeatures.hasCatch),
       PRUNELLE_RECORD_WRITES: String(runtimeFeatures.hasRecordWrites),
       PRUNELLE_LOOP_MULTI: String(runtimeFeatures.hasLoopMulti),

@@ -499,7 +499,7 @@ describe('Track C.3: safe same-dependency DOM effect coalescing', () => {
     const rowCode = compileDom('Row.tsx', rowSrc).code
     expect(countMatches(rowCode, /__effect\(/g)).toBe(4)
 
-    // Loop row: all `_r0.value` leaf ops coalesce to 1 effect while mixed-dep `selected.value` stays separate.
+    // Loop row: all `_r0.value` leaf ops coalesce into 1 direct `__rowBind` while mixed-dep `selected.value` stays in its own `__effect`.
     const loopSrc = `
       import { signal } from 'prunelle'
       interface Item { id: number; name: string; price: number; active: boolean }
@@ -518,7 +518,30 @@ describe('Track C.3: safe same-dependency DOM effect coalescing', () => {
       }
     `
     const loopCode = compileDom('List.tsx', loopSrc).code
-    expect(countMatches(loopCode, /__effect\(/g)).toBe(2)
+    expect(countMatches(loopCode, /__effect\(/g)).toBe(1)
+    expect(countMatches(loopCode, /\._b\(/g)).toBe(1)
+
+    // Nested signal reads (`item.label.value`) and conditional branch children inside a loop stay in `__effect`, never `._b`.
+    const nestedSigLoopSrc = `
+      import type { Signal } from 'prunelle'
+      import { signal } from 'prunelle'
+      interface Row { id: number; label: Signal<string>; note: string }
+      export function Nested({ rows }: { rows: Row[] }) {
+        const show = signal(true)
+        return (
+          <ul>
+            {rows.map(row => (
+              <li key={row.id} data-v={row.label.value}>
+                {show.value && <em>{row.note}</em>}
+              </li>
+            ))}
+          </ul>
+        )
+      }
+    `
+    const nestedSigCode = compileDom('Nested.tsx', nestedSigLoopSrc).code
+    expect(countMatches(nestedSigCode, /\._b\(/g)).toBe(0)
+    expect(countMatches(nestedSigCode, /__effect\(/g)).toBe(2)
 
     // Never merges different signals, arbitrary calls, or ops across a ref barrier.
     const diffSrc = `

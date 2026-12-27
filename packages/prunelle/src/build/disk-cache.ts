@@ -1,7 +1,7 @@
 // Persistent on-disk BuildCache (`.prunelle-cache/build-cache-v1.bin`) keyed by file stamp and content hash across CLI runs.
 
 import type { BuildCache, FileStamp, SlimAnalysis } from './graph'
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { deserialize, serialize } from 'bun:jsc'
 import { createBuildCache } from './graph'
@@ -34,13 +34,21 @@ function compilerFingerprint(): string {
   catch {
     parts.push('pkg:unknown')
   }
-  const keyFiles = [
-    join(PRUNELLE_SRC_ROOT, 'compiler/analyze.ts'),
-    join(PRUNELLE_SRC_ROOT, 'compiler/dom.ts'),
-    join(PRUNELLE_SRC_ROOT, 'compiler/ssr.ts'),
+  const compilerDir = join(PRUNELLE_SRC_ROOT, 'compiler')
+  const keyFiles: string[] = [
     join(PRUNELLE_SRC_ROOT, 'build/client-plugin.ts'),
     join(PRUNELLE_SRC_ROOT, 'build/server-plugin.ts'),
+    join(PRUNELLE_SRC_ROOT, 'build/client-prune.ts'),
   ]
+  try {
+    for (const entry of readdirSync(compilerDir).sort()) {
+      if (entry.endsWith('.ts'))
+        keyFiles.push(join(compilerDir, entry))
+    }
+  }
+  catch {
+    keyFiles.push(join(compilerDir, 'analyze.ts'), join(compilerDir, 'dom.ts'), join(compilerDir, 'ssr.ts'))
+  }
   for (const file of keyFiles) {
     try {
       const st = statSync(file)

@@ -1,7 +1,7 @@
 // Hydration claiming and mismatch recovery for SSR-rendered `loop()` lists, split from `dom/loop.ts` so `loopClient()` stays lean.
 
 import { claimLoop, skipRange } from './claim'
-import { hydrateCursor, isHydrating, isRangeEnd, setMismatchHook } from './index'
+import { hydrateCursor, isRangeEnd, setMismatchHook } from './index'
 
 declare const PRUNELLE_LOOP_MULTI: boolean | undefined
 
@@ -43,12 +43,10 @@ function adoptRowNodes<R extends HydratableRow>(
         if (!leftover.has(n))
           claimed.push(n)
       }
-      if (claimed.length === 1) {
+      if (claimed.length) {
         row.node = claimed[0]!
-      }
-      else if (claimed.length > 1) {
-        row.node = claimed[0]!
-        row.nodes = claimed
+        if (claimed.length > 1)
+          row.nodes = claimed
       }
       return false
     }
@@ -87,28 +85,19 @@ export function resolveLoopRange(hyd: LoopHydrateState): void {
   }
 }
 
-// The first rows: claimed from the server's while hydrating, else rendered into a fragment inserted at once.
+// The first rows while hydrating: claimed from the server's markup, dropping any unmatched leftovers.
 export function createRowsHydrated<T, R extends HydratableRow>(
   parent: Node,
   items: readonly T[],
   keyFn: (item: T, index: number) => unknown,
   makeRow: (item: T, index: number, key: unknown) => R,
-  createClient: (parent: Node, items: readonly T[], keyFn: (item: T, index: number) => unknown, makeRow: (item: T, index: number, key: unknown) => R, hyd?: LoopHydrateState) => R[],
   insertRow: (parent: Node, row: R, anchor: Node | null) => void,
   hyd: LoopHydrateState,
 ): R[] {
-  if (!isHydrating())
-    return createClient(parent, items, keyFn, makeRow, hyd)
   const { m: marker, k: skip, s: startMarker } = hyd
   const created = new Array<R>(items.length)
-  if (!items.length) {
-    if (startMarker) {
-      if (startMarker.nextSibling === marker) return created
-    }
-    else if (!skip && !marker && !parent.firstChild) {
-      return created
-    }
-  }
+  if (!items.length && (startMarker ? startMarker.nextSibling === marker : !skip && !marker && !parent.firstChild))
+    return created
   let end: Node | null = null
   const leftover = new Set<Node>()
   let added = 0

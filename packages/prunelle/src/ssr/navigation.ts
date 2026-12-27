@@ -72,9 +72,9 @@ export function createNavigation(config: NavigationConfig | undefined, assetPref
     const where = rulesWhere(assetPrefix)
     const rules: Record<string, unknown[]> = {}
     if (prefetch !== false)
-      rules.prefetch = [{ source: 'document', where, eagerness: prefetch }]
+      rules.prefetch = [{ where, eagerness: prefetch }]
     if (prerender !== undefined)
-      rules.prerender = [{ source: 'document', where, eagerness: prerender }]
+      rules.prerender = [{ where, eagerness: prerender }]
     const json = escJson(JSON.stringify(rules))
     html += `<script type="speculationrules">${json}</script>`
     scriptHashes.push(cspSha256(json))

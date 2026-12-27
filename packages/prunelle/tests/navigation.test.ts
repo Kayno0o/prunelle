@@ -39,6 +39,7 @@ describe('plain page changes: view transitions and speculation rules, with 0 B o
     expect(html).toContain('<style>@media (prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style>')
     const rules = JSON.parse(/<script type="speculationrules">([\s\S]*?)<\/script>/.exec(html)![1]!)
     expect(rules.prefetch).toHaveLength(1)
+    expect(rules.prefetch[0].source).toBeUndefined()
     expect(rules.prefetch[0].eagerness).toBe('conservative')
     expect(rules.prerender).toBeUndefined()
     expect(rules.prefetch[0].where.and).toContainEqual({ href_matches: '/*' })

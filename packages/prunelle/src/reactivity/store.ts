@@ -6,7 +6,7 @@ import { batch, beginBatch, bumpWrites, endBatch, forgetSharedWrite, isBatching,
 declare const PRUNELLE_BROWSER: boolean | undefined
 declare const PRUNELLE_RECORD_WRITES: boolean | undefined
 
-const RAW = Symbol('prunelle.store.raw')
+const RAW = /* @__PURE__ */ Symbol.for('pru.sr')
 const OWN_KEYS = Symbol('prunelle.store.keys')
 
 // An array method that moves several entries writes each one in turn; batched, its readers see only the finished array, and untracked, an effect calling it does not subscribe to what it writes.

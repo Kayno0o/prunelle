@@ -17,6 +17,7 @@ import { readsDeclaredEnv } from './public-env'
 const LEADING_DOT_SLASH_RE = /^\.\//
 const NOT_NEWLINE_RE = /[^\n]/g
 const COMPUTED_RE = /\b(?:computed|resource|store|createStore)\s*(?:<|\()/
+const STORE_RE = /\b(?:store|createStore)\s*(?:<|\()/
 const CATCH_RE = /<Catch\b|\b(?:catchBoundary|onEffectError)\b/
 const RECORD_WRITES_RE = /\b(?:useAction|recordWrites)\s*(?:<|\()/
 const SVG_SRC_RE = /<svg\b|<math\b|http:\/\/www\.w3\.org\/2000\/svg|http:\/\/www\.w3\.org\/1998\/Math\/MathML|createElementNS\b/
@@ -31,6 +32,7 @@ const JSX_FILE_RE = /\.[jt]sx$/
 
 export interface ClientRuntimeFeatures {
   hasComputed: boolean
+  hasStore: boolean
   hasCatch: boolean
   hasRecordWrites: boolean
   hasReviveProps: boolean
@@ -421,6 +423,7 @@ export function clientRuntimeFeatures(env: BundleEnv, pluginClientEntries: reado
   const fallback = hasExternalDep || env.isDev
   const flags: ClientRuntimeFeatures = {
     hasComputed: fallback,
+    hasStore: fallback,
     hasCatch: fallback,
     hasRecordWrites: fallback,
     hasReviveProps: hasScriptProps || env.isDev,
@@ -444,6 +447,8 @@ export function clientRuntimeFeatures(env: BundleEnv, pluginClientEntries: reado
     const inCode = (re: RegExp): boolean => re.test(src) && re.test(code ??= withoutComments(file, src))
     if (!flags.hasComputed && inCode(COMPUTED_RE))
       flags.hasComputed = true
+    if (!flags.hasStore && inCode(STORE_RE))
+      flags.hasStore = true
     if (!flags.hasCatch && inCode(CATCH_RE))
       flags.hasCatch = true
     if (!flags.hasRecordWrites && inCode(RECORD_WRITES_RE))

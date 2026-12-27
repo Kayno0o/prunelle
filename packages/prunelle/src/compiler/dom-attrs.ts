@@ -16,6 +16,7 @@ const SIMPLE_CALLEE_RE = /^[A-Za-z_$][\w$.]*$/
 const PURE_CALL_GLOBALS = new Set(['String', 'Number', 'Boolean', 'parseInt', 'parseFloat', 'encodeURI', 'encodeURIComponent', 'decodeURI', 'decodeURIComponent'])
 const PURE_UNARY_OPS = new Set(['!', '+', '-', '~', 'typeof', 'void'])
 const ROW_SIGNAL_RE = /^_(?:r|i)\d+\.value$/
+const ROW_VALUE_PROP_RE = /\.value\b/
 const SIMPLE_PROP_RE = /^[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*$/
 const LEAF_DOM_OPS = ['setText', 'setClass', 'setHtmlClass', 'setAttr', 'setSafeAttr', 'setStyle'] as const
 const DELEGATED_EVENT_OP_RE = /^_e\d+\.\$\$[a-z]+(?:Data)? = /
@@ -107,9 +108,15 @@ export function extractLeafDepKey(rawNode: Node, scopeRewrites: ReadonlyMap<stri
   return keys.size === 1 ? keys.values().next().value : [...keys].sort().join('&')
 }
 
-/** Merges barrier-free leaf DOM effects sharing the exact same single reactive dependency key into one `__effect` placed at the last op of the group. */
-export function coalesceLeafEffects(ops: string[], depKeys: ReadonlyMap<number, string>, alias: (name: string) => string): void {
-  if (depKeys.size < 2)
+/** Merges barrier-free leaf DOM effects sharing the exact same single reactive dependency key into one `__effect` placed at the last op of the group, and lowers row-only bindings directly to `__rowBind`. */
+export function coalesceLeafEffects(
+  ops: string[],
+  depKeys: ReadonlyMap<number, string>,
+  alias: (name: string) => string,
+  rowSig?: string,
+  freshVar?: (prefix?: string) => string,
+): void {
+  if (depKeys.size === 0 || (depKeys.size < 2 && rowSig === undefined))
     return
   const effPrefix = `${alias('effect')}(() => `
   const effSuffix = ');'
@@ -134,22 +141,41 @@ export function coalesceLeafEffects(ops: string[], depKeys: ReadonlyMap<number, 
     }
     groups.clear()
   }
-  for (let i = 0; i < ops.length; i++) {
-    const op = ops[i]!
-    if (!isNonBarrier(op)) {
-      flush()
-      continue
+  if (depKeys.size >= 2) {
+    for (let i = 0; i < ops.length; i++) {
+      const op = ops[i]!
+      if (!isNonBarrier(op)) {
+        flush()
+        continue
+      }
+      const key = depKeys.get(i)
+      if (key !== undefined && op.startsWith(effPrefix) && op.endsWith(effSuffix)) {
+        const list = groups.get(key)
+        if (list === undefined)
+          groups.set(key, [i])
+        else
+          list.push(i)
+      }
     }
-    const key = depKeys.get(i)
-    if (key !== undefined && op.startsWith(effPrefix) && op.endsWith(effSuffix)) {
-      const list = groups.get(key)
-      if (list === undefined)
-        groups.set(key, [i])
-      else
-        list.push(i)
+    flush()
+  }
+  if (rowSig !== undefined) {
+    const rowKey = `row:${rowSig}.value`
+    const rowVal = `${rowSig}.value`
+    for (let i = 0; i < ops.length; i++) {
+      const op = ops[i]!
+      if (op === '' || depKeys.get(i) !== rowKey || !op.startsWith(effPrefix) || !op.endsWith(effSuffix))
+        continue
+      const body = op.slice(effPrefix.length, -effSuffix.length)
+      if (!body.includes(rowVal))
+        continue
+      const valVar = freshVar ? freshVar('_v') : '_v'
+      const rewritten = body.replaceAll(rowVal, valVar)
+      if (ROW_VALUE_PROP_RE.test(rewritten))
+        continue
+      ops[i] = `${rowSig}._b((${valVar}) => ${rewritten});`
     }
   }
-  flush()
   if (merged)
     ops.splice(0, ops.length, ...ops.filter(op => op !== ''))
 }
