@@ -17,7 +17,7 @@ import { persistedCardResolver, SHARE_CARD_CONFIG_SERVICE } from './card'
 import { DEFAULT_RUNTIME_CACHE_BYTES, registerRuntimeImages } from './remote'
 import { readImageDimensions } from './dimensions'
 import { imageMetadataKinds, stripImageMetadata } from './metadata'
-import { canNativeDecodeExt, canNativeEncodeFormat } from './native'
+import { canNativeDecodeExt, canNativeEncodeFormat, nativeImagePlaceholder, toArrayBufferView } from './native'
 import {
   ALLOWED_IMAGE_EXTS,
   assembleImageAsset,
@@ -46,7 +46,7 @@ import {
 
 export { CONTENT_IMAGE_RESOLVER_SERVICE }
 export { configureShareCard, shareCard } from './card'
-export { processImage } from './process'
+export { createPlaceholder, processImage } from './process'
 export type { ProcessImageOptions } from './process'
 export type { ShareCardDefaults, ShareCardInput } from './card'
 
@@ -66,6 +66,8 @@ export interface ImagesPluginOptions {
   remote?: string[] | undefined
   /** Bytes the variants of uploaded and remote images may take on disk, the least recently served removed past it (default 256 MiB). */
   runtimeCacheBytes?: number | undefined
+  /** Set `'blur'` to compute a zero-JS ThumbHash `data:image/png;base64,...` placeholder on every imported image asset for `<Picture placeholder="blur" />`. */
+  placeholder?: 'blur' | false | undefined
 }
 
 const DEFAULT_WIDTHS = [320, 640, 960, 1280, 1920]
@@ -169,6 +171,27 @@ interface PersistedImagesConfig extends KnownImages {
   card?: ShareCardDefaults | undefined
 }
 
+function registerImagesServer(
+  api: Parameters<NonNullable<PrunellePlugin['server']>>[0],
+  cfg: { cacheDirRel: string, widths: number[], formats: ('avif' | 'webp')[], quality: number, avifQuality: number, options: ImagesPluginOptions },
+): void {
+  const persisted = api.getBuildData<PersistedImagesConfig>()
+  const publicDir = join(api.outDir, 'public')
+  const cacheDir = resolve(api.root, persisted?.cacheDirRel ?? cfg.cacheDirRel)
+  const runtimeStore = createRuntimeImageStore(...runtimeStoreLimits(persisted), persistedCardResolver(cacheDir))
+  api.provide(RUNTIME_IMAGE_STORE_SERVICE, runtimeStore)
+  registerRuntimeImageMiddleware(api, runtimeStore)
+  const variants = { cacheDir, widths: persisted?.widths ?? cfg.widths, formats: persisted?.formats ?? cfg.formats, quality: persisted?.quality ?? cfg.quality, avifQuality: persisted?.avifQuality ?? cfg.avifQuality }
+  registerRuntimeImages(api, { ...variants, remote: cfg.options.remote ?? [], maxBytes: cfg.options.runtimeCacheBytes ?? DEFAULT_RUNTIME_CACHE_BYTES })
+  api.provide(SHARE_CARD_CONFIG_SERVICE, {
+    ...(api.site !== undefined ? { site: api.site } : {}),
+    ...(persisted?.card ?? cfg.options.card),
+    publicDir,
+    cacheDir,
+  } satisfies ShareCardDefaults)
+  api.provide(CONTENT_IMAGE_RESOLVER_SERVICE, createMarkdownImageResolver({ ...variants, root: resolve(api.root), sizes: persisted?.markdownSizes ?? cfg.options.markdownSizes }))
+}
+
 export function images(options: ImagesPluginOptions = {}): PrunellePlugin {
   const widths = (options.widths ?? DEFAULT_WIDTHS).slice().sort((a, b) => a - b)
   const formats = options.formats ?? DEFAULT_FORMATS
@@ -197,7 +220,8 @@ export function images(options: ImagesPluginOptions = {}): PrunellePlugin {
       const cacheRoot = resolve(root, cacheDirRel)
       lastCacheRoot = cacheRoot
       const prefix = assetPrefix.replace(/\/$/, '')
-      const pipelineCfg: VariantPipelineConfig = { widths, formats, quality, avifQuality, cachePrefix: '' }
+      const withPlaceholder = options.placeholder === 'blur'
+      const pipelineCfg: VariantPipelineConfig = { widths, formats, quality, avifQuality, cachePrefix: '', placeholder: withPlaceholder }
       const magickAvailable = hasMagick()
       const needsMagick = formats.some(f => !canNativeEncodeFormat(f))
       if (needsMagick && !magickAvailable)
@@ -214,11 +238,11 @@ export function images(options: ImagesPluginOptions = {}): PrunellePlugin {
             const ext = extname(args.path).toLowerCase()
             const rawBytes = stripImageMetadata(new Uint8Array(readFileSync(args.path))).bytes
             const { hash, stem, rawFileName } = computeImageKey(args.path, rawBytes, pipelineCfg)
-            const emitRaw = (width: number, height: number) => {
+            const emitRaw = (width: number, height: number, placeholder?: string) => {
               const rel = `img/${rawFileName}`
               emittedAssets.set(rel, rawBytes)
               recordSourceAssets(sourceAssets, emittedAssets, args.path, new Set([rel]))
-              const asset: ImageAsset = { src: `${prefix}/${rel}`, width, height }
+              const asset: ImageAsset = { src: `${prefix}/${rel}`, width, height, ...(placeholder !== undefined ? { placeholder } : {}) }
               return { contents: `export default ${JSON.stringify(asset)};\n`, loader: 'js' as const }
             }
 
@@ -226,7 +250,8 @@ export function images(options: ImagesPluginOptions = {}): PrunellePlugin {
               const dims = readImageDimensions(rawBytes) ?? await identifyImageAsync(args.path)
               if (dims === undefined)
                 throw new Error(`@prunellejs/images: could not determine dimensions for "${args.path}"${magickAvailable ? '' : ' (ImageMagick is unavailable and binary header could not be parsed)'}`)
-              return emitRaw(dims.width, dims.height)
+              const ph = withPlaceholder && ext !== '.gif' ? await nativeImagePlaceholder(toArrayBufferView(rawBytes)) : undefined
+              return emitRaw(dims.width, dims.height, ph)
             }
 
             mkdirSync(cacheRoot, { recursive: true })
@@ -241,12 +266,15 @@ export function images(options: ImagesPluginOptions = {}): PrunellePlugin {
                 throw new Error(`@prunellejs/images: could not determine dimensions for "${args.path}"`)
 
               const jobs = planVariantJobs(dims, stem, hash, cacheRoot, pipelineCfg)
-              const encoded = await encodeVariants(args.path, jobs)
+              const [encoded, placeholder] = await Promise.all([
+                encodeVariants(args.path, jobs),
+                withPlaceholder ? nativeImagePlaceholder(toArrayBufferView(rawBytes)) : Promise.resolve(undefined),
+              ])
               const files: CachedImageMeta['files'] = encoded.map(job => ({ rel: `img/${job.fileName}`, width: job.width, format: job.format }))
               if (files.length === 0)
-                return emitRaw(dims.width, dims.height)
+                return emitRaw(dims.width, dims.height, placeholder)
 
-              meta = { width: dims.width, height: dims.height, files }
+              meta = { width: dims.width, height: dims.height, files, ...(placeholder !== undefined ? { placeholder } : {}) }
               // Kept only once every variant is in: a variant left out by a failed run is tried again by the next build.
               if (files.length === jobs.length)
                 writeFileAtomic(metaPath, JSON.stringify(meta))
@@ -311,21 +339,7 @@ export function images(options: ImagesPluginOptions = {}): PrunellePlugin {
         removeUnusedOgAndMd(lastCacheRoot, ctx.publicFiles)
     },
     server(api) {
-      const persisted = api.getBuildData<PersistedImagesConfig>()
-      const publicDir = join(api.outDir, 'public')
-      const cacheDir = resolve(api.root, persisted?.cacheDirRel ?? cacheDirRel)
-      const runtimeStore = createRuntimeImageStore(...runtimeStoreLimits(persisted), persistedCardResolver(cacheDir))
-      api.provide(RUNTIME_IMAGE_STORE_SERVICE, runtimeStore)
-      registerRuntimeImageMiddleware(api, runtimeStore)
-      const variants = { cacheDir, widths: persisted?.widths ?? widths, formats: persisted?.formats ?? formats, quality: persisted?.quality ?? quality, avifQuality: persisted?.avifQuality ?? avifQuality }
-      registerRuntimeImages(api, { ...variants, remote: options.remote ?? [], maxBytes: options.runtimeCacheBytes ?? DEFAULT_RUNTIME_CACHE_BYTES })
-      api.provide(SHARE_CARD_CONFIG_SERVICE, {
-        ...(api.site !== undefined ? { site: api.site } : {}),
-        ...(persisted?.card ?? options.card),
-        publicDir,
-        cacheDir,
-      } satisfies ShareCardDefaults)
-      api.provide(CONTENT_IMAGE_RESOLVER_SERVICE, createMarkdownImageResolver({ ...variants, root: resolve(api.root), sizes: persisted?.markdownSizes ?? options.markdownSizes }))
+      registerImagesServer(api, { cacheDirRel, widths, formats, quality, avifQuality, options })
     },
   })
 }

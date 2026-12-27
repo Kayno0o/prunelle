@@ -53,6 +53,7 @@ import { createEmptyActionRegistry } from './request-scope'
 import { SHARED_STORE } from './shared-store-key'
 
 declare const PRUNELLE_SERVER_HTTP2: boolean | undefined
+declare const PRUNELLE_SERVER_HTTP3: boolean | undefined
 declare const PRUNELLE_SERVER_ACTIONS: boolean | undefined
 declare const PRUNELLE_SERVER_CONSENT: boolean | undefined
 import { createStreamTracker } from './stream'
@@ -539,16 +540,21 @@ function appFacade(deps: AppFacadeDeps): PrunelleApp {
     let server: PrunelleServer | undefined
     const h = handlers(() => server)
     const reusePort = serveOptions.reusePort === true
+    const tls = serveOptions.tls ?? config.tls
     const http2 = (typeof PRUNELLE_SERVER_HTTP2 === 'undefined' || PRUNELLE_SERVER_HTTP2) && (serveOptions.http2 ?? config.http2 === true)
+    const http3 = (typeof PRUNELLE_SERVER_HTTP3 === 'undefined' || PRUNELLE_SERVER_HTTP3) && (serveOptions.http3 ?? config.http3 === true)
+    if (http3 && tls === undefined)
+      throw new Error('prunelle: http3: true requires tls to be configured in prunelle.config.ts or serve options.')
+    const protoOpts = {
+      ...(tls !== undefined ? { tls } : {}),
+      ...(http2 ? { http2: true } : {}),
+      ...(http3 ? { http3: true } : {}),
+    }
     if (h.websocket !== undefined) {
-      server = http2
-        ? Bun.serve<WebSocketHandlers>({ port, hostname, reusePort, idleTimeout: 30, maxRequestBodySize: deps.maxRequestBodySize, development: false, http2: true, routes: h.routes, error: h.error, fetch: h.fetch, websocket: h.websocket })
-        : Bun.serve<WebSocketHandlers>({ port, hostname, reusePort, idleTimeout: 30, maxRequestBodySize: deps.maxRequestBodySize, development: false, routes: h.routes, error: h.error, fetch: h.fetch, websocket: h.websocket })
+      server = Bun.serve<WebSocketHandlers>({ port, hostname, reusePort, idleTimeout: 30, maxRequestBodySize: deps.maxRequestBodySize, development: false, ...protoOpts, routes: h.routes, error: h.error, fetch: h.fetch, websocket: h.websocket })
     }
     else {
-      server = (http2
-        ? Bun.serve({ port, hostname, reusePort, idleTimeout: 30, maxRequestBodySize: deps.maxRequestBodySize, development: false, http2: true, routes: h.routes, error: h.error, fetch: h.fetch as (req: Request) => Response | Promise<Response> })
-        : Bun.serve({ port, hostname, reusePort, idleTimeout: 30, maxRequestBodySize: deps.maxRequestBodySize, development: false, routes: h.routes, error: h.error, fetch: h.fetch as (req: Request) => Response | Promise<Response> })) as unknown as PrunelleServer
+      server = Bun.serve({ port, hostname, reusePort, idleTimeout: 30, maxRequestBodySize: deps.maxRequestBodySize, development: false, ...protoOpts, routes: h.routes, error: h.error, fetch: h.fetch as (req: Request) => Response | Promise<Response> }) as unknown as PrunelleServer
     }
     return server
   }

@@ -1,6 +1,7 @@
 // Unified server actions: works as both progressive <form action={fn} method="post"> and typed island RPC.
 
 import type { ActionProtectOptions } from './action-protect'
+import type { CacheTarget } from './cache-invalidation'
 import type { Cookies } from './cookies'
 import type { RequestContext } from './http'
 import type { PrunelleLocals } from './public'
@@ -11,6 +12,7 @@ import type { InferInput, InferOutput, StandardSchemaIssue, StandardSchemaV1, Va
 import { ACTION_ERROR_COOKIE, ACTION_ERROR_MAX_AGE, buildActionErrorFlash, flashAllowlist } from './action-flash'
 import { FormFieldConflict, MAX_NESTED_DEPTH, parseFormData, UNSAFE_NESTED_KEYS } from './form-data'
 import { assertActionProtect, needsProtectBody, verifyActionProtection } from './action-protect'
+import { cacheTargetMatcher, invalidateCacheIfReady } from './cache-invalidation'
 import { extractFormSchema } from './form-schema'
 import { isExternalRedirect, wantsJson } from './http'
 import { assertRateLimit, hitFor, tooManyRequests } from './rate-limit'
@@ -59,6 +61,8 @@ export interface ActionOptions {
   response?: StandardSchemaV1 | undefined
   /** Auth/security requirement metadata for `api.surface()` and `@prunellejs/openapi`. */
   security?: RouteSecurity | readonly RouteSecurity[] | undefined
+  /** Route cache paths, prefixes (`'/posts/*'`), or tags (`{ tag: 'posts' }`) invalidated when this action succeeds; also refreshes matching `<Region>`s and `@prunellejs/spa` views on the client. */
+  invalidates?: readonly CacheTarget[] | undefined
 }
 
 export interface ActionErrorFlash {
@@ -97,6 +101,7 @@ export interface ServerAction<Input, Output> {
   readonly maxBodySize: number | undefined
   readonly response: StandardSchemaV1 | undefined
   readonly security: readonly RouteSecurity[] | undefined
+  readonly invalidates?: readonly CacheTarget[] | undefined
   readonly handler: (input: never, ctx: ActionContext) => Output | Response | Promise<Output | Response>
   toString(): string
 }
@@ -135,6 +140,7 @@ export function action(
     assertMaxBodySize(options.maxBodySize, 'an action\'s')
   const responseSchema = options?.response === undefined ? undefined : assertStandardSchemaOption(options.response, 'an action\'s response')
   const security = normalizeSecurity(options?.security, 'an action\'s')
+  const invalidates = normalizeInvalidates(options?.invalidates)
   const effectiveRateLimit = options?.protect?.rateLimit ?? options?.rateLimit
   if (effectiveRateLimit !== undefined && options?.protect?.rateLimit === undefined)
     assertRateLimit(effectiveRateLimit, 'an action')
@@ -157,6 +163,7 @@ export function action(
     maxBodySize: { value: options?.maxBodySize, enumerable: false },
     response: { value: responseSchema, enumerable: false },
     security: { value: security, enumerable: false },
+    invalidates: { value: invalidates, enumerable: false },
     handler: { value: handler, enumerable: false },
     url: { value: '', writable: true, enumerable: true },
     toString: {
@@ -172,6 +179,21 @@ export function action(
 
 export function isServerAction(value: unknown): value is ServerAction<unknown, unknown> {
   return typeof value === 'function' && (value as { __pruAction?: boolean }).__pruAction === true
+}
+
+function normalizeInvalidates(targets: readonly CacheTarget[] | undefined): readonly CacheTarget[] | undefined {
+  if (targets === undefined || targets.length === 0)
+    return undefined
+  cacheTargetMatcher(targets)
+  return Object.freeze(targets.map(t => typeof t === 'string' ? t : Object.freeze({ tag: t.tag })))
+}
+
+function withInvalidatesHeader(res: Response, targets: readonly CacheTarget[] | undefined): Response {
+  if (targets === undefined || targets.length === 0)
+    return res
+  const headers = new Headers(res.headers)
+  headers.set('x-pru-invalidates', JSON.stringify(targets))
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -392,9 +414,14 @@ export async function invokeActionCore<I, O>(
   }
 
   const result = await act.handler(validated as never, ctx)
+  const finish = async (out: ActionResult<O>): Promise<ActionResult<O>> => {
+    if (out.ok && act.invalidates !== undefined)
+      await invalidateCacheIfReady(act.invalidates)
+    return out
+  }
   if (result instanceof Response) {
     if (result.status >= 300 && result.status < 400)
-      return { ok: true, data: result as unknown as O }
+      return finish({ ok: true, data: result as unknown as O })
     const ok = result.status >= 200 && result.status < 300
     const ct = (result.headers.get('content-type') ?? '').toLowerCase()
     if (ct.includes('application/json')) {
@@ -402,9 +429,9 @@ export async function invokeActionCore<I, O>(
       const body = await result.clone().json().catch(() => undefined) as Record<string, unknown> | null | undefined
       if (body !== undefined) {
         if (typeof body === 'object' && body !== null && 'ok' in body)
-          return body as unknown as ActionResult<O>
+          return finish(body as unknown as ActionResult<O>)
         if (ok)
-          return { ok: true, data: body as O }
+          return finish({ ok: true, data: body as O })
         if (body !== null) {
           return {
             ok: false,
@@ -416,10 +443,10 @@ export async function invokeActionCore<I, O>(
       }
     }
     return ok
-      ? { ok: true, data: undefined as O }
+      ? finish({ ok: true, data: undefined as O })
       : { ok: false, status: result.status, error: (await result.clone().text().catch(() => '')) || result.statusText }
   }
-  return { ok: true, data: result as O }
+  return finish({ ok: true, data: result as O })
 }
 
 export async function executeAction(
@@ -518,13 +545,25 @@ export async function executeAction(
       const redirected = flashAndRedirect(denied.message, denied.fieldErrors, cleanBody)
       if (redirected !== undefined)
         return redirected
+      return result
+    }
+    if (act.invalidates !== undefined && result.status >= 200 && result.status < 400) {
+      await invalidateCacheIfReady(act.invalidates)
+      if (result.status < 300)
+        return withInvalidatesHeader(result, act.invalidates)
     }
     return result
   }
+
+  if (act.invalidates !== undefined)
+    await invalidateCacheIfReady(act.invalidates)
 
   const back = json ? undefined : trustedReferer(request, trustedOrigins, trustProxy, ctx.url)
   if (back !== undefined)
     return new Response(null, { status: 303, headers: { location: back.href } })
 
-  return Response.json({ ok: true, data: result }, { status: 200 })
+  return Response.json(
+    { ok: true, data: result },
+    act.invalidates !== undefined ? { status: 200, headers: { 'x-pru-invalidates': JSON.stringify(act.invalidates) } } : { status: 200 },
+  )
 }

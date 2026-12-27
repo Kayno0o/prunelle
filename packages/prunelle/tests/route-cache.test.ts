@@ -6,10 +6,12 @@ import { afterAll, describe, expect, it, spyOn } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { Window } from 'happy-dom'
 import { build } from '../src/build/index'
 import { checkProject } from '../src/cli/check'
 import { formatInspectReport, inspectProject } from '../src/cli/inspect'
-import { ACTION_ERROR_COOKIE } from '../src/server/action'
+import { applyInvalidates } from '../src/dom/invalidate'
+import { ACTION_ERROR_COOKIE, action } from '../src/server/action'
 import { CompressionCache } from '../src/server/compress'
 import { makeRequestContext } from '../src/server/http'
 import { createServer, createServerFromEmbedded, definePlugin } from '../src/server/index'
@@ -1563,6 +1565,247 @@ describe('#436 scoped RouteCache invalidation, clear(), and lazy cache subscript
       const tracker = trackPrivateReads(ctx)
       read(tracker)
       expect(tracker.didReadPrivate()).toBe(true)
+    }
+  })
+})
+
+describe('staleIfError fallback on export const cache', () => {
+  it('emits stale-if-error in Cache-Control and serves stale HTML when load() throws after maxAge, without masking notFound() or surviving invalidateCache()', async () => {
+    const dir = makeApp('prunelle-stale-if-error-', {
+      'src/state.ts': [
+        'export const state = { n: 0, mode: \'ok\' as \'ok\' | \'throw\' | \'notfound\' }',
+      ].join('\n'),
+      'src/routes/feed.tsx': [
+        'import { notFound } from \'prunelle/server\'',
+        'import { state } from \'../state\'',
+        'export const cache = { maxAge: \'60ms\', staleWhileRevalidate: \'0s\', staleIfError: \'180ms\', tags: [\'feed\'] }',
+        'export async function load() {',
+        '  if (state.mode === \'throw\') throw new Error(\'upstream down\')',
+        '  if (state.mode === \'notfound\') return notFound()',
+        '  state.n++',
+        '  return { n: state.n }',
+        '}',
+        'export default function Feed({ data }: { data: { n: number } }) { return <main>feed #{data.n}</main> }',
+      ].join('\n'),
+      'src/routes/set.ts': [
+        'import type { RequestContext } from \'prunelle/server\'',
+        'import { invalidateCache } from \'prunelle/server\'',
+        'import { state } from \'../state\'',
+        'export async function GET(ctx: RequestContext) {',
+        '  const mode = ctx.url.searchParams.get(\'mode\')',
+        '  if (mode === \'ok\' || mode === \'throw\' || mode === \'notfound\') state.mode = mode',
+        '  if (ctx.url.searchParams.get(\'drop\') === \'1\') await invalidateCache({ tag: \'feed\' })',
+        '  return new Response(\'ok\')',
+        '}',
+      ].join('\n'),
+    })
+    const errors: string[] = []
+    const app = await testApp({
+      root: dir,
+      onError: (info) => { errors.push(info.error instanceof Error ? info.error.message : String(info.error)) },
+    })
+    try {
+      const first = await app.get('/feed')
+      expect(first.status).toBe(200)
+      expect(first.headers.get('cache-control')).toContain('stale-if-error=1')
+      expect(await first.text()).toContain('feed #1')
+
+      // Check buildRouteCacheSpec formats multi-second staleIfError in Cache-Control.
+      const spec = buildRouteCacheSpec(60_000, 120_000, [], 300_000)
+      expect(spec.staleIfErrorMs).toBe(300_000)
+      expect(spec.cacheControl).toBe('public, s-maxage=60, stale-while-revalidate=120, stale-if-error=300')
+
+      // Wait past maxAge (60ms) while still within staleIfError (60ms + 180ms = 240ms), then break load().
+      await Bun.sleep(80)
+      await app.get('/set?mode=throw')
+      const fallback = await app.get('/feed')
+      expect(fallback.status).toBe(200)
+      expect(await fallback.text()).toContain('feed #1')
+      expect(errors).toContain('upstream down')
+
+      // Explicit notFound() is never masked by stale-if-error.
+      await app.get('/set?mode=notfound')
+      const missing = await app.get('/feed')
+      expect(missing.status).toBe(404)
+
+      // Explicit invalidateCache() drops the fallback entry too, so throwing now returns 500.
+      await app.get('/set?mode=throw&drop=1')
+      const afterDrop = await app.get('/feed')
+      expect(afterDrop.status).toBe(500)
+
+      // Re-prime cache and verify expiry past staleIfError returns 500.
+      await app.get('/set?mode=ok')
+      const fresh = await app.get('/feed')
+      expect(fresh.status).toBe(200)
+      expect(await fresh.text()).toContain('feed #2')
+
+      await app.get('/set?mode=throw')
+      await Bun.sleep(270)
+      const expired = await app.get('/feed')
+      expect(expired.status).toBe(500)
+    }
+    finally {
+      await app.dispose()
+    }
+  })
+})
+
+describe('action({ invalidates }) server & client invalidation', () => {
+  it('validates invalidates targets at definition time', () => {
+    expect(() => action(() => 'ok', { invalidates: ['posts'] })).toThrow(/starts? with "\/"|starting with "\/"/)
+    expect(() => action(() => 'ok', { invalidates: [{ tag: '' }] })).toThrow(/empty tag/)
+    const valid = action(() => 'ok', { invalidates: ['/posts', { tag: 'posts' }] })
+    expect(valid.invalidates).toEqual(['/posts', { tag: 'posts' }])
+  })
+
+  it('invalidates cached routes on success (HTTP JSON, form submit, programmatic) and never on deny/validation/throw', async () => {
+    const dir = makeApp('prunelle-action-invalidates-', {
+      'src/state.ts': 'export let version = 1\nexport function bump() { version++ }\n',
+      'src/actions/posts.ts': [
+        'import { action } from \'prunelle/server\'',
+        'import { bump } from \'../state\'',
+        'const schema = {',
+        '  \'~standard\': {',
+        '    version: 1 as const,',
+        '    vendor: \'test\',',
+        '    validate: (v: unknown) => {',
+        '      const o = v as { title?: string, mode?: string }',
+        '      return typeof o?.title === \'string\' && o.title.length >= 2',
+        '        ? { value: { title: o.title, mode: o.mode } }',
+        '        : { issues: [{ message: \'Too short\', path: [\'title\'] }] }',
+        '    },',
+        '  },',
+        '}',
+        'export const savePost = action(schema, (input, ctx) => {',
+        '  if (input.mode === \'deny\') return ctx.deny(403, \'Forbidden\')',
+        '  if (input.mode === \'throw\') throw new Error(\'boom\')',
+        '  bump()',
+        '  return { saved: input.title }',
+        '}, { invalidates: [\'/posts\', { tag: \'sidebar\' }] })',
+      ].join('\n'),
+      'src/routes/posts.tsx': [
+        'import { version } from \'../state\'',
+        'import { savePost } from \'../actions/posts\'',
+        'export const cache = { maxAge: \'1h\', tags: [\'posts\'] }',
+        'export default function Posts() { return <main data-v={String(version)}>posts v{version}<form action={savePost} method="post"><input name="title" /><button type="submit">Save</button></form></main> }',
+      ].join('\n'),
+      'src/routes/sidebar.tsx': [
+        'import { version } from \'../state\'',
+        'export const cache = { maxAge: \'1h\', tags: [\'sidebar\'] }',
+        'export default function Sidebar() { return <aside>sidebar v{version}</aside> }',
+      ].join('\n'),
+      'src/routes/other.tsx': [
+        'import { version } from \'../state\'',
+        'export const cache = { maxAge: \'1h\', tags: [\'other\'] }',
+        'export default function Other() { return <p>other v{version}</p> }',
+      ].join('\n'),
+      'src/routes/api/run.ts': [
+        'import { savePost } from \'../../actions/posts\'',
+        'export async function POST() { return Response.json(await savePost({ title: \'From API\' })) }',
+      ].join('\n'),
+    })
+    const app = await testApp({ root: dir })
+    try {
+      const { savePost } = await app.import('src/actions/posts.ts') as { savePost: { url: string } }
+      // Prime all 3 cached routes at v1.
+      expect(await (await app.get('/posts')).text()).toContain('posts v1')
+      expect(await (await app.get('/sidebar')).text()).toContain('sidebar v1')
+      expect(await (await app.get('/other')).text()).toContain('other v1')
+
+      // Validation error does NOT invalidate or emit x-pru-invalidates.
+      const invalidRes = await app.submit(savePost as never, { title: 'a' })
+      expect(invalidRes.status).toBe(400)
+      expect(invalidRes.headers.get('x-pru-invalidates')).toBeNull()
+      expect(await (await app.get('/posts')).text()).toContain('posts v1')
+
+      // ctx.deny() does NOT invalidate or emit x-pru-invalidates.
+      const denyRes = await app.submit(savePost as never, { title: 'Hello', mode: 'deny' })
+      expect(denyRes.status).toBe(403)
+      expect(denyRes.headers.get('x-pru-invalidates')).toBeNull()
+      expect(await (await app.get('/posts')).text()).toContain('posts v1')
+
+      // Thrown handler error does NOT invalidate.
+      const throwRes = await app.submit(savePost as never, { title: 'Hello', mode: 'throw' })
+      expect(throwRes.status).toBe(500)
+      expect(throwRes.headers.get('x-pru-invalidates')).toBeNull()
+      expect(await (await app.get('/posts')).text()).toContain('posts v1')
+
+      // Successful JSON submit invalidates /posts and { tag: 'sidebar' } (leaving /other cached at v1) and sets x-pru-invalidates.
+      const okRes = await app.submit(savePost as never, { title: 'Hello' })
+      expect(okRes.status).toBe(200)
+      expect(okRes.headers.get('x-pru-invalidates')).toBe(JSON.stringify(['/posts', { tag: 'sidebar' }]))
+      expect(await (await app.get('/posts')).text()).toContain('posts v2')
+      expect(await (await app.get('/sidebar')).text()).toContain('sidebar v2')
+      expect(await (await app.get('/other')).text()).toContain('other v1')
+
+      // Programmatic server call also invalidates server cache.
+      const apiRes = await app.post('/api/run', {})
+      expect(apiRes.status).toBe(200)
+      expect(await (await app.get('/posts')).text()).toContain('posts v3')
+      expect(await (await app.get('/sidebar')).text()).toContain('sidebar v3')
+      expect(await (await app.get('/other')).text()).toContain('other v1')
+    }
+    finally {
+      await app.dispose()
+    }
+  })
+
+  it('client applyInvalidates dispatches pru:invalidate and refreshes matching regions or SPA views without duplicate fetches', async () => {
+    const win = new Window({ url: 'http://localhost/posts/42' })
+    const g = globalThis as Record<string, unknown>
+    const saved = { window: g.window, document: g.document, location: g.location, CustomEvent: g.CustomEvent, CSS: g.CSS, __pruR: g.__pruR, __pruI: g.__pruI }
+    try {
+      win.document.body.innerHTML = '<section data-pru-region="feed"><div data-pru-region="nested"></div></section><aside data-pru-region="sidebar"></aside>'
+      Object.assign(g, {
+        window: win,
+        document: win.document,
+        location: win.location,
+        CustomEvent: win.CustomEvent,
+        CSS: { escape: (s: string) => s },
+      })
+      const events: unknown[] = []
+      win.addEventListener('pru:invalidate', e => events.push((e as unknown as CustomEvent).detail))
+
+      // Non-SPA page: tag refreshes matching region; path prefix refreshes top-level regions only (not nested child).
+      const refreshed: string[] = []
+      g.__pruR = (name: string) => refreshed.push(name)
+      g.__pruI = undefined
+
+      applyInvalidates(JSON.stringify([{ tag: 'sidebar' }]))
+      expect(refreshed).toEqual(['sidebar'])
+      expect(events).toEqual([{ targets: [{ tag: 'sidebar' }] }])
+
+      refreshed.length = 0
+      applyInvalidates(JSON.stringify(['/posts/*']))
+      expect(refreshed).toEqual(['feed', 'sidebar'])
+
+      // Non-matching path refreshes nothing.
+      refreshed.length = 0
+      applyInvalidates(JSON.stringify(['/settings']))
+      expect(refreshed).toEqual([])
+
+      // With SPA active: tag owned by a mounted region refreshes ONLY that region (no full SPA reload); path match or unmatched tag triggers SPA invalidate once.
+      let spaCalls = 0
+      g.__pruI = () => { spaCalls++ }
+
+      refreshed.length = 0
+      applyInvalidates(JSON.stringify([{ tag: 'sidebar' }]))
+      expect(refreshed).toEqual(['sidebar'])
+      expect(spaCalls).toBe(0)
+
+      refreshed.length = 0
+      applyInvalidates(JSON.stringify(['/posts/*']))
+      expect(refreshed).toEqual([])
+      expect(spaCalls).toBe(1)
+
+      refreshed.length = 0
+      applyInvalidates(JSON.stringify([{ tag: 'unmounted-tag' }]))
+      expect(refreshed).toEqual([])
+      expect(spaCalls).toBe(2)
+    }
+    finally {
+      Object.assign(g, saved)
+      await win.happyDOM.close()
     }
   })
 })

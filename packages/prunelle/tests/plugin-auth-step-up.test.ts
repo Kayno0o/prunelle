@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from 'bun:test'
 import { createAuth, generateTotpCode } from '../../plugin-auth/src/index'
 import { registerPasskey } from '../../plugin-auth/src/passkey-client'
+import { exportUserDataZip, userDataZipResponse } from '../src/server/user-data-export'
 import { testApp } from '../src/test/index'
 import { useTempFixtures } from './helpers/fixtures'
 
@@ -235,6 +236,80 @@ test('#476 registerPasskey() sends a TOTP code with both calls, and the options 
     await stale(async (now) => {
       const { statuses } = await registerPasskeyAs(app, cookie, { code: generateTotpCode(secret, now) })
       expect(statuses).toEqual([200, 400])
+    })
+  }
+  finally {
+    await app.dispose()
+    auth.dispose()
+  }
+})
+
+test('RGPD Article 20 ZIP export builds a valid archive and sanitizes traversal file names', async () => {
+  const bytes = await exportUserDataZip(
+    {
+      account: { id: 'u1', email: 'alice@example.com' },
+      sessions: [{ id: 's1' }],
+      data: { orders: [{ id: 'o1', total: 42 }] },
+    },
+    {
+      files: {
+        '../escape.txt': 'nope',
+        'receipts/2026.txt': 'ok',
+      },
+    },
+  )
+  // PKZIP local file header signature (PK\x03\x04)
+  expect([bytes[0], bytes[1], bytes[2], bytes[3]]).toEqual([0x50, 0x4B, 0x03, 0x04])
+  const entries = await new Bun.Archive(bytes).files()
+  expect([...entries.keys()].sort()).toEqual([
+    'README.txt',
+    'account.json',
+    'data/orders.json',
+    'files/escape.txt',
+    'files/receipts/2026.txt',
+    'sessions.json',
+  ])
+  expect(JSON.parse(await entries.get('account.json')!.text())).toEqual({
+    account: { id: 'u1', email: 'alice@example.com' },
+    sessions: [{ id: 's1' }],
+    data: { orders: [{ id: 'o1', total: 42 }] },
+  })
+  expect(JSON.parse(await entries.get('data/orders.json')!.text())).toEqual([{ id: 'o1', total: 42 }])
+  expect(await entries.get('files/receipts/2026.txt')!.text()).toBe('ok')
+
+  const res = await userDataZipResponse({ account: { id: 'u1' } }, { filename: 'my-data.zip' })
+  expect(res.headers.get('content-type')).toBe('application/zip')
+  expect(res.headers.get('content-disposition')).toBe('attachment; filename="my-data.zip"')
+  expect(res.headers.get('cache-control')).toBe('no-store')
+})
+
+test('auth /auth/me/export serves a ZIP via ?format=zip or Accept: application/zip while keeping JSON default and stepUp enforcement', async () => {
+  const { auth, app, alice, cookie, stale } = await signedInApp({ stepUp: true })
+  try {
+    const directZip = await auth.exportUserZip(alice.id)
+    expect(directZip).not.toBeNull()
+    const directFiles = await new Bun.Archive(directZip!).files()
+    expect(JSON.parse(await directFiles.get('user.json')!.text())).toMatchObject({ email: 'alice@example.com' })
+    expect(JSON.parse(await directFiles.get('account.json')!.text())).toMatchObject({ user: { email: 'alice@example.com' } })
+
+    const jsonRes = await app.fetch('/auth/me/export', { headers: { cookie, accept: 'application/json' } })
+    expect(jsonRes.status).toBe(200)
+    expect(jsonRes.headers.get('content-type')).toContain('application/json')
+
+    const queryZipRes = await app.fetch('/auth/me/export?format=zip', { headers: { cookie } })
+    expect(queryZipRes.status).toBe(200)
+    expect(queryZipRes.headers.get('content-type')).toBe('application/zip')
+    expect(queryZipRes.headers.get('content-disposition')).toBe('attachment; filename="account.zip"')
+    const queryFiles = await new Bun.Archive(new Uint8Array(await queryZipRes.arrayBuffer())).files()
+    expect(JSON.parse(await queryFiles.get('user.json')!.text())).toMatchObject({ email: 'alice@example.com' })
+
+    const acceptZipRes = await app.fetch('/auth/me/export', { headers: { cookie, accept: 'application/zip' } })
+    expect(acceptZipRes.status).toBe(200)
+    expect(acceptZipRes.headers.get('content-type')).toBe('application/zip')
+
+    await stale(async () => {
+      const blocked = await app.fetch('/auth/me/export?format=zip', { headers: { cookie, accept: 'application/json' } })
+      expect(blocked.status).toBe(403)
     })
   }
   finally {

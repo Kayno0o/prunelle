@@ -18,7 +18,7 @@ import {
 } from './cacheability-private'
 import { EVENT_ATTR, jsxTagName, resolvePrunelleTag, unwrapTsExpr } from './shared'
 
-const CACHE_HELP = 'write a duration such as \'30s\', \'5m\', \'1h\', \'1d\', a positive number of seconds, or { maxAge: \'1h\', staleWhileRevalidate?: \'1d\', tags?: [\'posts\'] }'
+const CACHE_HELP = 'write a duration such as \'30s\', \'5m\', \'1h\', \'1d\', a positive number of seconds, or { maxAge: \'1h\', staleWhileRevalidate?: \'1d\', staleIfError?: \'1d\', tags?: [\'posts\'] }'
 const DYNAMIC_PROPS = new Set(['params', 'url', 'locals', 'cookies', 'headers', 'request', 'consent', 'ip'])
 const DYNAMIC_IMPORTS = new Set(['bun:sqlite', 'node:sqlite', 'sqlite', 'bun:sql'])
 const SYNC_IO_CALLEES = new Set(['readFileSync', 'readdirSync', 'statSync', 'lstatSync', 'existsSync', 'accessSync'])
@@ -45,6 +45,7 @@ interface IslandView {
 function parseCacheObjectNode(node: Extract<Node, { type: 'ObjectExpression' }>): { spec: RouteCacheSpec } | { problem: string } {
   let maxAgeMs: number | undefined
   let swrMs: number | undefined
+  let staleIfErrorMs = 0
   let swrKeyCount = 0
   let tags: string[] = []
   for (const prop of node.properties) {
@@ -60,7 +61,7 @@ function parseCacheObjectNode(node: Extract<Node, { type: 'ObjectExpression' }>)
       tags = names
       continue
     }
-    if (key !== 'maxAge' && key !== 'staleWhileRevalidate' && key !== 'swr')
+    if (key !== 'maxAge' && key !== 'staleWhileRevalidate' && key !== 'swr' && key !== 'staleIfError')
       return { problem: `unknown cache option "${key}": ${CACHE_HELP}` }
     const parsed = staticStringOrNumber(prop.value)
     if (!parsed.ok)
@@ -71,6 +72,9 @@ function parseCacheObjectNode(node: Extract<Node, { type: 'ObjectExpression' }>)
     if (key === 'maxAge') {
       maxAgeMs = ms
     }
+    else if (key === 'staleIfError') {
+      staleIfErrorMs = ms
+    }
     else {
       swrKeyCount++
       swrMs = ms
@@ -80,7 +84,7 @@ function parseCacheObjectNode(node: Extract<Node, { type: 'ObjectExpression' }>)
     return { problem: `cache object is missing "maxAge": ${CACHE_HELP}` }
   if (swrKeyCount > 1)
     return { problem: `specify either "staleWhileRevalidate" or "swr", not both: ${CACHE_HELP}` }
-  return { spec: buildRouteCacheSpec(maxAgeMs, swrMs ?? maxAgeMs, tags) }
+  return { spec: buildRouteCacheSpec(maxAgeMs, swrMs ?? maxAgeMs, tags, staleIfErrorMs) }
 }
 
 function staticTagNames(node: Node): string[] | undefined {

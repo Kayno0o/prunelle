@@ -1,4 +1,6 @@
-// Loaded by `useAction` only once a submit fails with field errors or left marks to undo, so a form that never fails ships none of it.
+// Loaded by `useAction` / `actionStub` only once a submit fails with field errors, leaves marks to undo, or returns `x-pru-invalidates`.
+
+export { applyInvalidates as inv } from './invalidate'
 
 // Each field `errors` names gets `aria-invalid` and is described by the element of its form whose whole text is its message: the first after it, else the last before it (RGAA 11.10, 11.11). A field the app or `Field` marked itself is left alone; `data-pru-err` keeps what its `aria-describedby` was, to undo the marks at the next submit.
 export function markFields(form: HTMLFormElement, errors: Record<string, string> = {}): void {

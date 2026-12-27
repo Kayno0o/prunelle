@@ -465,7 +465,16 @@ export function createCompiledRouteRenderer(deps: CompiledRouteRendererDeps) {
       render?.finish()
       inflight?.resolve(undefined)
     }
-    const fail = (error: unknown): never => {
+    const fail = (error: unknown): Response => {
+      if (cacheSpec !== undefined && (cacheSpec.staleIfErrorMs ?? 0) > 0 && cacheKey !== undefined && deps.routeCache !== undefined) {
+        const fallback = deps.routeCache.lookupErrorFallback(cacheKey)
+        if (fallback !== undefined) {
+          deps.notifyError(error, ctx.request, 'route', ctx.requestId)
+          inflight?.resolve({ html: fallback.html, headers: fallback.headers, storedKey: undefined })
+          render?.finish()
+          return deps.routeCache.respondHit(fallback, ctx.request, ctx.requestId, deps.compressCache)
+        }
+      }
       inflight?.reject(error)
       finish()
       throw error

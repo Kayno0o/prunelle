@@ -111,6 +111,7 @@ const COOKIE_TABLE_RE = /\bCookieTable\b/
 const CONSENT_RE = /\b(?:consent|ConsentBanner|ConsentPreferences|ConsentGate)\b/
 const CSP_REPORTS_RE = /\bcspReports\b/
 const HTTP2_RE = /\bhttp2\b/
+const HTTP3_RE = /\bhttp3\b/
 const ACTION_RE = /\b(?:action|useAction|actionError|getActionError)\b/
 const STREAMING_RE = /\b(?:Suspense|ReadableStream)\b/
 
@@ -145,6 +146,7 @@ function serverFeatureDefines(manifest: BuildManifest, source: CompileSourceCont
   const cspReports = (source.fileConfig.security !== false && source.fileConfig.security?.cspReports === true)
     || CSP_REPORTS_RE.test(configText)
   const http2 = source.fileConfig.http2 === true || HTTP2_RE.test(configText)
+  const http3 = source.fileConfig.http3 === true || HTTP3_RE.test(configText)
   const actions = manifest.actions.length > 0 || graphHasPattern(source, ACTION_RE)
   const streaming = manifest.routes.some(r => r.isApi === true)
     || source.env.plugins.some(p => p.server !== undefined)
@@ -157,6 +159,7 @@ function serverFeatureDefines(manifest: BuildManifest, source: CompileSourceCont
     PRUNELLE_SERVER_CONSENT: String(consent),
     PRUNELLE_SERVER_CSP_REPORTS: String(cspReports),
     PRUNELLE_SERVER_HTTP2: String(http2),
+    PRUNELLE_SERVER_HTTP3: String(http3),
     PRUNELLE_SERVER_ACTIONS: String(actions),
     PRUNELLE_SERVER_STREAMING: String(streaming),
   }

@@ -11,6 +11,7 @@ import { definePlugin } from '../src/plugins/index'
 import { createServer, createServerFromEmbedded } from '../src/server/index'
 import { ACTION_ERROR_COOKIE, action, hydrateActionErrorFlash } from '../src/server/action'
 import { signPayload } from '../src/server/app-secret'
+import { CSRF_FIELD, CSRF_HEADER, createCsrfToken, readCsrfToken, verifyCsrfToken } from '../src/server/csrf'
 import { signFormTimestamp, verifyActionProtection, verifyFormTimestamp } from '../src/server/action-protect'
 import { CookieStore } from '../src/server/cookies'
 import { acceptsHtml, wantsJson } from '../src/server/http'
@@ -750,5 +751,53 @@ describe('a cross-site unsafe request is refused before any middleware (#319)', 
     finally {
       await app.app.dispose?.()
     }
+  })
+
+  it('generates and verifies stateless Bun.CSRF tokens bound to secret and optional sessionId, and reads header before form field', async () => {
+    const secret = 'csrf-test-secret-at-least-32-bytes-long!'
+    const otherSecret = 'other-csrf-secret-at-least-32-bytes-long!'
+    const token = createCsrfToken({ secret, sessionId: 'sess-1' })
+    expect(token.length).toBeGreaterThan(20)
+    expect(verifyCsrfToken(token, { secret, sessionId: 'sess-1' })).toBe(true)
+    expect(verifyCsrfToken(token, { secret, sessionId: 'sess-2' })).toBe(false)
+    expect(verifyCsrfToken(token, { secret })).toBe(false)
+    expect(verifyCsrfToken(token, { secret: otherSecret, sessionId: 'sess-1' })).toBe(false)
+    expect(verifyCsrfToken(`${token.slice(0, 5)}${token[5] === 'A' ? 'B' : 'A'}${token.slice(6)}`, { secret, sessionId: 'sess-1' })).toBe(false)
+    expect(verifyCsrfToken('', { secret, sessionId: 'sess-1' })).toBe(false)
+    expect(verifyCsrfToken(null, { secret, sessionId: 'sess-1' })).toBe(false)
+    expect(verifyCsrfToken(undefined, { secret, sessionId: 'sess-1' })).toBe(false)
+
+    // Unbound token works without sessionId and is rejected when verified against a sessionId.
+    const unbound = createCsrfToken({ secret })
+    expect(verifyCsrfToken(unbound, { secret })).toBe(true)
+    expect(verifyCsrfToken(unbound, { secret, sessionId: 'sess-1' })).toBe(false)
+
+    // Expired token is rejected by maxAge.
+    const shortLived = createCsrfToken({ secret, expiresIn: 10 })
+    await Bun.sleep(25)
+    expect(verifyCsrfToken(shortLived, { secret, maxAge: 10 })).toBe(false)
+
+    // Header takes precedence over form field; form field works when header is absent.
+    const body = new URLSearchParams({ [CSRF_FIELD]: 'from-form' })
+    const bothReq = new Request('http://localhost/submit', {
+      method: 'POST',
+      headers: { [CSRF_HEADER]: 'from-header', 'content-type': 'application/x-www-form-urlencoded' },
+      body,
+    })
+    expect(await readCsrfToken(bothReq)).toBe('from-header')
+
+    const formOnlyReq = new Request('http://localhost/submit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ [CSRF_FIELD]: 'from-form' }),
+    })
+    expect(await readCsrfToken(formOnlyReq)).toBe('from-form')
+
+    const jsonReq = new Request('http://localhost/submit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ [CSRF_FIELD]: 'ignored-json' }),
+    })
+    expect(await readCsrfToken(jsonReq)).toBeUndefined()
   })
 })

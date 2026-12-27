@@ -12,6 +12,16 @@ export interface NativeEncodeOptions {
   maxPixels?: number | undefined
   /** Known displayed width of the source when only `height` is given, since `Bun.Image#resize` requires a width. */
   sourceWidth?: number | undefined
+  /** Target byte ceiling for JPEG encoding: Bun steps quality down without re-decoding until it fits or reaches its lowest try. */
+  maxBytes?: number | undefined
+  /** Emit a progressive (multi-scan) JPEG. */
+  progressive?: boolean | undefined
+  /** Quantize PNG output to an indexed palette (`colour-type 3`). */
+  palette?: boolean | undefined
+  /** Max palette entries when `palette: true` (2–256, default 256). */
+  colors?: number | undefined
+  /** Floyd–Steinberg dithering when `palette: true`. */
+  dither?: boolean | undefined
 }
 
 export type NativeEncodeResult
@@ -53,13 +63,28 @@ function applyOrientationTransform(img: Bun.Image, orientation: number): Bun.Ima
   }
 }
 
-function applyOutputFormat(img: Bun.Image, format: NativeOutputFormat, quality: number | undefined): Bun.Image {
-  const opts = quality !== undefined ? { quality } : undefined
+function applyOutputFormat(img: Bun.Image, options: NativeEncodeOptions): Bun.Image {
+  const { format, quality, maxBytes, progressive, palette, colors, dither } = options
+  const qOpts = quality !== undefined ? { quality } : undefined
   switch (format) {
-    case 'webp': return img.webp(opts)
-    case 'avif': return img.avif(opts)
-    case 'jpeg': return img.jpeg(opts)
-    case 'png': return img.png()
+    case 'webp': return img.webp(qOpts)
+    case 'avif': return img.avif(qOpts)
+    case 'jpeg': {
+      const jpegOpts = {
+        ...(quality !== undefined ? { quality } : {}),
+        ...(progressive !== undefined ? { progressive } : {}),
+        ...(maxBytes !== undefined ? { maxBytes } : {}),
+      }
+      return img.jpeg(Object.keys(jpegOpts).length > 0 ? jpegOpts : undefined)
+    }
+    case 'png': {
+      const pngOpts = {
+        ...(palette !== undefined ? { palette } : {}),
+        ...(colors !== undefined ? { colors } : {}),
+        ...(dither !== undefined ? { dither } : {}),
+      }
+      return img.png(Object.keys(pngOpts).length > 0 ? pngOpts : undefined)
+    }
   }
 }
 
@@ -91,6 +116,29 @@ export async function nativeImageDimensions(input: string | Uint8Array<ArrayBuff
   }
 }
 
+/** Generates a ≤32px ThumbHash blur `data:image/png;base64,...` placeholder (~400–700 B, zero client JS) via `Bun.Image#placeholder()`. */
+export async function nativeImagePlaceholder(input: string | Uint8Array<ArrayBuffer>, maxPixels?: number): Promise<string | undefined> {
+  try {
+    const ctorOpts: Bun.Image.ConstructorOptions = {
+      autoOrient: true,
+      ...(maxPixels !== undefined
+        ? { maxPixels: Number.isFinite(maxPixels) ? maxPixels : Number.MAX_SAFE_INTEGER }
+        : {}),
+    }
+    let img = new Bun.Image(input, ctorOpts)
+    if (typeof input !== 'string') {
+      const orientation = readNonJpegOrientation(input)
+      if (orientation > 1)
+        img = applyOrientationTransform(img, orientation)
+    }
+    const dataUrl = await img.placeholder('dataurl')
+    return dataUrl.startsWith('data:image/') ? dataUrl : undefined
+  }
+  catch {
+    return undefined
+  }
+}
+
 /** Resizes and re-encodes image bytes in-process via `Bun.Image`, preserving ICC profiles and dropping EXIF/XMP/IPTC metadata. */
 export async function nativeEncodeBytes(bytes: Uint8Array<ArrayBuffer>, options: NativeEncodeOptions): Promise<NativeEncodeResult> {
   if (options.format === 'avif' && process.platform === 'linux')
@@ -112,7 +160,7 @@ export async function nativeEncodeBytes(bytes: Uint8Array<ArrayBuffer>, options:
       img = img.resize(options.width, undefined, { withoutEnlargement: true })
     else if (options.height !== undefined)
       img = img.resize(options.sourceWidth ?? 65_535, options.height, { fit: 'inside', withoutEnlargement: true })
-    img = applyOutputFormat(img, options.format, options.quality)
+    img = applyOutputFormat(img, options)
     const out = toArrayBufferView(await img.bytes())
     if (out.byteLength === 0)
       return { ok: false, unsupported: false, error: 'empty output' }

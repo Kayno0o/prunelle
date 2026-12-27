@@ -105,6 +105,23 @@ export const uploadTierImage = action(imageSchema, saveImage, { maxBodySize: 10 
 
 A body past it is refused with `413` before it is read whole, from `Content-Length` when the client sends one and as soon as the stream passes the cap when it does not. The cap belongs to that action alone: every other route and action keeps `maxRequestBodySize`, even when the server has to accept bigger bodies for this one. A cap that is not a positive whole number throws when the action is declared.
 
+### Declarative cache & UI invalidation (`invalidates`)
+
+Pass `invalidates` in `action()` options to declare which cached routes, prefixes, or tags should be dropped whenever the action succeeds:
+
+```ts
+export const publishPost = action(
+  postSchema,
+  async (input) => {
+    await savePost(input)
+    return { saved: true }
+  },
+  { invalidates: ['/posts', '/blog/*', { tag: 'post-lists' }] },
+)
+```
+
+Targets are validated at action definition time with the same rules as `invalidateCache()`. When the action succeeds (over JSON RPC, a zero-JS HTML form submit, or a programmatic server call), Prunelle drops matching `RouteCache` entries before answering; validation failures, `ctx.deny()`, and thrown errors never trigger invalidation. On JSON success, the server also emits an `x-pru-invalidates` header so the browser dispatches a `pru:invalidate` event and refreshes matching `<Region>`s (by tag name or current path) or `@prunellejs/spa` views automatically.
+
 ## Progressive island forms (`useAction`)
 
 For inline pending states, field errors, and instant feedback inside an island — while still working before hydration or without JS — wire `useAction(fn, options?)` from `prunelle`:

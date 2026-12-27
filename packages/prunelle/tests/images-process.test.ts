@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'bun:test'
 import { readImageDimensions } from '../../plugin-images/src/dimensions'
-import { processImage } from '../../plugin-images/src/plugin'
+import { createPlaceholder, processImage } from '../../plugin-images/src/plugin'
 
 async function sourcePng(width: number, height: number): Promise<Uint8Array<ArrayBuffer>> {
   const proc = Bun.spawn(['magick', '-size', `${width}x${height}`, 'gradient:red-blue', 'png:-'], { stdout: 'pipe' })
@@ -65,5 +65,40 @@ describe('processImage (#483)', () => {
     await expect(processImage(source, { width: Number.NaN })).rejects.toThrow(/^prunelle: processImage option width/)
     await expect(processImage(source, { width: 0 })).rejects.toThrow(/^prunelle: processImage option width/)
     await expect(processImage(source, { height: -5 })).rejects.toThrow(/^prunelle: processImage option height/)
+    await expect(processImage(source, { maxBytes: 0 })).rejects.toThrow(/^prunelle: processImage option maxBytes/)
+    await expect(processImage(source, { maxBytes: -10 })).rejects.toThrow(/^prunelle: processImage option maxBytes/)
+    await expect(processImage(source, { colors: 1 })).rejects.toThrow(/^prunelle: processImage option colors/)
+    await expect(processImage(source, { colors: 257 })).rejects.toThrow(/^prunelle: processImage option colors/)
+    await expect(processImage(source, { colors: 16.5 })).rejects.toThrow(/^prunelle: processImage option colors/)
+    await expect(processImage(source, { format: 'gif' as 'webp' })).rejects.toThrow(/^prunelle: processImage option format/)
+  })
+
+  it('encodes progressive JPEG under a maxBytes budget and palette-quantized PNG', async () => {
+    const noisyProc = Bun.spawn(['magick', '-size', '200x200', 'plasma:fractal', 'png:-'], { stdout: 'pipe' })
+    const source = new Blob([new Uint8Array(await new Response(noisyProc.stdout).arrayBuffer())], { type: 'image/png' })
+    const jpegHigh = await processImage(source, { format: 'jpeg', quality: 95 })
+    const budget = Math.floor(jpegHigh.size / 2)
+    const jpegBudget = await processImage(source, { format: 'jpeg', quality: 95, progressive: true, maxBytes: budget })
+    expect(jpegBudget.type).toBe('image/jpeg')
+    expect(jpegBudget.size).toBeLessThanOrEqual(budget)
+    expect(jpegBudget.size).toBeLessThan(jpegHigh.size)
+
+    const pngFull = await processImage(source, { format: 'png' })
+    const pngPalette = await processImage(source, { format: 'png', palette: true, colors: 16, dither: false })
+    expect(pngPalette.type).toBe('image/png')
+    // PNG IHDR color type at byte 25: 2 = RGB, 3 = indexed palette.
+    const fullBytes = new Uint8Array(await pngFull.arrayBuffer())
+    const palBytes = new Uint8Array(await pngPalette.arrayBuffer())
+    expect(fullBytes[25]).not.toBe(3)
+    expect(palBytes[25]).toBe(3)
+  })
+
+  it('creates a compact ThumbHash blur placeholder data URL and refuses bombs or non-images', async () => {
+    const url = await createPlaceholder(new Blob([await sourcePng(400, 300)], { type: 'image/png' }))
+    expect(url).toMatch(/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/)
+    expect(url.length).toBeLessThan(1500)
+    await expect(createPlaceholder(new Blob([bombPng(60_000, 60_000)]))).rejects.toThrow(/^prunelle: createPlaceholder refuses a 60000x60000 image/)
+    await expect(createPlaceholder(new Blob(['not an image']))).rejects.toThrow(/^prunelle: createPlaceholder reads JPEG/)
+    await expect(createPlaceholder(new Blob([await sourcePng(40, 30)]), { maxPixels: 0 })).rejects.toThrow(/^prunelle: createPlaceholder option maxPixels/)
   })
 })

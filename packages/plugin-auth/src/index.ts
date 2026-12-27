@@ -346,6 +346,7 @@ export interface Auth<TUser extends AuthUser = AuthUser> extends PrunellePlugin 
   deleteOrg(orgId: string): Promise<void>
   listSessions(userId: string): Promise<AuthSession[]>
   exportUser(userId: string): Promise<UserExport<TUser> | null>
+  exportUserZip(userId: string): Promise<Uint8Array<ArrayBuffer> | null>
   deleteUser(userId: string): Promise<void>
   pruneExpired(): Promise<void>
   /** Warns and deletes the accounts `inactivity` covers now, as its daily run does. */
@@ -716,6 +717,7 @@ export function createAuth<TUser extends AuthUser = AuthUser>(options: AuthOptio
     ...orgApi(orgs),
     listSessions: async userId => await sessions.observeAsync(store.listSessions(userId)),
     exportUser: account.exportUser,
+    exportUserZip: account.exportUserZip,
     deleteUser: account.deleteUser,
     async pruneExpired() {
       await store.pruneExpired?.(pruneOptions())

@@ -5,6 +5,8 @@ export interface RouteCacheSpec {
   maxAgeMs: number
   /** Stale-while-revalidate window in milliseconds (defaults to `maxAgeMs`). */
   swrMs: number
+  /** Stale-if-error window in milliseconds: serves the stale entry when a miss or revalidation throws. */
+  staleIfErrorMs?: number | undefined
   /** Normalized `Cache-Control` header value (`public, s-maxage=..., stale-while-revalidate=...`). */
   cacheControl: string
   /** Names `invalidateCache({ tag })` drops the route's renders by. */
@@ -44,13 +46,15 @@ export function parseCacheDuration(value: unknown, allowZero = false): number | 
 }
 
 /** Builds a normalized `RouteCacheSpec` with its `Cache-Control` header value. */
-export function buildRouteCacheSpec(maxAgeMs: number, swrMs: number = maxAgeMs, tags: readonly string[] = []): RouteCacheSpec {
+export function buildRouteCacheSpec(maxAgeMs: number, swrMs: number = maxAgeMs, tags: readonly string[] = [], staleIfErrorMs = 0): RouteCacheSpec {
   const maxAgeSec = Math.max(1, Math.round(maxAgeMs / 1000))
   const swrSec = swrMs === 0 ? 0 : Math.max(1, Math.round(swrMs / 1000))
+  const sieSec = staleIfErrorMs === 0 ? 0 : Math.max(1, Math.round(staleIfErrorMs / 1000))
   return {
     maxAgeMs,
     swrMs,
-    cacheControl: `public, s-maxage=${maxAgeSec}, stale-while-revalidate=${swrSec}`,
+    ...(staleIfErrorMs > 0 ? { staleIfErrorMs } : {}),
+    cacheControl: `public, s-maxage=${maxAgeSec}, stale-while-revalidate=${swrSec}${sieSec > 0 ? `, stale-if-error=${sieSec}` : ''}`,
     ...(tags.length > 0 ? { tags } : {}),
   }
 }

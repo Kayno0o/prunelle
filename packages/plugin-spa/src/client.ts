@@ -487,6 +487,9 @@ if (typeof document !== 'undefined') {
       currentHref = location.href
       currentState = history.state
     })
+    ;(globalThis as { __pruI?: () => void }).__pruI = () => {
+      void performNavigation({ url: location.href, push: false, restore: { y: window.scrollY, k: readScrolls(true) }, type: 'invalidate', fresh: true })
+    }
     window.addEventListener('popstate', (event) => {
       const nextDocKey = `${location.pathname}${location.search}`
       const st = event.state as { __pruIdx?: number, __pruDoc?: number } | null

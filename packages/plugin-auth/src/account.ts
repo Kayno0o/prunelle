@@ -6,7 +6,7 @@ import type { SecurityService } from './security'
 import type { SessionManager } from './session'
 import type { StepUp } from './step-up'
 import type { AuthStore, AuthUser, PublicUser, UserExport } from './store'
-import { safeRedirect, wantsJson } from 'prunelle/server'
+import { exportUserDataZip, safeRedirect, userDataZipResponse, wantsJson } from 'prunelle/server'
 import { fail, formPagePath } from './http'
 import { assertCanDeleteUser, deleteUserWithOrgs } from './orgs'
 import { toPublicUser } from './store'
@@ -24,6 +24,7 @@ export interface AccountHooks<TUser extends AuthUser> {
 
 export interface AccountService<TUser extends AuthUser> {
   exportUser(userId: string): Promise<UserExport<TUser> | null>
+  exportUserZip(userId: string): Promise<Uint8Array<ArrayBuffer> | null>
   deleteUser(userId: string): Promise<void>
   /** The plugin keeping the app's own rows about a user, once the server runs: it may register after auth. */
   readUserDataFrom(source: () => UserDataService | undefined): void
@@ -51,6 +52,10 @@ export function createAccountService<TUser extends AuthUser>(
         ...hooks.onExportUser ? { app: await hooks.onExportUser(dump.user) } : {},
         ...data ? { data } : {},
       }
+    },
+    async exportUserZip(userId) {
+      const dump = await this.exportUser(userId)
+      return dump ? exportUserDataZip(dump as unknown as Record<string, unknown>) : null
     },
     async deleteUser(userId) {
       const user = await sessions.observeAsync(store.getUserById(userId))
@@ -100,6 +105,9 @@ export function registerAccountRoutes<TUser extends AuthUser>({ authRoute, sessi
       if (resolved instanceof Response)
         return resolved
       const dump = await account.exportUser(resolved.user.id)
+      const wantsZip = ctx.url.searchParams.get('format') === 'zip' || ctx.request.headers.get('accept')?.includes('application/zip') === true
+      if (wantsZip)
+        return userDataZipResponse((dump ?? {}) as Record<string, unknown>)
       return ctx.json(dump, { status: 200, headers: { 'content-disposition': 'attachment; filename="account.json"' } })
     })
   }

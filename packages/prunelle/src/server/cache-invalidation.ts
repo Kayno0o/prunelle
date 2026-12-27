@@ -96,3 +96,11 @@ export function invalidateCache(...targets: [CacheTarget, ...CacheTarget[]]): Pr
     throw new Error('prunelle: invalidateCache() ran outside the app\'s server: call it from an action, a route, load() or a plugin\'s server code.')
   return invalidate(targets)
 }
+
+/** Drops cached renders when running inside a Prunelle server context, or no-ops in standalone unit invocations. */
+export function invalidateCacheIfReady(targets: readonly CacheTarget[]): Promise<void> {
+  if (targets.length === 0)
+    return Promise.resolve()
+  const invalidate = getAppContext()?.inject(CACHE_INVALIDATION)
+  return invalidate === undefined ? Promise.resolve() : invalidate(targets)
+}

@@ -97,6 +97,7 @@ export interface CachedImageMeta {
   width: number
   height: number
   files: { rel: string, width: number, format: string }[]
+  placeholder?: string | undefined
 }
 
 export interface VariantEncodeJob {
@@ -113,6 +114,7 @@ export interface VariantPipelineConfig {
   quality: number
   avifQuality: number
   cachePrefix: string
+  placeholder?: boolean | undefined
 }
 
 
@@ -283,7 +285,8 @@ const VARIANT_CACHE_VERSION = 4
 
 export function computeImageKey(srcPath: string, rawBytes: Uint8Array, cfg: VariantPipelineConfig): { hash: string, stem: string, rawFileName: string } {
   const ext = extname(srcPath).toLowerCase()
-  const hash = Bun.hash(`${VARIANT_CACHE_VERSION}:${Bun.hash(rawBytes)}:${cfg.widths.join(',')}:${cfg.formats.join(',')}:${cfg.quality}:${cfg.avifQuality}`).toString(36)
+  const ph = cfg.placeholder ? ':ph' : ''
+  const hash = Bun.hash(`${VARIANT_CACHE_VERSION}:${Bun.hash(rawBytes)}:${cfg.widths.join(',')}:${cfg.formats.join(',')}:${cfg.quality}:${cfg.avifQuality}${ph}`).toString(36)
   const stem = basename(srcPath, extname(srcPath)).toLowerCase().replace(/[^a-z0-9-_]/g, '-')
   return { hash, stem, rawFileName: `${stem}-${hash}${ext}` }
 }
@@ -364,5 +367,6 @@ export function assembleImageAsset(
     height: meta.height,
     ...(webpEntries.length > 0 ? { webpSrcset: webpEntries.join(', ') } : {}),
     ...(avifEntries.length > 0 ? { avifSrcset: avifEntries.join(', ') } : {}),
+    ...(meta.placeholder !== undefined ? { placeholder: meta.placeholder } : {}),
   }
 }

@@ -259,4 +259,47 @@ describe('Bun.Image native backend (zero ImageMagick for JPEG/PNG/WebP)', () => 
       expect(readImageDimensions(new Uint8Array(readFileSync(join(mdDir, 'dist/public', w160))))).toEqual({ width: 160, height: 120 })
     })
   })
+
+  it('embeds zero-JS ThumbHash placeholders on build when images({ placeholder: "blur" }) is set and renders safe inline blur styles', async () => {
+    const dir = makeTemp('prunelle-native-placeholder-')
+    mkdirSync(join(dir, 'src/routes'), { recursive: true })
+    mkdirSync(join(dir, 'src/assets'), { recursive: true })
+    writeFileSync(join(dir, 'src/assets/hero.png'), PNG_400X300)
+    writeFileSync(join(dir, 'prunelle.config.ts'), `
+      import { images } from ${JSON.stringify(IMAGES_PLUGIN)}
+      export default { compliance: { legalNotice: false }, plugins: [images({ widths: [160], formats: ['webp'], placeholder: 'blur' })] }
+    `)
+    writeFileSync(join(dir, 'src/routes/index.tsx'), `
+      import { Picture } from ${JSON.stringify(IMAGES_PKG)}
+      import hero from '../assets/hero.png'
+      export const prerender = true
+      export default function Home() {
+        return (
+          <main>
+            <Picture src={hero} alt="blurred" placeholder="blur" style={{ borderRadius: '8px' }} />
+            <Picture src={hero} alt="plain" placeholder="none" />
+            <Picture src={hero} alt="unsafe" placeholder="https://evil.example/track.png" />
+          </main>
+        )
+      }
+    `)
+
+    await withNoMagick(async () => {
+      const app = await testApp({ root: dir, plugins: [images({ widths: [160], formats: ['webp'], placeholder: 'blur' })] })
+      try {
+        const html = await (await app.get('/')).text()
+        const imgs = [...html.matchAll(/<img\b[^>]*>/g)].map(m => m[0])
+        expect(imgs).toHaveLength(3)
+        expect(imgs[0]).toContain('background-image:url(data:image/png;base64,')
+        expect(imgs[0]).toContain('background-size:cover')
+        expect(imgs[0]).toContain('border-radius:8px')
+        expect(imgs[1]).not.toContain('background-image')
+        expect(imgs[2]).not.toContain('evil.example')
+        expect(imgs[2]).not.toContain('background-image')
+      }
+      finally {
+        await app.dispose()
+      }
+    })
+  })
 })

@@ -505,6 +505,9 @@ export function initRegions(): void {
 
   // Keep region state aligned when spa() swaps to another document (including popstate back to a document with prior region entries).
   window.addEventListener('pru:navigate', syncDocState)
+  ;(globalThis as { __pruR?: (name: string) => void }).__pruR = (name: string) => {
+    void swapRegion({ url: new URL(location.href), region: name, history: 'none', fresh: true })
+  }
   window.addEventListener('popstate', (event) => {
     if (!isSameDocRegionState(event.state))
       return

@@ -200,6 +200,10 @@ export interface ServeOptions {
   reusePort?: boolean | undefined
   /** Serve HTTP/2 alongside HTTP/1.1 (overrides `http2` in `prunelle.config.ts`; Bun 1.5+). */
   http2?: boolean | undefined
+  /** Serve HTTP/3 over QUIC alongside TCP (requires `tls`; overrides `http3` in `prunelle.config.ts`; Bun 1.5+). */
+  http3?: boolean | undefined
+  /** TLS certificate/key options passed to `Bun.serve({ tls })` (overrides `tls` in `prunelle.config.ts`). */
+  tls?: Bun.TLSOptions | Bun.TLSOptions[] | undefined
 }
 
 export interface PrunelleApp {

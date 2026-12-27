@@ -442,6 +442,10 @@ export interface ServerRuntimeConfig {
   log?: LogConfig | undefined
   /** Serve HTTP/2 alongside HTTP/1.1 on `Bun.serve` (h2c prior knowledge without TLS, ALPN h2 with TLS; Bun 1.5+). */
   http2?: boolean | undefined
+  /** Serve HTTP/3 over QUIC alongside TCP on `Bun.serve` (requires `tls`; Bun 1.5+). */
+  http3?: boolean | undefined
+  /** TLS certificate/key options passed directly to `Bun.serve({ tls })` (required when `http3: true`). */
+  tls?: Bun.TLSOptions | Bun.TLSOptions[] | undefined
   plugins?: PrunellePlugin[] | undefined
 }
 

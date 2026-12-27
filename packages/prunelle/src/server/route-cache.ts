@@ -71,6 +71,7 @@ export interface CachedRouteEntry {
   createdAt: number
   freshUntil: number
   staleUntil: number
+  staleIfErrorUntil: number
   spec: RouteCacheSpec
   /** Weak validator of `html`, so a revisit can get a 304. */
   etag: string
@@ -330,13 +331,28 @@ export class RouteCache {
     if (entry === undefined)
       return undefined
     if (now >= entry.staleUntil) {
-      this.#map.delete(key)
-      this.#totalBytes = (this.#totalBytes - entry.bytes) | 0
+      if (now >= entry.staleIfErrorUntil) {
+        this.#map.delete(key)
+        this.#totalBytes = (this.#totalBytes - entry.bytes) | 0
+      }
       return undefined
     }
     if (this.#map.size > 1) {
       this.#map.delete(key)
       this.#map.set(key, entry)
+    }
+    return entry
+  }
+
+  /** Returns a stale entry still inside its `staleIfError` window after a synchronous miss/revalidation throws. */
+  lookupErrorFallback(key: string, now = Date.now()): CachedRouteEntry | undefined {
+    const entry = this.#map.get(key)
+    if (entry === undefined || (entry.spec.staleIfErrorMs ?? 0) <= 0)
+      return undefined
+    if (now >= entry.staleIfErrorUntil) {
+      this.#map.delete(key)
+      this.#totalBytes = (this.#totalBytes - entry.bytes) | 0
+      return undefined
     }
     return entry
   }
@@ -377,6 +393,7 @@ export class RouteCache {
       createdAt: now,
       freshUntil: now + spec.maxAgeMs,
       staleUntil: now + spec.maxAgeMs + spec.swrMs,
+      staleIfErrorUntil: now + spec.maxAgeMs + Math.max(spec.swrMs, spec.staleIfErrorMs ?? 0),
       spec,
       etag,
       compressed: {},

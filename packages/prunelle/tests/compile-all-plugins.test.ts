@@ -457,4 +457,41 @@ describe('every first-party plugin in a compiled binary', () => {
       await pgoServer.stop()
     }
   }, 120_000)
+
+  it('rejects http3: true without tls and serves TLS + HTTP/3 when tls is configured', async () => {
+    const root = makeTemp('prunelle-http3-')
+    linkWorkspacePackages(root)
+    mkdirSync(join(root, 'src/routes'), { recursive: true })
+    writeFileSync(join(root, 'prunelle.config.ts'), `import { defineConfig } from 'prunelle/config'\nexport default defineConfig({ lang: 'en', http3: true, compliance: { legalNotice: false } })\n`)
+    writeFileSync(join(root, 'src/routes/index.tsx'), `export default function Home() { return <main><h1>H3 Ready</h1></main> }\n`)
+    await build({ root, warnings: false })
+
+    const appNoTls = await createServer({ root })
+    try {
+      expect(() => appNoTls.serve(0, '127.0.0.1')).toThrow(/^prunelle: http3: true requires tls/)
+    }
+    finally {
+      await appNoTls.dispose?.()
+    }
+
+    const keyPath = join(root, 'key.pem')
+    const certPath = join(root, 'cert.pem')
+    const gen = Bun.spawnSync(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-keyout', keyPath, '-out', certPath, '-days', '1', '-nodes', '-subj', '/CN=127.0.0.1'])
+    expect(gen.exitCode).toBe(0)
+    const key = readFileSync(keyPath, 'utf8')
+    const cert = readFileSync(certPath, 'utf8')
+
+    const appTls = await createServer({ root })
+    const server = appTls.serve(0, '127.0.0.1', { tls: { key, cert }, http3: true })
+    try {
+      expect(server.url.protocol).toBe('https:')
+      const res = await fetch(`https://127.0.0.1:${server.port}/`, { tls: { rejectUnauthorized: false } })
+      expect(res.status).toBe(200)
+      expect(await res.text()).toContain('H3 Ready')
+    }
+    finally {
+      server.stop(true)
+      await appTls.dispose?.()
+    }
+  }, 30_000)
 })

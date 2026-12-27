@@ -11,7 +11,7 @@ order: 5
 
 Add `images()` to `prunelle.config.ts` to compile imported `.png`, `.jpg`, `.webp`, and `.avif` assets into content-hashed AVIF and WebP variants cached in `.prunelle-cache/images/` (imported `.gif` files pass through as-is with their dimensions to preserve animations):
 
-`@prunellejs/images` has two entries: `@prunellejs/images/plugin` holds `images()`, `shareCard()`, `optimizeImageFile()`, `createMarkdownImageResolver()` and `processImage()`, which read files and run ImageMagick, so only server code imports it. `@prunellejs/images` holds `<Picture>`, `image()` and the image types, which an island can import and render.
+`@prunellejs/images` has two entries: `@prunellejs/images/plugin` holds `images()`, `shareCard()`, `optimizeImageFile()`, `createMarkdownImageResolver()`, `processImage()`, and `createPlaceholder()`, which read files and encode images, so only server code imports it. `@prunellejs/images` holds `<Picture>`, `image()` and the image types, which an island can import and render.
 
 ```ts
 import { images } from '@prunellejs/images/plugin'
@@ -49,9 +49,11 @@ Render responsive images with `<Picture>` or `image()`:
 import { image, Picture } from '@prunellejs/images'
 import hero from '../assets/hero.jpg'
 
-<Picture src={hero} sizes="(min-width: 48rem) 50vw, 100vw" alt="Hero" priority />
-<img {...image(hero, { sizes: '100vw' })} alt="Hero" />
+<Picture src={hero} sizes="(min-width: 48rem) 50vw, 100vw" alt="Hero" priority placeholder="blur" />
+<img {...image(hero, { sizes: '100vw', placeholder: 'blur' })} alt="Hero" />
 ```
+
+Set `placeholder: 'blur'` in `images()` to generate a zero-JS ThumbHash `data:image/png;base64,...` blur placeholder (~400–700 B) for every imported image at build time via `Bun.Image#placeholder()`. Passing `placeholder="blur"` on `<Picture>` or `image()` inlines it as `background-image` CSS (merged with any user `style`, 0 B browser JS). For dynamic uploads, call `await createPlaceholder(upload)` from `@prunellejs/images/plugin` and pass the returned data URL as `placeholder={url}`. Non-`data:image/` strings are ignored.
 
 An image the build never sees, such as an upload or a headless CMS's, takes its URL. `<Picture>` lists it at the same `widths` and `formats`, served from `/_img` on this site, and each variant is made the first time a browser asks for it:
 
@@ -77,12 +79,14 @@ import { shareCard } from '@prunellejs/images/plugin'
 const og = shareCard({ title: post.title, badge: 'Release' })
 ```
 
-To store an upload smaller than it arrives, `processImage(file, { width, height, quality, maxPixels })` from `@prunellejs/images/plugin` fits it in the width and height (never enlarging it), re-encodes it to WebP without its EXIF, XMP and IPTC, and returns a `Blob`. It reads JPEG, PNG, GIF, WebP and AVIF only, and refuses with a `prunelle: ` error an image whose header claims more than `maxPixels` (50 million by default, `Infinity` turns the guard off for a trusted source) before decoding a byte, so a small file declaring gigapixels costs nothing. A `width`, `height`, `quality` (1 to 100) or `maxPixels` that is NaN, fractional where a whole number is needed, or out of range throws a `prunelle: ` error naming the option, instead of blaming the image. It needs `magick` on `PATH`.
+To store an upload smaller than it arrives, `processImage(file, { width, height, format, quality, maxBytes, progressive, palette, colors, dither, maxPixels })` from `@prunellejs/images/plugin` fits it in the width and height (never enlarging it), re-encodes it (`'webp'` by default, or `'jpeg'` with optional `maxBytes` byte ceiling and `progressive`, `'png'` with optional `palette`, `colors` 2–256, and `dither`, or `'avif'`) without its EXIF, XMP and IPTC, and returns a `Blob`. It reads JPEG, PNG, GIF, WebP and AVIF only, and refuses with a `prunelle: ` error an image whose header claims more than `maxPixels` (50 million by default, `Infinity` turns the guard off for a trusted source) before decoding a byte, so a small file declaring gigapixels costs nothing. Invalid option values throw a `prunelle: ` error naming the option. JPEG, PNG, WebP, and GIF inputs run natively via `Bun.Image` with no `magick` required; AVIF falls back to `magick` on Linux.
 
 ```ts
-import { processImage } from '@prunellejs/images/plugin'
+import { createPlaceholder, processImage } from '@prunellejs/images/plugin'
 
 const avatar = await processImage(upload, { width: 512, height: 512 })
+const thumbnail = await processImage(upload, { width: 800, format: 'jpeg', progressive: true, maxBytes: 40_000 })
+const blur = await createPlaceholder(upload)
 await Bun.write(`uploads/avatars/${user.id}.webp`, avatar)
 ```
 

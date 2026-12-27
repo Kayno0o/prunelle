@@ -107,9 +107,12 @@ declare const PRUNELLE_FIELD_MARKS: string | undefined
 // The XHR sender of an upload is fetched only when the app reads `progress`: the client build names its file through `PRUNELLE_UPLOAD`.
 declare const PRUNELLE_UPLOAD: string | undefined
 
+const loadActionAside = (): Promise<typeof import('./field-marks')> =>
+  typeof PRUNELLE_FIELD_MARKS === 'undefined' ? import('./field-marks') : import(PRUNELLE_FIELD_MARKS) as Promise<typeof import('./field-marks')>
+
 // The fields of a failed submit tied to their messages, and undone at the next submit, by a module fetched only then: the client build names its file through `PRUNELLE_FIELD_MARKS`.
 const markFields = (form: HTMLFormElement, errors?: Record<string, string>): Promise<void> =>
-  (typeof PRUNELLE_FIELD_MARKS === 'undefined' ? import('./field-marks') : import(PRUNELLE_FIELD_MARKS) as Promise<typeof import('./field-marks')>).then(m => m.markFields(form, errors))
+  loadActionAside().then(m => m.markFields(form, errors))
 
 /** Reactive progressive-enhancement form controller for a Prunelle server `action()`. */
 export function useAction<Input, Output>(
@@ -270,6 +273,9 @@ export function actionStub<Input = unknown, Output = unknown>(url: string): Clie
       if (b && typeof b === 'object') {
         if (b.ok === true) {
           clearPrefetch()
+          const inv = h.get('x-pru-invalidates')
+          if (inv)
+            void loadActionAside().then(m => m.inv(inv))
           return b as unknown as ActionResult<Output>
         }
         if (b.ok === false && typeof b.error === 'string')
